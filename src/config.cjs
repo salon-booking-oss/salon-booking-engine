@@ -1,0 +1,139 @@
+'use strict';
+// Salon configuration: menus, combination rules, business hours and booking policy.
+// Everything shop-specific lives here, so a new salon only writes a JSON file.
+
+const { fail } = require('./errors.cjs');
+const T = require('./time.cjs');
+
+const DEFAULT_BOOKING = Object.freeze({
+  slotMinutes: 10,                    // every start and duration is a multiple of this
+  customerStartIntervalMinutes: 30,   // customers pick starts on this grid (plus gap-fill starts)
+  gapFill: true,                      // also offer the end time of an existing booking as a start
+  capacity: 1,                        // bookings that may overlap (number of seats / stylists)
+  maxDaysAhead: 90,                   // customers cannot book further ahead than this
+  customerCancelMinutesBefore: 0,     // customers can cancel online until this many minutes before the start
+  sameDay: { enabled: true, leadMinutes: 60 },
+  approval: { enabled: false, autoConfirmMinutesBefore: 60 }
+});
+
+const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isInt = (v, min = 0) => Number.isSafeInteger(v) && v >= min;
+
+function hours(value, where) {
+  if (value === null) return null;
+  if (!isObj(value) || !T.isTime(value.open) || !T.isTime(value.close) || T.toMinutes(value.open) >= T.toMinutes(value.close)) {
+    fail('invalid_config', where + ': {open:"HH:MM", close:"HH:MM"} か null を指定してください');
+  }
+  return { open: value.open, close: value.close };
+}
+
+function normalizeConfig(input) {
+  if (!isObj(input)) fail('invalid_config', 'config must be an object');
+  const salon = { name: 'Salon', timeZone: 'Asia/Tokyo', ...(input.salon || {}) };
+  try { new Intl.DateTimeFormat('en', { timeZone: salon.timeZone }); }
+  catch (_) { fail('invalid_config', 'salon.timeZone: unknown time zone'); }
+
+  const b = input.booking || {};
+  const booking = {
+    ...DEFAULT_BOOKING, ...b,
+    sameDay: { ...DEFAULT_BOOKING.sameDay, ...(b.sameDay || {}) },
+    approval: { ...DEFAULT_BOOKING.approval, ...(b.approval || {}) }
+  };
+  const slot = booking.slotMinutes;
+  if (!isInt(slot, 1) || 1440 % slot !== 0) fail('invalid_config', 'booking.slotMinutes must divide 1440');
+  if (!isInt(booking.customerStartIntervalMinutes, 1) || booking.customerStartIntervalMinutes % slot !== 0) {
+    fail('invalid_config', 'booking.customerStartIntervalMinutes must be a multiple of slotMinutes');
+  }
+  if (!isInt(booking.capacity, 1)) fail('invalid_config', 'booking.capacity must be >= 1');
+  if (!isInt(booking.maxDaysAhead, 0)) fail('invalid_config', 'booking.maxDaysAhead must be >= 0');
+  if (!isInt(booking.customerCancelMinutesBefore, 0)) fail('invalid_config', 'booking.customerCancelMinutesBefore must be >= 0');
+  if (typeof booking.sameDay.enabled !== 'boolean' || !isInt(booking.sameDay.leadMinutes, 0)) fail('invalid_config', 'booking.sameDay');
+  if (typeof booking.approval.enabled !== 'boolean' || !isInt(booking.approval.autoConfirmMinutesBefore, 0)) fail('invalid_config', 'booking.approval');
+
+  const bh = input.businessHours || {};
+  if (!isObj(bh.weekly)) fail('invalid_config', 'businessHours.weekly is required');
+  const weekly = Object.fromEntries(T.WEEKDAYS.map(d => {
+    if (!(d in bh.weekly)) fail('invalid_config', `businessHours.weekly.${d} がありません（定休日は null）`);
+    return [d, hours(bh.weekly[d], 'businessHours.weekly.' + d)];
+  }));
+  const closedRules = (bh.closedRules || []).map((r, i) => {
+    if (!isObj(r) || !T.WEEKDAYS.includes(r.weekday) || !Array.isArray(r.weeksOfMonth) || !r.weeksOfMonth.every(n => isInt(n, 1) && n <= 5)) {
+      fail('invalid_config', `businessHours.closedRules[${i}]: {weekday:"sun", weeksOfMonth:[1,3]}`);
+    }
+    return { weekday: r.weekday, weeksOfMonth: [...r.weeksOfMonth] };
+  });
+  const specialDays = normalizeSpecialDays(bh.specialDays || {});
+
+  if (!Array.isArray(input.menus) || !input.menus.length) fail('invalid_config', 'menus must be a non-empty array');
+  const menus = new Map();
+  for (const m of input.menus) {
+    if (!isObj(m) || typeof m.id !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(m.id) || menus.has(m.id)) fail('invalid_config', 'menu id: ' + (m && m.id));
+    if (typeof m.name !== 'string' || !m.name) fail('invalid_config', `menus.${m.id}.name`);
+    const price = p => {
+      if (!isInt(p.priceYen) || !isInt(p.durationMinutes, 1) || p.durationMinutes % slot !== 0) {
+        fail('invalid_config', `menus.${m.id}: priceYen と durationMinutes（${slot}分単位）を確認してください`);
+      }
+      if (p.priceMaxYen !== undefined && p.priceMaxYen !== null && (!isInt(p.priceMaxYen) || p.priceMaxYen < p.priceYen)) fail('invalid_config', `menus.${m.id}.priceMaxYen`);
+      return { priceYen: p.priceYen, priceMaxYen: p.priceMaxYen ?? p.priceYen, durationMinutes: p.durationMinutes };
+    };
+    let variants = null;
+    if (m.variants !== undefined) {
+      if (!isObj(m.variants) || !Object.keys(m.variants).length) fail('invalid_config', `menus.${m.id}.variants`);
+      variants = Object.fromEntries(Object.entries(m.variants).map(([k, v]) => [k, { label: v.label || k, ...price(v) }]));
+    }
+    menus.set(m.id, {
+      id: m.id, name: m.name, category: m.category || '', description: m.description || '',
+      online: m.online !== false, sortOrder: isInt(m.sortOrder) ? m.sortOrder : menus.size + 1,
+      ...(variants ? { variants } : price(m))
+    });
+  }
+  const known = id => { if (!menus.has(id)) fail('invalid_config', 'unknown menu id in rules: ' + id); return id; };
+  const list = (v, name) => { if (!Array.isArray(v)) fail('invalid_config', 'rules.' + name + ' must be an array'); return v; };
+  const r = input.rules || {};
+  const rules = {
+    contains: list(r.contains || [], 'contains').map(x => ({ container: known(x.container), included: known(x.included) })),
+    normalizations: list(r.normalizations || [], 'normalizations').map(x => {
+      if (!Array.isArray(x.from) || x.from.length < 2) fail('invalid_config', 'rules.normalizations[].from needs 2+ menus');
+      return { from: x.from.map(known), to: known(x.to) };
+    }),
+    exclusions: list(r.exclusions || [], 'exclusions').map(x => {
+      if (!Array.isArray(x) || x.length < 2) fail('invalid_config', 'rules.exclusions[] needs 2+ menus');
+      return x.map(known);
+    }),
+    combinationDurations: list(r.combinationDurations || [], 'combinationDurations').map(x => {
+      if (!Array.isArray(x.menuIds) || x.menuIds.length < 2 || !isInt(x.durationMinutes, 1) || x.durationMinutes % slot !== 0) fail('invalid_config', 'rules.combinationDurations[]');
+      return { menuIds: x.menuIds.map(known), durationMinutes: x.durationMinutes };
+    }),
+    pairDiscounts: list(r.pairDiscounts || [], 'pairDiscounts').map(x => {
+      if (!Array.isArray(x.a) || !Array.isArray(x.b) || !isInt(x.discountYen, 1)) fail('invalid_config', 'rules.pairDiscounts[]');
+      return { a: x.a.map(known), b: x.b.map(known), discountYen: x.discountYen, label: x.label || '' };
+    })
+  };
+  return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, specialDays }, menus, rules });
+}
+
+// specialDays: { "2026-12-31": {closed:true} | {open:"10:00", close:"15:00"} }
+function normalizeSpecialDays(input) {
+  if (!isObj(input)) fail('invalid_special_days');
+  const out = {};
+  for (const [date, v] of Object.entries(input)) {
+    if (!T.isDate(date) || !isObj(v)) fail('invalid_special_days', date);
+    out[date] = v.closed === true ? { closed: true } : { closed: false, ...hours(v, 'specialDays.' + date) };
+  }
+  return out;
+}
+
+// Opening hours of one day: {closed, open, close, reason}.
+function dayHours(config, date, extraSpecialDays = {}) {
+  const special = extraSpecialDays[date] || config.businessHours.specialDays[date];
+  if (special) return special.closed ? { closed: true, open: null, close: null, reason: 'special_closed' } : { closed: false, open: special.open, close: special.close, reason: 'special_open' };
+  const wd = T.weekday(date);
+  const base = config.businessHours.weekly[wd];
+  if (!base) return { closed: true, open: null, close: null, reason: 'regular_holiday' };
+  if (config.businessHours.closedRules.some(r => r.weekday === wd && r.weeksOfMonth.includes(T.weekOfMonth(date)))) {
+    return { closed: true, open: null, close: null, reason: 'regular_holiday' };
+  }
+  return { closed: false, open: base.open, close: base.close, reason: null };
+}
+
+module.exports = { normalizeConfig, normalizeSpecialDays, dayHours, DEFAULT_BOOKING };

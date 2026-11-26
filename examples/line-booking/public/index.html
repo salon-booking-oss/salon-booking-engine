@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ご予約</title>
+<link rel="stylesheet" href="style.css">
+<script src="/config.js"></script>
+</head>
+<body>
+<main>
+  <h1 id="salon">ご予約</h1>
+  <p id="line-status" class="note" hidden></p>
+
+  <section>
+    <h2>1. メニュー</h2>
+    <div id="menus" class="menus"></div>
+  </section>
+
+  <section>
+    <h2>2. 日時</h2>
+    <div class="week-nav"><button id="prev" type="button">‹ 前の週</button><span id="range"></span><button id="next" type="button">次の週 ›</button></div>
+    <p id="summary" class="note"></p>
+    <div id="days"></div>
+  </section>
+
+  <section>
+    <h2>3. お客様情報</h2>
+    <form id="form">
+      <label>お名前 <input name="name" required maxlength="40" autocomplete="name"></label>
+      <label>電話番号 <input name="phone" required inputmode="tel" autocomplete="tel" placeholder="090-1234-5678"></label>
+      <label>ご要望（任意） <textarea name="note" maxlength="500" rows="2"></textarea></label>
+      <p id="chosen" class="chosen">日時を選んでください</p>
+      <button id="submit" type="submit" disabled>予約する</button>
+    </form>
+  </section>
+
+  <section id="done" hidden>
+    <h2>ご予約ありがとうございます</h2>
+    <p id="done-text"></p>
+    <p>キャンセルはこちら（このリンクは他の人に教えないでください）：<br><a id="cancel-link" href="#">キャンセルページ</a></p>
+  </section>
+  <p id="error" class="error" role="alert"></p>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

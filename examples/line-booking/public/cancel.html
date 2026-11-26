@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>ご予約のキャンセル</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>ご予約のキャンセル</h1>
+  <p id="info">読み込んでいます…</p>
+  <button id="cancel" type="button" hidden>この予約をキャンセルする</button>
+  <p id="error" class="error" role="alert"></p>
+</main>
+<script>
+'use strict';
+(async function () {
+  // The id and token are in the URL fragment (#...), which browsers never send to servers.
+  const params = new URLSearchParams(location.hash.slice(1));
+  const id = params.get('id'), token = params.get('token');
+  const info = document.getElementById('info'), btn = document.getElementById('cancel'), err = document.getElementById('error');
+  const res = await fetch('/api/reservations/' + encodeURIComponent(id || 'x'), { headers: { 'X-Cancel-Token': token || '' } });
+  if (!res.ok) { info.textContent = 'ご予約が見つかりません。リンクをご確認ください。'; return; }
+  const r = await res.json();
+  if (!['confirmed', 'pending'].includes(r.status)) { info.textContent = 'このご予約はキャンセル済みです。'; return; }
+  info.textContent = `${r.start.date} ${r.start.time}〜 のご予約`;
+  btn.hidden = false;
+  const requestId = 'cancel-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now());
+  btn.onclick = async () => {
+    btn.disabled = true;
+    const out = await fetch('/api/reservations/' + encodeURIComponent(id) + '/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId, cancelToken: token }) }).then(x => x.json());
+    if (out.ok) { info.textContent = 'キャンセルしました。またのご利用をお待ちしております。'; btn.hidden = true; }
+    else { err.textContent = out.code === 'cancel_deadline_passed' ? 'WEBでのキャンセル期限を過ぎています。お店にお電話ください。' : 'キャンセルできませんでした。'; btn.disabled = false; }
+  };
+})();
+</script>
+</body>
+</html>

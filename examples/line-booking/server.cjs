@@ -1,0 +1,161 @@
+'use strict';
+// Minimal booking server: WEB page + LINE (LIFF) page + JSON API, no dependencies.
+//
+//   cd examples/line-booking && cp .env.example .env   # fill in CANCEL_SECRET at least
+//   node server.cjs
+//
+// For real operation put it behind HTTPS (Cloud Run, Render, Fly.io ...) and use Firestore
+// (src/store/firestore.cjs) instead of the JSON file store.
+
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { createBookingService, createMemoryStore, BookingError } = require('../../src/index.cjs');
+const { createLine, messageFor } = require('./line.cjs');
+
+function loadEnv(file) {
+  if (!fs.existsSync(file)) return;
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
+    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2];
+  }
+}
+
+function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log = console } = {}) {
+  const config = JSON.parse(fs.readFileSync(path.resolve(__dirname, env.SALON_CONFIG || '../sample-salon/config.json'), 'utf8'));
+  const store = createMemoryStore();
+  const dataFile = env.DATA_FILE ? path.resolve(__dirname, env.DATA_FILE) : null;
+  if (dataFile && fs.existsSync(dataFile)) store.load(JSON.parse(fs.readFileSync(dataFile, 'utf8')));
+  const save = () => { if (dataFile) fs.writeFileSync(dataFile, JSON.stringify(store.dump(), null, 1), { mode: 0o600 }); };
+  const line = createLine({ loginChannelId: env.LINE_LOGIN_CHANNEL_ID, channelAccessToken: env.LINE_CHANNEL_ACCESS_TOKEN, fetchImpl, log });
+  if (!env.CANCEL_SECRET || env.CANCEL_SECRET.length < 32) throw new Error('CANCEL_SECRET (32+ characters) is required. See .env.example');
+
+  const svc = createBookingService({
+    config, store, cancelSecret: env.CANCEL_SECRET, ...(now ? { now } : {}),
+    hooks: {
+      // Runs after the booking is saved. A failure here never cancels the booking.
+      onCommitted: async event => {
+        const userId = event.reservation.customer?.lineUserId;
+        const text = messageFor(event, config.salon.name);
+        if (userId && text) await line.push(userId, text);
+      },
+      onHookError: err => log.error('hook failed:', err.message)
+    }
+  });
+
+  const PUBLIC = path.join(__dirname, 'public');
+  const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
+  const send = (res, status, body, headers = {}) => {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
+    res.end(typeof body === 'string' ? body : JSON.stringify(body));
+  };
+  const readBody = req => new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on('data', c => { size += c.length; if (size > 32 * 1024) { reject(new BookingError('payload_too_large')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch (_) { reject(new BookingError('invalid_json')); } });
+    req.on('error', reject);
+  });
+  const isAdmin = req => {
+    const token = env.ADMIN_TOKEN, got = (req.headers.authorization || '').replace(/^Bearer /, '');
+    if (!token || token.length < 16) return false;
+    const a = Buffer.from(crypto.createHash('sha256').update(token).digest()), b = Buffer.from(crypto.createHash('sha256').update(got).digest());
+    return crypto.timingSafeEqual(a, b);
+  };
+  const STATUS = { forbidden: 403, reservation_not_found: 404, request_id_reused: 409, payload_too_large: 413, transaction_contention: 503 };
+  const CUSTOMER = { kind: 'customer' };
+
+  async function handle(req, res) {
+    const url = new URL(req.url, 'http://localhost');
+    const p = url.pathname;
+    if (req.method === 'GET' && p === '/config.js') {
+      // Values the browser may know. Never put tokens or secrets here.
+      return send(res, 200, `window.SALON=${JSON.stringify({ name: config.salon.name, liffId: env.LIFF_ID || null })};`, { 'Content-Type': 'text/javascript; charset=utf-8' });
+    }
+    if (req.method === 'GET' && p === '/api/menus') return send(res, 200, { salon: config.salon.name, menus: svc.listMenus() });
+    if (req.method === 'GET' && p === '/api/availability') {
+      const menuIds = (url.searchParams.get('menuIds') || '').split(',').filter(Boolean);
+      const variants = Object.fromEntries((url.searchParams.get('variants') || '').split(',').filter(Boolean).map(kv => kv.split(':')));
+      const days = await svc.availability({ menuIds, variants, startDate: url.searchParams.get('startDate'), days: Number(url.searchParams.get('days') || 7) }, CUSTOMER);
+      // Customers see only what they need for choosing a time.
+      return send(res, 200, Object.fromEntries(Object.entries(days).map(([d, e]) => [d, {
+        state: e.state, reasons: e.reasons, missingInformation: e.missingInformation, effectiveMenuIds: e.effectiveMenuIds,
+        pricing: e.pricing, durationMinutes: e.durationMinutes, closed: e.scheduling?.closed ?? null, availableStartTimes: e.scheduling?.availableStartTimes ?? []
+      }])));
+    }
+    if (req.method === 'POST' && p === '/api/reservations') {
+      const body = await readBody(req);
+      let customer = body.customer || {};
+      if (body.lineIdToken) {
+        // LINE: the user id comes only from the verified ID token.
+        const who = await line.verifyIdToken(body.lineIdToken);
+        customer = { ...customer, lineUserId: who.userId };
+      } else delete customer.lineUserId;
+      const out = await svc.create({ requestId: body.requestId, menuIds: body.menuIds, variants: body.variants, date: body.date, time: body.time, customer, note: body.note }, CUSTOMER);
+      save();
+      if (!out.ok) return send(res, 409, { ok: false, code: out.code, reasons: out.evaluation?.reasons || [] });
+      const base = (env.PUBLIC_URL || '').replace(/\/$/, '');
+      return send(res, 200, { ok: true, reservation: out.reservation,
+        cancelUrl: `${base}/cancel.html#id=${encodeURIComponent(out.reservation.id)}&token=${encodeURIComponent(out.cancelToken)}` });
+    }
+    let m;
+    if (req.method === 'GET' && (m = p.match(/^\/api\/reservations\/([\w-]+)$/))) {
+      const r = await svc.getReservation(m[1], CUSTOMER, req.headers['x-cancel-token']);
+      return r ? send(res, 200, r) : send(res, 404, { code: 'reservation_not_found' });
+    }
+    if (req.method === 'POST' && (m = p.match(/^\/api\/reservations\/([\w-]+)\/cancel$/))) {
+      const body = await readBody(req);
+      const out = await svc.cancel({ requestId: body.requestId, reservationId: m[1], cancelToken: body.cancelToken }, CUSTOMER);
+      save();
+      return send(res, out.ok ? 200 : 409, out);
+    }
+    if (p.startsWith('/api/admin/')) {
+      if (!isAdmin(req)) return send(res, 401, { code: 'unauthorized' });
+      const STAFF = { kind: 'store', staffId: 'admin' };
+      if (req.method === 'GET' && p === '/api/admin/reservations') {
+        return send(res, 200, await svc.listReservations({ from: url.searchParams.get('from'), to: url.searchParams.get('to') }, STAFF));
+      }
+      if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/reservations\/([\w-]+)\/(approve|reject|cancel|reschedule)$/))) {
+        const body = await readBody(req);
+        const out = await svc[m[2]]({ ...body, reservationId: m[1] }, STAFF);
+        save();
+        return send(res, out.ok ? 200 : 409, out);
+      }
+      if (req.method === 'POST' && p === '/api/admin/reservations') {
+        const out = await svc.create(await readBody(req), STAFF); save();
+        return send(res, out.ok ? 200 : 409, out);
+      }
+      if (req.method === 'POST' && p === '/api/admin/special-days') {
+        const body = await readBody(req); const days = await svc.setSpecialDay(body, STAFF); save();
+        return send(res, 200, days);
+      }
+      if (req.method === 'POST' && p === '/api/admin/auto-confirm') { const ids = await svc.autoConfirmDue(); save(); return send(res, 200, { confirmed: ids }); }
+      return send(res, 404, { code: 'not_found' });
+    }
+    if (req.method === 'GET') {
+      const file = path.normalize(path.join(PUBLIC, p === '/' ? 'index.html' : p));
+      if (!file.startsWith(PUBLIC + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return send(res, 404, { code: 'not_found' });
+      res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' });
+      return fs.createReadStream(file).pipe(res);
+    }
+    return send(res, 404, { code: 'not_found' });
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch(err => {
+      if (err instanceof BookingError || err.code === 'forbidden') return send(res, STATUS[err.code] || 400, { ok: false, code: err.code });
+      log.error(err);
+      send(res, 500, { ok: false, code: 'internal_error' });
+    });
+  });
+  return { server, svc, store };
+}
+
+if (require.main === module) {
+  loadEnv(path.join(__dirname, '.env'));
+  const { server } = createApp();
+  const port = Number(process.env.PORT || 8080);
+  server.listen(port, () => console.log(`booking server: http://localhost:${port}`));
+}
+
+module.exports = { createApp };

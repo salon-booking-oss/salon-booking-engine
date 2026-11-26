@@ -1,0 +1,82 @@
+'use strict';
+// End-to-end test of examples/line-booking over HTTP, with LINE's API replaced by a fake fetch.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createApp } = require('../examples/line-booking/server.cjs');
+
+const env = { CANCEL_SECRET: 'c'.repeat(40), ADMIN_TOKEN: 'admin-token-0123456789', PUBLIC_URL: 'https://booking.example',
+  LINE_LOGIN_CHANNEL_ID: '1000000000', LINE_CHANNEL_ACCESS_TOKEN: 'dummy-access-token', LIFF_ID: '1000000000-dummyLif' };
+
+function fakeLine() {
+  const calls = [];
+  const fetchImpl = async (url, opts) => {
+    calls.push({ url, opts });
+    if (url.endsWith('/oauth2/v2.1/verify')) {
+      const p = new URLSearchParams(opts.body);
+      const ok = p.get('id_token') === 'good-id-token' && p.get('client_id') === env.LINE_LOGIN_CHANNEL_ID;
+      return { ok, status: ok ? 200 : 400, json: async () => ok ? { sub: 'U' + 'a'.repeat(32), name: 'テスト' } : { error: 'invalid_request' } };
+    }
+    if (url.endsWith('/v2/bot/message/push')) return { ok: true, status: 200, json: async () => ({}) };
+    throw new Error('unexpected fetch ' + url);
+  };
+  return { calls, fetchImpl };
+}
+
+async function start(extraEnv = {}) {
+  const line = fakeLine();
+  const app = createApp({ env: { ...env, ...extraEnv }, fetchImpl: line.fetchImpl, now: () => new Date('2026-11-30T00:00:00Z'), log: { error() {} } });
+  await new Promise(r => app.server.listen(0, '127.0.0.1', r));
+  const base = 'http://127.0.0.1:' + app.server.address().port;
+  const call = async (path, { method = 'GET', body, headers = {} } = {}) => {
+    const res = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json', ...headers }, body: body && JSON.stringify(body) });
+    return { status: res.status, body: res.headers.get('content-type').includes('json') ? await res.json() : await res.text() };
+  };
+  return { ...app, line, call, close: () => new Promise(r => app.server.close(r)) };
+}
+
+test('WEB booking, cancel link and admin list over HTTP', async t => {
+  const s = await start(); t.after(s.close);
+  const cfg = await s.call('/config.js');
+  assert.match(cfg.body, /"liffId":"1000000000-dummyLif"/);
+  assert.doesNotMatch(cfg.body, /dummy-access-token|cccc/);
+  const menus = await s.call('/api/menus');
+  assert.equal(menus.body.menus.some(m => m.id === 'consultation'), false, 'offline menu hidden');
+  const av = await s.call('/api/availability?menuIds=cut,color&variants=color:short&startDate=2026-12-01&days=2');
+  assert.deepEqual(Object.keys(av.body), ['2026-12-01', '2026-12-02']);
+  assert.equal(av.body['2026-12-01'].pricing.discount.amountYen, 1000);
+  assert.ok(av.body['2026-12-01'].availableStartTimes.includes('10:30'));
+  const made = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'web-req-000001', menuIds: ['cut'], date: '2026-12-01', time: '10:30', customer: { name: '山田', phone: '09012345678', lineUserId: 'Uforged' } } });
+  assert.equal(made.status, 200);
+  assert.match(made.body.cancelUrl, /^https:\/\/booking\.example\/cancel\.html#id=/);
+  assert.equal(s.line.calls.length, 0, 'no LINE user, no push (a browser-sent lineUserId is ignored)');
+  const dup = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'web-req-000002', menuIds: ['cut'], date: '2026-12-01', time: '10:30', customer: { name: '佐藤', phone: '09012345678' } } });
+  assert.equal(dup.status, 409);
+  const token = decodeURIComponent(made.body.cancelUrl.split('token=')[1]);
+  const id = made.body.reservation.id;
+  assert.equal((await s.call('/api/reservations/' + id, { headers: { 'X-Cancel-Token': 'nope' } })).status, 403);
+  assert.equal((await s.call('/api/reservations/' + id, { headers: { 'X-Cancel-Token': token } })).body.status, 'confirmed');
+  assert.equal((await s.call('/api/admin/reservations?from=2026-12-01&to=2026-12-31')).status, 401);
+  const list = await s.call('/api/admin/reservations?from=2026-12-01&to=2026-12-31', { headers: { Authorization: 'Bearer ' + env.ADMIN_TOKEN } });
+  assert.equal(list.body[0].customer.name, '山田');
+  const c = await s.call(`/api/reservations/${id}/cancel`, { method: 'POST', body: { requestId: 'cancel-req-0001', cancelToken: token } });
+  assert.equal(c.body.reservation.status, 'cancelled');
+  assert.equal((await s.call('/../../package.json')).status, 404);
+  assert.equal((await s.call('/index.html')).status, 200);
+});
+
+test('LINE booking: verified ID token links the user and sends a push', async t => {
+  const s = await start(); t.after(s.close);
+  const bad = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'line-req-00001', menuIds: ['cut'], date: '2026-12-01', time: '11:30', customer: { name: '山田', phone: '09012345678' }, lineIdToken: 'forged' } });
+  assert.equal(bad.status, 403);
+  const ok = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'line-req-00002', menuIds: ['cut'], date: '2026-12-01', time: '11:30', customer: { name: '山田', phone: '09012345678' }, lineIdToken: 'good-id-token' } });
+  assert.equal(ok.status, 200);
+  const push = s.line.calls.find(c => c.url.endsWith('/push'));
+  const msg = JSON.parse(push.opts.body);
+  assert.equal(msg.to, 'U' + 'a'.repeat(32));
+  assert.match(msg.messages[0].text, /ご予約が確定しました/);
+  assert.equal(push.opts.headers.Authorization, 'Bearer dummy-access-token');
+});
+
+test('server refuses to start without a cancel secret', () => {
+  assert.throws(() => createApp({ env: { ...env, CANCEL_SECRET: '' } }), /CANCEL_SECRET/);
+});

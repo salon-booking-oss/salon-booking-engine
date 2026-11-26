@@ -1,0 +1,19 @@
+:root { --accent: #06c755; --ink: #222; --muted: #666; --line: #ddd; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; color: var(--ink); background: #fafafa; }
+main { max-width: 640px; margin: 0 auto; padding: 16px; }
+h1 { font-size: 1.4rem; } h2 { font-size: 1.05rem; margin-top: 1.6rem; }
+section { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 4px 14px 14px; margin-bottom: 12px; }
+.menu { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid #f0f0f0; }
+.menu select { margin-left: 28px; }
+.week-nav button { white-space: nowrap; }
+.week-nav { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.day { padding: 8px 0; border-bottom: 1px solid #f0f0f0; }
+.times { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; color: var(--muted); }
+button { font: inherit; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
+.times button.on, button[type=submit], #cancel { background: var(--accent); color: #fff; border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: default; }
+label { display: block; margin: 10px 0; }
+input, textarea, select { font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+form input, form textarea { width: 100%; margin-top: 4px; }
+.note { color: var(--muted); font-size: .9rem; } .chosen { font-weight: bold; } .error { color: #c00; }

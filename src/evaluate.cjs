@@ -1,0 +1,215 @@
+'use strict';
+// Deterministic booking evaluation: menus -> effective menus -> price and duration -> start times.
+// Pure functions of (config, request, snapshot). Nothing here reads a clock or a database.
+
+const { fail } = require('./errors.cjs');
+const T = require('./time.cjs');
+const { dayHours } = require('./config.cjs');
+
+const BOOKABLE = ['allowed', 'allowed_with_warnings'];
+const NOT_BOOKABLE = ['rejected', 'unavailable', 'needs_store_confirmation'];
+
+// Highest number of intervals that overlap anywhere inside [start, end).
+function peakOverlap(intervals, start, end) {
+  const hits = intervals.filter(r => r.start < end && r.end > start);
+  if (!hits.length) return { peak: 0, hits };
+  const points = [start, ...hits.map(r => r.start).filter(s => s > start && s < end)];
+  const peak = Math.max(...points.map(p => hits.filter(r => r.start <= p && r.end > p).length));
+  return { peak, hits };
+}
+
+function createEvaluator(config) {
+  const { booking, menus, rules } = config;
+
+  function selectMenus(menuIds, variants, store, result) {
+    if (!Array.isArray(menuIds) || !menuIds.length || menuIds.length > 20 || new Set(menuIds).size !== menuIds.length ||
+        menuIds.some(id => typeof id !== 'string')) fail('invalid_menu_ids');
+    for (const id of menuIds) {
+      const m = menus.get(id);
+      if (!m) { result.reasons.push({ code: 'unknown_menu', menuIds: [id] }); continue; }
+      if (!store && !m.online) result.reasons.push({ code: 'menu_not_bookable_online', menuIds: [id] });
+    }
+    if (result.reasons.length) return null;
+
+    // 1) containment: "カット＋シェービング" already includes "カット".
+    // 2) normalization: "カット" + "シェービング" become "カット＋シェービング".
+    // Repeat until nothing changes, because one step can expose the next.
+    const set = new Set(menuIds);
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const c of rules.contains) {
+        if (set.has(c.container) && set.has(c.included)) { set.delete(c.included); changed = true; result.normalization.push({ removed: [c.included], kept: c.container }); }
+      }
+      for (const n of rules.normalizations) {
+        if (n.from.every(id => set.has(id))) { n.from.forEach(id => set.delete(id)); set.add(n.to); changed = true; result.normalization.push({ removed: n.from, kept: n.to }); }
+      }
+    }
+    const effective = [...set].sort((a, b) => menus.get(a).sortOrder - menus.get(b).sortOrder || (a < b ? -1 : 1));
+    for (const ex of rules.exclusions) if (ex.every(id => set.has(id))) result.reasons.push({ code: 'excluded_combination', menuIds: ex });
+    if (result.reasons.length) return null;
+
+    const v = variants || {};
+    const items = [];
+    for (const id of effective) {
+      const m = menus.get(id);
+      if (m.variants) {
+        const key = v[id];
+        if (key === undefined || key === null) { result.missingInformation.push('variants.' + id); continue; }
+        const picked = m.variants[key];
+        if (!picked) { result.reasons.push({ code: 'unknown_variant', menuIds: [id] }); continue; }
+        items.push({ menuId: id, name: m.name, variant: key, variantLabel: picked.label, priceYen: picked.priceYen, priceMaxYen: picked.priceMaxYen, durationMinutes: picked.durationMinutes });
+      } else {
+        items.push({ menuId: id, name: m.name, variant: null, variantLabel: null, priceYen: m.priceYen, priceMaxYen: m.priceMaxYen, durationMinutes: m.durationMinutes });
+      }
+    }
+    return { effective, items };
+  }
+
+  function priceOf(items, discountDisabled) {
+    const subtotal = { minYen: 0, maxYen: 0 };
+    for (const i of items) { subtotal.minYen += i.priceYen; subtotal.maxYen += i.priceMaxYen; }
+    let discount = { amountYen: 0, menuIds: [], label: '' };
+    if (!discountDisabled) {
+      const ids = items.map(i => i.menuId);
+      for (const r of rules.pairDiscounts) for (const x of ids) for (const y of ids) {
+        if (x !== y && r.a.includes(x) && r.b.includes(y) && r.discountYen > discount.amountYen) discount = { amountYen: r.discountYen, menuIds: [x, y], label: r.label };
+      }
+    }
+    const total = { minYen: Math.max(0, subtotal.minYen - discount.amountYen), maxYen: Math.max(0, subtotal.maxYen - discount.amountYen) };
+    return { items: items.map(i => ({ ...i })), subtotal, discount, total, certainty: total.minYen === total.maxYen ? 'exact' : 'estimate' };
+  }
+
+  function durationOf(effective, items) {
+    // A dedicated duration for an exact combination wins over the sum (most specific = most menus).
+    const match = rules.combinationDurations.filter(c => c.menuIds.every(id => effective.includes(id)))
+      .sort((a, b) => b.menuIds.length - a.menuIds.length)[0];
+    if (!match) return items.reduce((s, i) => s + i.durationMinutes, 0);
+    const rest = items.filter(i => !match.menuIds.includes(i.menuId)).reduce((s, i) => s + i.durationMinutes, 0);
+    return match.durationMinutes + rest;
+  }
+
+  // snapshot: { now:{date,time}, occupancy:[{id,startDate,startTime,endDate,endTime}], specialDays?, discountDisabled? }
+  // request:  { menuIds, variants?, date, time?, excludeReservationId?, durationOverrideMinutes?, force? }
+  // authority: 'customer' | 'store'
+  function evaluate(request, snapshot, authority = 'customer') {
+    if (!['customer', 'store'].includes(authority)) fail('invalid_authority');
+    const store = authority === 'store';
+    if (!snapshot || !snapshot.now || !T.isDate(snapshot.now.date) || !T.isTime(snapshot.now.time)) fail('invalid_snapshot_clock');
+    const result = {
+      state: 'needs_information', bookable: null, authority, inputMenuIds: request.menuIds, effectiveMenuIds: null,
+      missingInformation: [], reasons: [], normalization: [], warnings: [], pricing: null, durationMinutes: null, scheduling: null
+    };
+    const finish = state => {
+      result.state = state;
+      result.bookable = BOOKABLE.includes(state) ? true : NOT_BOOKABLE.includes(state) ? false : null;
+      result.missingInformation = [...new Set(result.missingInformation)];
+      return result;
+    };
+
+    const picked = selectMenus(request.menuIds, request.variants, store, result);
+    if (!picked) return finish('rejected');
+    result.effectiveMenuIds = picked.effective;
+    if (result.reasons.length) return finish('rejected');
+    if (result.missingInformation.length) return finish('needs_information');
+    result.pricing = priceOf(picked.items, snapshot.discountDisabled === true);
+    let duration = durationOf(picked.effective, picked.items);
+    if (request.durationOverrideMinutes !== undefined) {
+      if (!store) fail('unauthorized_store_operation');
+      if (!Number.isSafeInteger(request.durationOverrideMinutes) || request.durationOverrideMinutes <= 0) fail('invalid_duration_override');
+      duration = request.durationOverrideMinutes;
+    }
+    result.durationMinutes = duration;
+
+    if (request.date === undefined || request.date === null) { result.missingInformation.push('date'); return finish('needs_information'); }
+    if (!T.isDate(request.date)) { result.reasons.push({ code: 'invalid_date' }); return finish('rejected'); }
+    const step = store ? booking.slotMinutes : booking.customerStartIntervalMinutes;
+    if (request.time !== undefined && request.time !== null && (!T.isTime(request.time) || T.toMinutes(request.time) % booking.slotMinutes !== 0)) {
+      result.reasons.push({ code: 'invalid_start_time' }); return finish('rejected');
+    }
+
+    const day = dayHours(config, request.date, snapshot.specialDays || {});
+    const origin = T.dayNumber(request.date) * 1440;
+    const occupied = (snapshot.occupancy || []).filter(r => r.id !== request.excludeReservationId).map(r => {
+      if (!T.isDate(r.startDate) || !T.isTime(r.startTime) || !T.isDate(r.endDate) || !T.isTime(r.endTime)) fail('invalid_occupancy', r.id);
+      return { id: r.id, start: T.absolute(r.startDate, r.startTime), end: T.absolute(r.endDate, r.endTime) };
+    }).filter(r => r.end > r.start);
+    const nowAbs = T.absolute(snapshot.now.date, snapshot.now.time);
+    const lead = request.date === snapshot.now.date ? booking.sameDay.leadMinutes : 0;
+    const sameDayClosed = !store && !booking.sameDay.enabled && request.date === snapshot.now.date;
+    const tooFar = !store && T.dayNumber(request.date) - T.dayNumber(snapshot.now.date) > booking.maxDaysAhead;
+    const fits = m => {
+      const s = origin + m, e = s + duration;
+      return peakOverlap(occupied, s, e).peak < booking.capacity;
+    };
+    const customerOk = m => !day.closed && !sameDayClosed && !tooFar && m >= T.toMinutes(day.open) && m + duration <= T.toMinutes(day.close) &&
+      origin + m > nowAbs + (store ? 0 : lead) && fits(m);
+
+    let starts = [];
+    if (!day.closed) {
+      const open = T.toMinutes(day.open), close = T.toMinutes(day.close);
+      for (let m = Math.ceil(open / step) * step; m + duration <= close; m += step) starts.push(m);
+      if (!store && booking.gapFill) {
+        // The end of an existing booking that is off the customer grid is also offered, so short gaps get filled.
+        const ends = occupied.map(r => r.end - origin).filter(m => m > 0 && m < 1440 && m % step !== 0);
+        starts = [...new Set([...starts, ...ends])].sort((a, b) => a - b);
+      }
+    }
+    const available = starts.filter(customerOk).map(T.toTime);
+    result.scheduling = { date: request.date, closed: day.closed, closedReason: day.reason, open: day.open, close: day.close,
+      slotMinutes: booking.slotMinutes, startIntervalMinutes: step, availableStartTimes: available, start: null, end: null };
+
+    if (request.time === undefined || request.time === null) {
+      if (!store && (day.closed || sameDayClosed || tooFar)) {
+        result.reasons.push({ code: day.closed ? 'closed' : sameDayClosed ? 'same_day_closed' : 'too_far_ahead' });
+        return finish('unavailable');
+      }
+      return finish('ready_for_time_selection');
+    }
+
+    const m = T.toMinutes(request.time), start = origin + m, end = start + duration;
+    result.scheduling.start = { date: request.date, time: request.time };
+    result.scheduling.end = { date: T.addDays(request.date, Math.floor((m + duration) / 1440)), time: T.toTime(m + duration) };
+
+    if (!store) {
+      if (!available.includes(request.time)) {
+        const code = day.closed ? 'closed' : sameDayClosed ? 'same_day_closed' : tooFar ? 'too_far_ahead' :
+          start <= nowAbs ? 'past_start' : start <= nowAbs + lead ? 'within_lead_time' :
+          m % step !== 0 && !starts.includes(m) ? 'invalid_start_time' :
+          (m < T.toMinutes(day.open) || m + duration > T.toMinutes(day.close)) ? 'outside_hours' : 'conflict';
+        result.reasons.push({ code });
+        return finish('rejected');
+      }
+      return finish('allowed');
+    }
+
+    // Store: anything goes, but every problem is a warning the staff must confirm (force).
+    const w = result.warnings;
+    if (day.closed) w.push({ code: 'closed' });
+    if (start <= nowAbs) w.push({ code: 'past_start' });
+    if (!day.closed && (m < T.toMinutes(day.open) || m + duration > T.toMinutes(day.close))) w.push({ code: 'outside_hours' });
+    const { peak, hits } = peakOverlap(occupied, start, end);
+    if (peak >= booking.capacity) w.push({ code: 'conflict', reservationIds: hits.map(h => h.id) });
+    if (!w.length) return finish('allowed');
+    return finish(request.force === true ? 'allowed_with_warnings' : 'needs_store_confirmation');
+  }
+
+  // Seven (or n) days of availability for a calendar view.
+  function evaluateDays(request, snapshot, days = 7, authority = 'customer') {
+    if (!T.isDate(request.startDate) || !Number.isSafeInteger(days) || days < 1 || days > 31) fail('invalid_range');
+    const out = {};
+    for (let i = 0; i < days; i++) {
+      const date = T.addDays(request.startDate, i);
+      out[date] = evaluate({ menuIds: request.menuIds, variants: request.variants, date }, snapshot, authority);
+    }
+    return out;
+  }
+
+  function listMenus({ includeOffline = false } = {}) {
+    return [...menus.values()].filter(m => includeOffline || m.online).sort((a, b) => a.sortOrder - b.sortOrder)
+      .map(m => JSON.parse(JSON.stringify(m)));
+  }
+
+  return Object.freeze({ evaluate, evaluateDays, listMenus });
+}
+
+module.exports = { createEvaluator, peakOverlap };

@@ -1,0 +1,350 @@
+'use strict';
+// Booking service: create / reschedule / cancel / approve on top of a transactional document store.
+//
+// Why double booking cannot happen:
+//   Every operation reads days/{date} for the dates around the booking INSIDE the transaction,
+//   evaluates against that occupancy, and writes the same days/{date} documents back. Two
+//   operations on the same day therefore conflict at commit; the loser is retried and
+//   re-evaluated against the winner's booking.
+// Why a retried request never books twice:
+//   Each write commits together with operations/{requestId}. A resent request with the same
+//   content returns the stored result; the same requestId with different content is refused.
+// Why stale edits are refused:
+//   Reservations carry a revision; staff edits must send expectedRevision.
+//
+// Side effects (LINE messages, e-mail, calendar sync ...) belong in hooks.onCommitted, which
+// runs after the commit and never inside a transaction.
+
+const crypto = require('node:crypto');
+const { fail } = require('./errors.cjs');
+const T = require('./time.cjs');
+const { normalizeConfig, normalizeSpecialDays } = require('./config.cjs');
+const { createEvaluator } = require('./evaluate.cjs');
+
+const order = v => Array.isArray(v) ? v.map(order) : v && typeof v === 'object' ?
+  Object.fromEntries(Object.keys(v).sort().map(k => [k, order(v[k])])) : v;
+const canonical = v => JSON.stringify(order(v));
+const sha256 = v => crypto.createHash('sha256').update(canonical(v)).digest('hex');
+const ACTIVE = ['confirmed', 'pending'];
+
+function defaultValidateCustomer(c) {
+  if (!c || typeof c !== 'object') fail('invalid_customer');
+  const name = typeof c.name === 'string' ? c.name.normalize('NFKC').trim() : '';
+  // 40 characters max, no control characters, nothing that looks like a URL.
+  if (!name || [...name].length > 40 || /[\u0000-\u001f\u007f]/.test(name) || /(https?:|www\.|\.(com|net|jp|org)\b)/i.test(name)) fail('invalid_customer_name');
+  const phone = typeof c.phone === 'string' ? c.phone.normalize('NFKC').replace(/[-\s()]/g, '') : '';
+  if (!/^0\d{9,10}$/.test(phone)) fail('invalid_customer_phone');
+  const email = c.email === undefined || c.email === null || c.email === '' ? null : String(c.email).trim();
+  if (email !== null && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) fail('invalid_customer_email');
+  const lineUserId = c.lineUserId ? String(c.lineUserId) : null;
+  return { name, phone, email, lineUserId };
+}
+
+function createBookingService({
+  config: rawConfig, store, now = () => new Date(), uuid = () => crypto.randomUUID(),
+  cancelSecret = null, hooks = {}, validateCustomer = defaultValidateCustomer
+}) {
+  const config = normalizeConfig(rawConfig);
+  const evaluator = createEvaluator(config);
+  if (!store || typeof store.runTransaction !== 'function') fail('store_required');
+  if (cancelSecret !== null && (typeof cancelSecret !== 'string' || cancelSecret.length < 32)) fail('cancel_secret_too_short');
+  const tz = config.salon.timeZone;
+  const clock = () => T.clockIn(tz, now());
+  const isoNow = () => now().toISOString();
+
+  // ---- cancel credentials: HMAC of the reservation id, so a retried create can return it again ----
+  const tokenFor = id => cancelSecret ? crypto.createHmac('sha256', cancelSecret).update('cancel:' + id).digest('base64url') : null;
+  function tokenMatches(id, token) {
+    const expected = tokenFor(id);
+    if (!expected || typeof token !== 'string') return false;
+    const a = Buffer.from(expected), b = Buffer.from(token);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  function actorOf(actor) {
+    if (!actor || !['customer', 'store'].includes(actor.kind)) fail('invalid_actor');
+    if (actor.kind === 'store' && (typeof actor.staffId !== 'string' || !actor.staffId)) fail('invalid_actor');
+    return actor.kind === 'store' ? { kind: 'store', staffId: actor.staffId } : { kind: 'customer' };
+  }
+  function requestIdOf(value) {
+    if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{8,80}$/.test(value)) fail('invalid_request_id');
+    return value;
+  }
+
+  const dayPath = date => 'days/' + date;
+  const resPath = id => 'reservations/' + id;
+  const opPath = id => 'operations/' + id;
+  const SETTINGS = 'settings/specialDays';
+
+  // Reads (inside tx) the occupancy around `date` and returns the evaluation snapshot.
+  async function readDays(tx, date) {
+    const dates = [T.addDays(date, -1), date, T.addDays(date, 1)];
+    const [prev, cur, next, settings] = await tx.getAll([...dates.map(dayPath), SETTINGS]);
+    const days = Object.fromEntries([prev, cur, next].map((d, i) => [dates[i], d.exists ? d.data.items : []]));
+    const occupancy = Object.values(days).flat().filter((r, i, all) => all.findIndex(x => x.id === r.id) === i);
+    return { days, snapshot: { now: clock(), occupancy, specialDays: settings.exists ? settings.data.days : {} } };
+  }
+  function datesOf(start, end) {
+    const out = [];
+    for (let d = start.date; d <= end.date; d = T.addDays(d, 1)) { out.push(d); if (end.time === '00:00' && T.addDays(d, 1) === end.date) break; }
+    return out;
+  }
+  function occupancyItem(r) { return { id: r.id, startDate: r.start.date, startTime: r.start.time, endDate: r.end.date, endTime: r.end.time }; }
+  // Writes the reservation's new interval into days docs (removing it from old ones).
+  function writeDays(tx, days, id, oldItem, newItem) {
+    const touched = new Set();
+    if (oldItem) datesOf({ date: oldItem.startDate }, { date: oldItem.endDate, time: oldItem.endTime }).forEach(d => touched.add(d));
+    if (newItem) datesOf({ date: newItem.startDate }, { date: newItem.endDate, time: newItem.endTime }).forEach(d => touched.add(d));
+    for (const d of touched) {
+      if (!(d in days)) fail('internal_day_not_read', d);
+      const items = days[d].filter(x => x.id !== id);
+      if (newItem && datesOf({ date: newItem.startDate }, { date: newItem.endDate, time: newItem.endTime }).includes(d)) items.push(newItem);
+      items.sort((a, b) => (a.startDate + a.startTime < b.startDate + b.startTime ? -1 : 1));
+      tx.set(dayPath(d), { date: d, items });
+    }
+  }
+
+  // Idempotency: returns the stored result for a resent request, refuses a reused id.
+  async function receipt(tx, requestId, kind, content) {
+    const hash = sha256({ kind, content });
+    const op = await tx.get(opPath(requestId));
+    if (!op.exists) return { hash, replay: null };
+    if (op.data.contentHash !== hash) fail('request_id_reused');
+    return { hash, replay: op.data.result };
+  }
+
+  const view = (r, actor) => {
+    if (!r) return null;
+    const v = JSON.parse(JSON.stringify(r));
+    if (actor.kind === 'customer') { delete v.customer; delete v.staffNote; delete v.history; }
+    return v;
+  };
+
+    async function emit(events) {
+    for (const e of events) {
+      if (typeof hooks.onCommitted !== 'function') continue;
+      try { await hooks.onCommitted(e); }
+      catch (err) { if (typeof hooks.onHookError === 'function') hooks.onHookError(err, e); }
+    }
+  }
+
+  function evaluationFailure(e) {
+    return { ok: false, code: e.state === 'needs_store_confirmation' ? 'needs_store_confirmation' : e.state === 'needs_information' ? 'needs_information' : 'not_bookable', evaluation: e };
+  }
+
+  // ------------------------------------------------------------------ create
+  async function create(input, actorInput) {
+    const actor = actorOf(actorInput);
+    const requestId = requestIdOf(input.requestId);
+    const customer = input.kind === 'block' ? null : validateCustomer(input.customer);
+    if (input.kind === 'block' && actor.kind !== 'store') fail('unauthorized_store_operation');
+    const content = {
+      kind: input.kind === 'block' ? 'block' : 'reservation', menuIds: input.menuIds || null, variants: input.variants || null,
+      date: input.date, time: input.time, customer, note: typeof input.note === 'string' ? input.note.slice(0, 500) : null,
+      title: input.kind === 'block' ? String(input.title || '').slice(0, 80) : null,
+      endTime: input.kind === 'block' ? input.endTime : null,
+      durationOverrideMinutes: input.durationOverrideMinutes, force: input.force === true, actor
+    };
+    const id = uuid();
+    const events = [];
+    const out = await store.runTransaction(async tx => {
+      events.length = 0;
+      const r = await receipt(tx, requestId, 'create', content);
+      if (r.replay) return { ...r.replay, replayed: true };
+      if (!T.isDate(content.date)) return { ok: false, code: 'not_bookable', evaluation: null, reason: 'invalid_date' };
+      const { days, snapshot } = await readDays(tx, content.date);
+      let start, end, evaluation = null;
+      if (content.kind === 'block') {
+        if (!T.isDate(content.date) || !T.isTime(content.time) || !T.isTime(content.endTime) || content.endTime <= content.time) fail('invalid_block');
+        start = { date: content.date, time: content.time }; end = { date: content.date, time: content.endTime };
+      } else {
+        evaluation = evaluator.evaluate({ menuIds: content.menuIds, variants: content.variants, date: content.date, time: content.time,
+          durationOverrideMinutes: content.durationOverrideMinutes, force: content.force }, snapshot, actor.kind);
+        if (!evaluation.bookable) {
+          const result = evaluationFailure(evaluation);
+          return result; // nothing written: a later retry with the same id may succeed once the slot frees up
+        }
+        start = evaluation.scheduling.start; end = evaluation.scheduling.end;
+        if (end.date > T.addDays(start.date, 1)) fail('duration_too_long');
+      }
+      const approval = config.booking.approval;
+      const startAbs = T.absolute(start.date, start.time), nowAbs = T.absolute(snapshot.now.date, snapshot.now.time);
+      const needsApproval = content.kind === 'reservation' && actor.kind === 'customer' && approval.enabled && startAbs - nowAbs > approval.autoConfirmMinutesBefore;
+      const reservation = {
+        id, kind: content.kind, revision: 1, status: needsApproval ? 'pending' : 'confirmed', source: actor.kind,
+        menuIds: content.menuIds, effectiveMenuIds: evaluation ? evaluation.effectiveMenuIds : null, variants: content.variants,
+        start, end, durationMinutes: evaluation ? evaluation.durationMinutes : T.toMinutes(end.time) - T.toMinutes(start.time),
+        pricing: evaluation ? evaluation.pricing : null, customer, note: content.note, title: content.title,
+        approvalDeadline: needsApproval ? { date: T.addDays(start.date, Math.floor((T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) / 1440)), time: T.toTime(T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) } : null,
+        warnings: evaluation ? evaluation.warnings : [], createdAt: isoNow(), updatedAt: isoNow(), requestId
+      };
+      tx.set(resPath(id), reservation);
+      writeDays(tx, days, id, null, occupancyItem(reservation));
+      const result = { ok: true, reservation: view(reservation, actor), cancelToken: actor.kind === 'customer' ? tokenFor(id) : null };
+      tx.set(opPath(requestId), { requestId, kind: 'create', contentHash: r.hash, result, at: isoNow() });
+      events.push({ type: 'created', reservation, actor });
+      return { ...result, replayed: false };
+    });
+    if (!out.replayed) await emit(events);
+    return out;
+  }
+
+  // ------------------------------------------------------------------ reschedule (store)
+  async function reschedule(input, actorInput) {
+    const actor = actorOf(actorInput);
+    if (actor.kind !== 'store') fail('unauthorized_store_operation');
+    const requestId = requestIdOf(input.requestId);
+    const content = { reservationId: input.reservationId, expectedRevision: input.expectedRevision, date: input.date, time: input.time,
+      menuIds: input.menuIds || null, variants: input.variants || null, durationOverrideMinutes: input.durationOverrideMinutes, force: input.force === true };
+    const events = [];
+    const out = await store.runTransaction(async tx => {
+      events.length = 0;
+      const r = await receipt(tx, requestId, 'reschedule', content);
+      if (r.replay) return { ...r.replay, replayed: true };
+      if (!T.isDate(content.date)) fail('invalid_date');
+      const cur = await tx.get(resPath(String(content.reservationId)));
+      if (!cur.exists) fail('reservation_not_found');
+      const old = cur.data;
+      if (!ACTIVE.includes(old.status) || old.kind !== 'reservation') fail('reservation_not_active');
+      if (old.revision !== content.expectedRevision) return { ok: false, code: 'revision_conflict', currentRevision: old.revision };
+      const { days: newDays, snapshot } = await readDays(tx, content.date);
+      const oldRead = await tx.getAll([T.addDays(old.start.date, -1), old.start.date, old.end.date].map(dayPath));
+      const days = { ...newDays };
+      [T.addDays(old.start.date, -1), old.start.date, old.end.date].forEach((d, i) => { if (!(d in days)) days[d] = oldRead[i].exists ? oldRead[i].data.items : []; });
+      const evaluation = evaluator.evaluate({ menuIds: content.menuIds || old.menuIds, variants: content.variants || old.variants, date: content.date, time: content.time,
+        excludeReservationId: old.id, durationOverrideMinutes: content.durationOverrideMinutes, force: content.force }, snapshot, 'store');
+      if (!evaluation.bookable) return evaluationFailure(evaluation);
+      const next = { ...old, revision: old.revision + 1, menuIds: content.menuIds || old.menuIds, variants: content.variants || old.variants,
+        effectiveMenuIds: evaluation.effectiveMenuIds, start: evaluation.scheduling.start, end: evaluation.scheduling.end,
+        durationMinutes: evaluation.durationMinutes, pricing: evaluation.pricing, warnings: evaluation.warnings, updatedAt: isoNow() };
+      tx.set(resPath(old.id), next);
+      writeDays(tx, days, old.id, occupancyItem(old), occupancyItem(next));
+      const result = { ok: true, reservation: view(next, actor) };
+      tx.set(opPath(requestId), { requestId, kind: 'reschedule', contentHash: r.hash, result, at: isoNow() });
+      events.push({ type: 'rescheduled', reservation: next, previous: old, actor });
+      return { ...result, replayed: false };
+    });
+    if (!out.replayed) await emit(events);
+    return out;
+  }
+
+  // ------------------------------------------------------------------ status transitions
+  // cancel (customer with cancelToken, or store with expectedRevision), approve / reject (store).
+  async function transition(input, actorInput, kind) {
+    const actor = actorOf(actorInput);
+    if (kind !== 'cancel' && actor.kind !== 'store') fail('unauthorized_store_operation');
+    const requestId = requestIdOf(input.requestId);
+    const content = { reservationId: input.reservationId, expectedRevision: input.expectedRevision ?? null, by: actor.kind };
+    const events = [];
+    const out = await store.runTransaction(async tx => {
+      events.length = 0;
+      const r = await receipt(tx, requestId, kind, content);
+      if (r.replay) return { ...r.replay, replayed: true };
+      const cur = await tx.get(resPath(String(content.reservationId)));
+      if (!cur.exists) fail(actor.kind === 'customer' ? 'forbidden' : 'reservation_not_found');
+      const old = cur.data;
+      if (actor.kind === 'customer') {
+        if (!tokenMatches(old.id, input.cancelToken)) fail('forbidden');
+      } else if (old.revision !== content.expectedRevision) {
+        return { ok: false, code: 'revision_conflict', currentRevision: old.revision };
+      }
+      const allowed = { cancel: ACTIVE, approve: ['pending'], reject: ['pending'] }[kind];
+      if (!allowed.includes(old.status)) return { ok: false, code: 'invalid_status', status: old.status };
+      if (actor.kind === 'customer') {
+        const limit = config.booking.customerCancelMinutesBefore ?? 0, c = clock();
+        if (T.absolute(old.start.date, old.start.time) - T.absolute(c.date, c.time) < limit) return { ok: false, code: 'cancel_deadline_passed' };
+      }
+      const status = { cancel: 'cancelled', approve: 'confirmed', reject: 'rejected' }[kind];
+      const frees = status !== 'confirmed';
+      let days = null;
+      if (frees) {
+        const dates = datesOf(old.start, old.end);
+        const docs = await tx.getAll(dates.map(dayPath));
+        days = Object.fromEntries(dates.map((d, i) => [d, docs[i].exists ? docs[i].data.items : []]));
+      }
+      const next = { ...old, revision: old.revision + 1, status, approvalDeadline: null, updatedAt: isoNow() };
+      tx.set(resPath(old.id), next);
+      if (frees) writeDays(tx, days, old.id, occupancyItem(old), null);
+      const result = { ok: true, reservation: view(next, actor) };
+      tx.set(opPath(requestId), { requestId, kind, contentHash: r.hash, result, at: isoNow() });
+      events.push({ type: { cancel: 'cancelled', approve: 'approved', reject: 'rejected' }[kind], reservation: next, actor });
+      return { ...result, replayed: false };
+    });
+    if (out.ok && !out.replayed) await emit(events);
+    return out;
+  }
+  const cancel = (input, actor) => transition(input, actor, 'cancel');
+  const approve = (input, actor) => transition(input, actor, 'approve');
+  const reject = (input, actor) => transition(input, actor, 'reject');
+
+  // Pending customer bookings become confirmed automatically shortly before the start.
+  // Call this from a scheduler (cron, Cloud Scheduler, GAS time trigger ...).
+  async function autoConfirmDue() {
+    const c = clock(), nowKey = c.date + ' ' + c.time, done = [];
+    for (const { data } of await store.list('reservations/')) {
+      if (data.status !== 'pending' || !data.approvalDeadline) continue;
+      if (data.approvalDeadline.date + ' ' + data.approvalDeadline.time > nowKey) continue;
+      const events = [];
+      const next = await store.runTransaction(async tx => {
+        events.length = 0;
+        const cur = await tx.get(resPath(data.id));
+        if (!cur.exists || cur.data.status !== 'pending') return null;
+        const n = { ...cur.data, revision: cur.data.revision + 1, status: 'confirmed', approvalDeadline: null, updatedAt: isoNow() };
+        tx.set(resPath(n.id), n);
+        events.push({ type: 'auto_confirmed', reservation: n, actor: { kind: 'system' } });
+        return n;
+      });
+      if (next) { done.push(next.id); await emit(events); }
+    }
+    return done;
+  }
+
+  // ------------------------------------------------------------------ reads
+  async function availability({ menuIds, variants, startDate, days = 7 }, actorInput) {
+    const actor = actorOf(actorInput);
+    if (!T.isDate(startDate) || !Number.isSafeInteger(days) || days < 1 || days > 31) fail('invalid_range');
+    const dates = Array.from({ length: days + 2 }, (_, i) => T.addDays(startDate, i - 1));
+    const docs = await Promise.all(dates.map(d => store.get(dayPath(d))));
+    const settings = await store.get(SETTINGS);
+    const occupancy = docs.flatMap(d => d.exists ? d.data.items : []).filter((r, i, all) => all.findIndex(x => x.id === r.id) === i);
+    const snapshot = { now: clock(), occupancy, specialDays: settings.exists ? settings.data.days : {} };
+    return evaluator.evaluateDays({ menuIds, variants, startDate }, snapshot, days, actor.kind);
+  }
+
+  async function getReservation(id, actorInput, cancelToken) {
+    const actor = actorOf(actorInput);
+    const d = await store.get(resPath(String(id)));
+    if (!d.exists) return null;
+    if (actor.kind === 'customer' && !tokenMatches(d.data.id, cancelToken)) fail('forbidden');
+    return view(d.data, actor);
+  }
+
+  async function listReservations({ from, to, includeInactive = false }, actorInput) {
+    const actor = actorOf(actorInput);
+    if (actor.kind !== 'store') fail('unauthorized_store_operation');
+    if (!T.isDate(from) || !T.isDate(to) || to < from) fail('invalid_range');
+    return (await store.list('reservations/')).map(x => x.data)
+      .filter(r => r.start.date >= from && r.start.date <= to && (includeInactive || ACTIVE.includes(r.status)))
+      .sort((a, b) => (a.start.date + a.start.time < b.start.date + b.start.time ? -1 : 1));
+  }
+
+  // 臨時休業・臨時営業. value: {closed:true} | {open, close} | null (remove).
+  async function setSpecialDay({ date, value }, actorInput) {
+    const actor = actorOf(actorInput);
+    if (actor.kind !== 'store') fail('unauthorized_store_operation');
+    if (!T.isDate(date)) fail('invalid_date');
+    return store.runTransaction(async tx => {
+      const cur = await tx.get(SETTINGS);
+      const days = { ...(cur.exists ? cur.data.days : {}) };
+      if (value === null) delete days[date];
+      else Object.assign(days, normalizeSpecialDays({ [date]: value }));
+      tx.set(SETTINGS, { days });
+      return days;
+    });
+  }
+
+  return Object.freeze({ config, evaluator, listMenus: evaluator.listMenus, create, reschedule, cancel, approve, reject,
+    autoConfirmDue, availability, getReservation, listReservations, setSpecialDay });
+}
+
+module.exports = { createBookingService, defaultValidateCustomer, canonical, sha256 };

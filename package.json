@@ -1,0 +1,15 @@
+{
+  "name": "salon-booking-engine",
+  "version": "0.1.0",
+  "description": "美容室・サロン向けの予約エンジン。メニュー・料金・所要時間・営業日をJSONで書くだけで、空き枠計算と二重予約しない予約保存ができる。LINE(LIFF)サンプル付き。",
+  "license": "MIT",
+  "main": "src/index.cjs",
+  "files": ["src", "examples/sample-salon"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test test/*.test.cjs",
+    "test:tz": "for tz in Asia/Tokyo UTC America/New_York; do TZ=$tz node --test test/*.test.cjs || exit 1; done",
+    "start": "node examples/line-booking/server.cjs"
+  },
+  "keywords": ["booking", "reservation", "salon", "line", "liff", "firestore", "予約"]
+}
