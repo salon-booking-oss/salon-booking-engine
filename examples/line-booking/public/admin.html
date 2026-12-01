@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>予約一覧（お店用）</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  .r { padding: 10px 0; border-bottom: 1px solid #eee; }
+  .r .when { font-weight: bold; }
+  .r .actions { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .pending { color: #b26a00; font-weight: bold; }
+  .danger { color: #c00; border-color: #e8b4b4; }
+</style>
+</head>
+<body>
+<main>
+  <h1>予約一覧（お店用）</h1>
+  <section id="login">
+    <label>管理用パスワード（ADMIN_TOKEN） <input id="token" type="password" autocomplete="current-password"></label>
+    <button id="enter" type="button">表示する</button>
+  </section>
+  <section id="list" hidden>
+    <p class="note">今日から60日分。お客様の名前・電話番号が表示されるので、人に見せないでください。</p>
+    <button id="reload" type="button">更新</button>
+    <div id="items"></div>
+  </section>
+  <section id="days" hidden>
+    <h2>臨時休業・臨時営業</h2>
+    <label>日付 <input id="sd-date" type="date"></label>
+    <label><input id="sd-closed" type="checkbox" checked> 休みにする</label>
+    <label>営業時間（休みにしない場合） <input id="sd-open" type="time" value="10:00"> 〜 <input id="sd-close" type="time" value="19:00"></label>
+    <button id="sd-save" type="button">保存</button>
+    <button id="sd-clear" type="button">この日の設定を消す</button>
+    <p id="sd-result" class="note"></p>
+  </section>
+  <p id="error" class="error" role="alert"></p>
+</main>
+<script>
+'use strict';
+(function () {
+  const $ = id => document.getElementById(id);
+  const pad = n => String(n).padStart(2, '0');
+  const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const rid = () => 'admin-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(16).slice(2));
+  const WD = ['日', '月', '火', '水', '木', '金', '土'];
+  const label = s => { const d = new Date(s + 'T00:00:00'); return `${d.getMonth() + 1}/${d.getDate()}(${WD[d.getDay()]})`; };
+  let token = sessionStorage.getItem('adminToken') || '';
+
+  async function call(path, body) {
+    const res = await fetch(path, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+    if (res.status === 401) { sessionStorage.removeItem('adminToken'); $('login').hidden = false; $('list').hidden = $('days').hidden = true; throw new Error('パスワードが違います'); }
+    return res.json();
+  }
+
+  async function load() {
+    $('error').textContent = '';
+    const today = new Date(), to = new Date(); to.setDate(to.getDate() + 60);
+    const list = await call(`/api/admin/reservations?from=${iso(today)}&to=${iso(to)}`);
+    $('login').hidden = true; $('list').hidden = $('days').hidden = false;
+    const box = $('items'); box.textContent = '';
+    if (!list.length) box.textContent = '予約はありません。';
+    for (const r of list) {
+      const div = document.createElement('div'); div.className = 'r';
+      const when = document.createElement('div'); when.className = 'when';
+      when.textContent = `${label(r.start.date)} ${r.start.time}〜${r.end.time}`;
+      if (r.status === 'pending') { const p = document.createElement('span'); p.className = 'pending'; p.textContent = '　承認待ち'; when.append(p); }
+      const body = document.createElement('div');
+      if (r.kind === 'block') body.textContent = `（予定）${r.title || ''}`;
+      else {
+        const menus = (r.pricing?.items || []).map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name).join('、');
+        const t = r.pricing?.total;
+        body.textContent = `${r.customer?.name || ''} 様　${r.customer?.phone || ''}${r.customer?.lineUserId ? '　LINE' : ''}\n${menus}　${t ? (t.minYen === t.maxYen ? t.minYen.toLocaleString() : t.minYen.toLocaleString() + '〜' + t.maxYen.toLocaleString()) + '円' : ''}${r.note ? '\nご要望：' + r.note : ''}`;
+        body.style.whiteSpace = 'pre-line';
+      }
+      const actions = document.createElement('div'); actions.className = 'actions';
+      const act = (text, kind, confirmText, cls) => {
+        const b = document.createElement('button'); b.type = 'button'; b.textContent = text; if (cls) b.className = cls;
+        b.onclick = async () => {
+          if (confirmText && !window.confirm(confirmText)) return;
+          b.disabled = true;
+          const out = await call(`/api/admin/reservations/${encodeURIComponent(r.id)}/${kind}`, { requestId: rid(), expectedRevision: r.revision });
+          if (!out.ok) $('error').textContent = out.code === 'revision_conflict' ? '他の画面で変更されています。更新してからやり直してください。' : '操作できませんでした（' + out.code + '）';
+          load();
+        };
+        actions.append(b);
+      };
+      if (r.status === 'pending') { act('承認する', 'approve'); act('お断りする', 'reject', 'この予約をお断りしますか？', 'danger'); }
+      act('キャンセルする', 'cancel', 'この予約をキャンセルしますか？', 'danger');
+      div.append(when, body, actions); box.append(div);
+    }
+  }
+
+  async function special(value) {
+    const date = $('sd-date').value;
+    if (!date) { $('sd-result').textContent = '日付を選んでください。'; return; }
+    await call('/api/admin/special-days', { date, value });
+    $('sd-result').textContent = value === null ? `${date} の設定を消しました。` : value.closed ? `${date} を休みにしました。` : `${date} を ${value.open}〜${value.close} の営業にしました。`;
+  }
+
+  $('enter').onclick = () => { token = $('token').value; sessionStorage.setItem('adminToken', token); load().catch(e => { $('error').textContent = e.message; }); };
+  $('reload').onclick = () => load().catch(e => { $('error').textContent = e.message; });
+  $('sd-save').onclick = () => special($('sd-closed').checked ? { closed: true } : { open: $('sd-open').value, close: $('sd-close').value }).catch(e => { $('sd-result').textContent = e.message; });
+  $('sd-clear').onclick = () => special(null).catch(e => { $('sd-result').textContent = e.message; });
+  if (token) load().catch(e => { $('error').textContent = e.message; });
+})();
+</script>
+</body>
+</html>

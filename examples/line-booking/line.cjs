@@ -53,4 +53,15 @@ function messageFor(event, salonName) {
   }
 }
 
-module.exports = { createLine, messageFor };
+// Text sent to the owner (OWNER_LINE_USER_ID) when a customer books or cancels.
+function ownerMessageFor(event) {
+  const r = event.reservation, c = r.customer || {};
+  const when = `${r.start.date} ${r.start.time}〜${r.end.time}`;
+  const menus = (r.pricing?.items || []).map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name).join('、');
+  const who = `${c.name || ''} 様 ${c.phone || ''}${c.lineUserId ? '（LINE）' : '（WEB）'}`;
+  if (event.type === 'created') return `【新しい予約${r.status === 'pending' ? '・承認待ち' : ''}】\n${when}\n${menus}\n${who}${r.note ? '\nご要望：' + r.note : ''}`;
+  if (event.type === 'cancelled') return `【キャンセル】\n${when}\n${menus}\n${who}`;
+  return null;
+}
+
+module.exports = { createLine, messageFor, ownerMessageFor };

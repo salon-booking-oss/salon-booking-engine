@@ -93,3 +93,16 @@ test('FIRESTORE_ROOT switches the server to the Firestore store', async () => {
   assert.equal(out.ok, true);
   assert.ok(calls.some(p => p.startsWith('salons/test/days/')));
 });
+
+test('owner gets customer bookings on LINE, not their own staff actions', async t => {
+  const s = await start({ OWNER_LINE_USER_ID: 'U' + 'b'.repeat(32) }); t.after(s.close);
+  const made = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'own-req-000001', menuIds: ['cut'], date: '2026-12-01', time: '12:30', customer: { name: '山田', phone: '09000000000' }, note: '短めで' } });
+  assert.equal(made.status, 200);
+  const toOwner = s.line.calls.filter(c => c.url.endsWith('/push') && JSON.parse(c.opts.body).to === 'U' + 'b'.repeat(32));
+  assert.equal(toOwner.length, 1);
+  assert.match(JSON.parse(toOwner[0].opts.body).messages[0].text, /新しい予約[\s\S]*山田 様 09000000000（WEB）[\s\S]*ご要望：短めで/);
+  const admin = { Authorization: 'Bearer ' + env.ADMIN_TOKEN };
+  const c = await s.call(`/api/admin/reservations/${made.body.reservation.id}/cancel`, { method: 'POST', headers: admin, body: { requestId: 'own-req-000002', expectedRevision: 1 } });
+  assert.equal(c.body.reservation.status, 'cancelled');
+  assert.equal(s.line.calls.filter(x => x.url.endsWith('/push')).length, 1, 'staff cancel of a WEB booking sends nothing');
+});

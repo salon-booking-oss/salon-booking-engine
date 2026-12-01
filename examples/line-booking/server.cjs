@@ -12,7 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { createBookingService, createMemoryStore, createFirestoreStore, BookingError } = require('../../src/index.cjs');
-const { createLine, messageFor } = require('./line.cjs');
+const { createLine, messageFor, ownerMessageFor } = require('./line.cjs');
 
 function loadEnv(file) {
   if (!fs.existsSync(file)) return;
@@ -51,6 +51,11 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         const userId = event.reservation.customer?.lineUserId;
         const text = messageFor(event, config.salon.name);
         if (userId && text) await line.push(userId, text);
+        // The owner gets every customer booking and cancellation on LINE (OWNER_LINE_USER_ID).
+        if (env.OWNER_LINE_USER_ID && event.actor?.kind === 'customer') {
+          const ownerText = ownerMessageFor(event);
+          if (ownerText) await line.push(env.OWNER_LINE_USER_ID, ownerText);
+        }
       },
       onHookError: err => log.error('hook failed:', err.message)
     }
