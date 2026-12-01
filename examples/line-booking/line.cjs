@@ -4,6 +4,16 @@
 
 const VERIFY_URL = 'https://api.line.me/oauth2/v2.1/verify';
 const PUSH_URL = 'https://api.line.me/v2/bot/message/push';
+const REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
+const crypto = require('node:crypto');
+
+// LINE webhook signature: base64(HMAC-SHA256(channel secret, raw body)). Compare in constant time.
+function verifySignature(channelSecret, rawBody, signature) {
+  if (!channelSecret || typeof signature !== 'string' || !signature) return false;
+  const expected = Buffer.from(crypto.createHmac('sha256', channelSecret).update(rawBody).digest('base64'));
+  const got = Buffer.from(signature);
+  return expected.length === got.length && crypto.timingSafeEqual(expected, got);
+}
 
 function createLine({ loginChannelId = '', channelAccessToken = '', fetchImpl = globalThis.fetch, log = console } = {}) {
   // Verifies the ID token that liff.getIDToken() returned in the browser.
@@ -31,7 +41,19 @@ function createLine({ loginChannelId = '', channelAccessToken = '', fetchImpl = 
     return true;
   }
 
-  return { enabled: { login: !!loginChannelId, push: !!channelAccessToken }, verifyIdToken, push };
+  // Answers a webhook event (free, unlike push). The reply token is valid for a short time only.
+  async function reply(replyToken, text) {
+    if (!channelAccessToken || !replyToken) return false;
+    const res = await fetchImpl(REPLY_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + channelAccessToken },
+      body: JSON.stringify({ replyToken, messages: [{ type: 'text', text: text.slice(0, 5000) }] })
+    });
+    if (!res.ok) { log.error('LINE reply failed', res.status); return false; }
+    return true;
+  }
+
+  return { enabled: { login: !!loginChannelId, push: !!channelAccessToken }, verifyIdToken, push, reply };
 }
 
 // Text of the message sent after each committed change.
@@ -64,4 +86,4 @@ function ownerMessageFor(event) {
   return null;
 }
 
-module.exports = { createLine, messageFor, ownerMessageFor };
+module.exports = { verifySignature, createLine, messageFor, ownerMessageFor };

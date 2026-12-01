@@ -1,17 +1,33 @@
 {
   "name": "salon-booking-engine",
   "version": "0.1.0",
-  "description": "AIに指示すれば、自分の店用になるLINE・WEB予約システム。個人経営の美容室・フリーランス美容師向け。二重予約しない予約保存機能付き。",
+  "description": "AIに指示すれば、自分の店用になるLINE・WEB予約システム。ホームページ・AI受付・カルテは選んで使える。個人経営の美容室・フリーランス美容師向け",
   "license": "MIT",
   "main": "src/index.cjs",
-  "files": ["src", "examples/sample-salon"],
-  "engines": { "node": ">=20" },
-  "optionalDependencies": { "firebase-admin": "^13.0.0" },
+  "files": [
+    "src",
+    "examples/sample-salon"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "optionalDependencies": {
+    "@anthropic-ai/sdk": "^1.15.0",
+    "firebase-admin": "^13.0.0"
+  },
   "scripts": {
     "test": "node --test test/*.test.cjs",
     "test:tz": "for tz in Asia/Tokyo UTC America/New_York; do TZ=$tz node --test test/*.test.cjs || exit 1; done",
     "start": "node examples/line-booking/server.cjs",
     "check-config": "node scripts/check-config.cjs"
   },
-  "keywords": ["booking", "reservation", "salon", "line", "liff", "firestore", "予約"]
+  "keywords": [
+    "booking",
+    "reservation",
+    "salon",
+    "line",
+    "liff",
+    "firestore",
+    "予約"
+  ]
 }

@@ -1,0 +1,178 @@
+'use strict';
+// Optional features: カルテ, AI受付 (with a fake Claude client) and the homepage.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { createBookingService, createMemoryStore, normalizeConfig } = require('../src/index.cjs');
+const { createReception } = require('../src/ai/reception.cjs');
+const { createApp } = require('../examples/line-booking/server.cjs');
+const sample = require('../examples/sample-salon/config.json');
+
+const SECRET = 'test-secret-test-secret-test-secret-0123';
+const STAFF = { kind: 'store', staffId: 'staff-1' };
+const CUSTOMER = { kind: 'customer' };
+let seq = 0;
+const rid = () => 'req-' + String(++seq).padStart(6, '0');
+const withFeatures = (features, extra = {}) => ({ ...sample, features, ...extra });
+const SITE = { catchcopy: 'ひとりで、ていねいに。', concept: '完全予約制のプライベートサロンです。\n\n<script>alert(1)</script>', address: '東京都どこか1-2-3', phone: '03-0000-0000', themeColor: '#aa5500' };
+
+function setup(features, at = '2026-11-30T00:00:00Z') {
+  let instant = new Date(at);
+  const store = createMemoryStore();
+  const svc = createBookingService({ config: withFeatures(features), store, now: () => instant, cancelSecret: SECRET });
+  return { svc, store, setNow: iso => { instant = new Date(iso); } };
+}
+
+test('features: off by default, typos and missing homepage text are reported', () => {
+  assert.deepEqual({ ...normalizeConfig(sample).features }, { homepage: false, aiReception: false, karte: false });
+  assert.throws(() => normalizeConfig(withFeatures({ karute: true })), /features\.karute/);
+  assert.throws(() => normalizeConfig(withFeatures({ karte: 'yes' })), /true か false/);
+  assert.throws(() => normalizeConfig(withFeatures({ homepage: true }, { site: undefined })), /site/);
+  assert.throws(() => normalizeConfig(withFeatures({ homepage: true }, { site: { ...SITE, mapUrl: 'javascript:alert(1)' } })), /mapUrl/);
+  assert.equal(normalizeConfig(withFeatures({ homepage: true }, { site: SITE })).site.themeColor, '#aa5500');
+});
+
+test('カルテ: one record per customer, history, notes; nothing when turned off', async () => {
+  const off = setup({});
+  await off.svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-01', time: '11:00', customer: { name: '山田 花子', phone: '090-0000-0000' } }, CUSTOMER);
+  assert.equal((await off.store.list('customers/')).length, 0);
+  await assert.rejects(off.svc.searchCustomers({}, STAFF), /karte_disabled/);
+
+  const { svc } = setup({ karte: true });
+  const a = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-01', time: '11:00', customer: { name: '山田 花子', phone: '090-0000-0000' } }, CUSTOMER);
+  assert.equal(a.reservation.customerId, undefined, 'customers never see the カルテ id');
+  const b = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-08', time: '11:00', customer: { name: '山田花子', phone: '09000000000' } }, CUSTOMER);
+  await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-09', time: '11:00', customer: { name: '山田 太郎', phone: '090-0000-0000' } }, CUSTOMER);
+  const found = await svc.searchCustomers({ query: '山田' }, STAFF);
+  assert.equal(found.length, 2, 'same phone, different name: two people');
+  assert.equal((await svc.searchCustomers({ query: '0900000' }, STAFF)).length, 2);
+  const hanako = found.find(c => c.name.includes('花子'));
+  assert.equal(hanako.visits, 2);
+  await svc.cancel({ requestId: rid(), reservationId: b.reservation.id, cancelToken: b.cancelToken }, CUSTOMER);
+  const note = { requestId: 'note-000001', customerId: hanako.id, text: 'カラー 7レベル。根元しみやすい' };
+  assert.equal((await svc.addCustomerNote(note, STAFF)).replayed, false);
+  assert.equal((await svc.addCustomerNote(note, STAFF)).replayed, true, 'resent note is not added twice');
+  await assert.rejects(svc.addCustomerNote(note, CUSTOMER), /unauthorized/);
+  const k = await svc.getCustomer(hanako.id, STAFF);
+  assert.equal(k.notes.length, 1);
+  assert.deepEqual(k.history.map(h => [h.date, h.status]), [['2026-12-08', 'cancelled'], ['2026-12-01', 'confirmed']]);
+  assert.equal((await svc.setCustomerProfileNote({ customerId: hanako.id, profileNote: 'ジアミンNG', expectedRevision: k.revision }, STAFF)).ok, true);
+  assert.equal((await svc.setCustomerProfileNote({ customerId: hanako.id, profileNote: '古い画面', expectedRevision: k.revision }, STAFF)).code, 'revision_conflict');
+  assert.equal((await svc.getCustomer(hanako.id, STAFF)).profileNote, 'ジアミンNG');
+});
+
+// A stand-in for the Anthropic client: replays scripted turns and records every request.
+function fakeClaude(script) {
+  const requests = [];
+  let n = 0;
+  return { requests, beta: { messages: { create: async req => {
+    requests.push(JSON.parse(JSON.stringify(req)));
+    const step = script[n++];
+    if (!step) throw new Error('no more scripted turns');
+    return typeof step === 'function' ? step(req) : step;
+  } } } };
+}
+const toolUse = (name, input, id = 'tu_' + name + '_' + (++seq)) => ({ stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input }] });
+const say = text => ({ stop_reason: 'end_turn', content: [{ type: 'text', text }] });
+const lastToolResult = req => JSON.parse(req.messages[req.messages.length - 1].content[0].content);
+
+test('AI受付: books only after the customer answered, and only their own bookings', async () => {
+  const { svc, store } = setup({ aiReception: true, karte: true });
+  let proposalId = null;
+  const client = fakeClaude([
+    toolUse('check_availability', { menuIds: ['cut'], variants: null, startDate: '2026-12-01', days: 1 }),
+    toolUse('propose_booking', { menuIds: ['cut'], variants: null, date: '2026-12-01', time: '11:00', name: '佐藤 一郎', phone: '080-1111-2222', note: null }),
+    req => { proposalId = lastToolResult(req).proposalId; return toolUse('create_booking', { proposalId }); },
+    req => { assert.equal(lastToolResult(req).reason, 'customer_has_not_confirmed_yet'); return say('12/1 11:00 カット 4,000円でよろしいですか？'); },
+    () => toolUse('create_booking', { proposalId }),
+    req => { assert.equal(lastToolResult(req).ok, true); return say('ご予約を承りました。'); },
+    toolUse('cancel_booking', { reservationId: 'someone-else' }),
+    req => { assert.equal(lastToolResult(req).reason, 'not_found'); return say('ご予約が見つかりませんでした。'); },
+  ]);
+  const ai = createReception({ service: svc, store, client, now: () => new Date('2026-11-30T00:00:00Z') });
+  const U = 'U' + 'b'.repeat(32);
+  assert.match(await ai.handle({ userId: U, text: '明日の11時にカットできますか？佐藤一郎 080-1111-2222', eventId: 'ev1' }), /よろしいですか/);
+  const first = client.requests[0];
+  assert.match(first.messages[0].content, /［現在 2026-11-30（月）09:00］/);
+  assert.equal(first.model, 'claude-opus-5-5');
+  assert.ok(first.tools.every(t => t.strict && t.input_schema.additionalProperties === false));
+  assert.equal(first.thinking, undefined);
+  assert.equal((await store.list('reservations/')).length, 0, 'nothing booked before the customer answered');
+  assert.equal(await ai.handle({ userId: U, text: '同じ内容', eventId: 'ev1' }), null, 'LINE redelivery is ignored');
+  assert.match(await ai.handle({ userId: U, text: 'はい、お願いします', eventId: 'ev2' }), /承りました/);
+  const res = (await store.list('reservations/')).map(x => x.data);
+  assert.equal(res.length, 1);
+  assert.equal(res[0].customer.lineUserId, U, 'LINE id comes from the webhook, not the model');
+  assert.equal(res[0].customer.name, '佐藤 一郎');
+  assert.match(await ai.handle({ userId: 'U' + 'c'.repeat(32), text: `${res[0].id} をキャンセル`, eventId: 'ev3' }), /見つかりません/);
+  // History is append-only: earlier assistant turns are sent back exactly as received.
+  const later = client.requests[4].messages;
+  assert.deepEqual(later.slice(0, client.requests[3].messages.length), client.requests[3].messages);
+});
+
+test('AI受付: refusal and tool errors end in a polite fixed reply', async () => {
+  const { svc, store } = setup({ aiReception: true });
+  const client = fakeClaude([{ stop_reason: 'refusal', content: [] }]);
+  const ai = createReception({ service: svc, store, client, now: () => new Date('2026-11-30T00:00:00Z') });
+  assert.match(await ai.handle({ userId: 'U' + 'd'.repeat(32), text: '???' }), /お答えできません/);
+});
+
+function tmpConfig(obj) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'salon-'));
+  const file = path.join(dir, 'config.json');
+  fs.writeFileSync(file, JSON.stringify(obj));
+  return file;
+}
+
+test('server: homepage, LINE webhook signature, カルテ API', async t => {
+  const calls = [];
+  const fetchImpl = async (url, opts) => { calls.push({ url, body: JSON.parse(opts.body) }); return { ok: true, status: 200, json: async () => ({}) }; };
+  const env = { CANCEL_SECRET: 'c'.repeat(40), ADMIN_TOKEN: 'admin-token-0123456789', LINE_CHANNEL_ACCESS_TOKEN: 'dummy-access-token',
+    LINE_CHANNEL_SECRET: 'line-secret-for-tests', SALON_CONFIG: tmpConfig(withFeatures({ homepage: true, aiReception: true, karte: true }, { site: SITE })) };
+  const client = fakeClaude([say('こんにちは！ご予約ですね。')]);
+  const app = createApp({ env, fetchImpl, anthropicClient: client, now: () => new Date('2026-11-30T00:00:00Z'), log: { error() {} } });
+  await new Promise(r => app.server.listen(0, '127.0.0.1', r)); t.after(() => new Promise(r => app.server.close(r)));
+  const base = 'http://127.0.0.1:' + app.server.address().port;
+
+  const home = await (await fetch(base + '/')).text();
+  assert.match(home, /ひとりで、ていねいに。/);
+  assert.match(home, /カット/);
+  assert.match(home, /href="\/booking\.html"/);
+  assert.doesNotMatch(home, /<script>alert/, 'config text is escaped');
+  assert.match(home, /--accent: #aa5500/);
+  assert.match(await (await fetch(base + '/booking.html')).text(), /id="menus"/);
+
+  const body = JSON.stringify({ events: [{ type: 'message', webhookEventId: 'w1', replyToken: 'rt1', source: { type: 'user', userId: 'U' + 'e'.repeat(32) }, message: { type: 'text', text: 'こんにちは' } }] });
+  const sig = crypto.createHmac('sha256', env.LINE_CHANNEL_SECRET).update(body).digest('base64');
+  assert.equal((await fetch(base + '/api/line/webhook', { method: 'POST', body, headers: { 'X-Line-Signature': 'bad' } })).status, 401);
+  assert.equal(client.requests.length, 0);
+  assert.equal((await fetch(base + '/api/line/webhook', { method: 'POST', body, headers: { 'X-Line-Signature': sig } })).status, 200);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /\/v2\/bot\/message\/reply$/);
+  assert.deepEqual(calls[0].body, { replyToken: 'rt1', messages: [{ type: 'text', text: 'こんにちは！ご予約ですね。' }] });
+  assert.doesNotMatch(await (await fetch(base + '/config.js')).text(), /line-secret|dummy-access/);
+
+  const admin = { Authorization: 'Bearer ' + env.ADMIN_TOKEN, 'Content-Type': 'application/json' };
+  await fetch(base + '/api/reservations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId: 'web-req-100001', menuIds: ['cut'], date: '2026-12-01', time: '10:30', customer: { name: '鈴木', phone: '09012345678' } }) });
+  assert.deepEqual(await (await fetch(base + '/api/admin/features', { headers: admin })).json(), { homepage: true, aiReception: true, karte: true, aiReceptionRunning: true });
+  const found = await (await fetch(base + '/api/admin/customers?q=' + encodeURIComponent('鈴木'), { headers: admin })).json();
+  assert.equal(found.length, 1);
+  assert.equal((await fetch(base + '/api/admin/customers', {})).status, 401);
+  await fetch(base + `/api/admin/customers/${found[0].id}/notes`, { method: 'POST', headers: admin, body: JSON.stringify({ requestId: 'note-100001', text: 'ショート希望' }) });
+  const k = await (await fetch(base + '/api/admin/customers/' + found[0].id, { headers: admin })).json();
+  assert.equal(k.notes[0].text, 'ショート希望');
+  assert.equal(k.history.length, 1);
+});
+
+test('server: AI受付 stays off when keys are missing, and the booking page stays at /', async t => {
+  const errors = [];
+  const env = { CANCEL_SECRET: 'c'.repeat(40), SALON_CONFIG: tmpConfig(withFeatures({ aiReception: true })) };
+  const app = createApp({ env, log: { error: m => errors.push(m) } });
+  assert.equal(app.reception, null);
+  assert.match(errors[0], /ANTHROPIC_API_KEY/);
+  await new Promise(r => app.server.listen(0, '127.0.0.1', r)); t.after(() => new Promise(r => app.server.close(r)));
+  assert.match(await (await fetch('http://127.0.0.1:' + app.server.address().port + '/')).text(), /id="menus"/);
+});

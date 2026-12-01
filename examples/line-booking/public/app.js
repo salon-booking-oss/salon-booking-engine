@@ -11,6 +11,7 @@
 
   const state = { menus: [], selected: new Set(), variants: {}, start: iso(new Date()), slot: null, requestId: newRequestId(), lineIdToken: null };
   const salon = window.SALON || {};
+  if (salon.themeColor) document.documentElement.style.setProperty('--accent', salon.themeColor);
   $('salon').textContent = (salon.name || '') + ' ご予約';
 
   // ---- LINE (LIFF): only when opened with a LIFF id ----

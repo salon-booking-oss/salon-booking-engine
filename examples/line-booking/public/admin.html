@@ -13,6 +13,7 @@
   .r .actions { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
   .pending { color: #b26a00; font-weight: bold; }
   .danger { color: #c00; border-color: #e8b4b4; }
+  #karte textarea, #karte input { width: 100%; margin-top: 4px; }
 </style>
 </head>
 <body>
@@ -36,6 +37,24 @@
     <button id="sd-clear" type="button">この日の設定を消す</button>
     <p id="sd-result" class="note"></p>
   </section>
+  <section id="karte" hidden>
+    <h2>カルテ</h2>
+    <label>お名前か電話番号で探す <input id="k-q" type="search"></label>
+    <button id="k-search" type="button">探す</button>
+    <div id="k-list"></div>
+    <div id="k-detail" hidden>
+      <h3 id="k-name"></h3>
+      <p id="k-info" class="note"></p>
+      <label>基本メモ（アレルギー・好み・気をつけることなど） <textarea id="k-profile" rows="3" maxlength="2000"></textarea></label>
+      <button id="k-profile-save" type="button">基本メモを保存</button>
+      <h4>施術メモ</h4>
+      <label>新しいメモ（薬剤・レシピ・会話の内容など） <textarea id="k-note" rows="3" maxlength="2000"></textarea></label>
+      <button id="k-note-add" type="button">メモを追加</button>
+      <div id="k-notes"></div>
+      <h4>来店・予約の履歴</h4>
+      <div id="k-history"></div>
+    </div>
+  </section>
   <p id="error" class="error" role="alert"></p>
 </main>
 <script>
@@ -51,7 +70,7 @@
 
   async function call(path, body) {
     const res = await fetch(path, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
-    if (res.status === 401) { sessionStorage.removeItem('adminToken'); $('login').hidden = false; $('list').hidden = $('days').hidden = true; throw new Error('パスワードが違います'); }
+    if (res.status === 401) { sessionStorage.removeItem('adminToken'); $('login').hidden = false; $('list').hidden = $('days').hidden = $('karte').hidden = true; throw new Error('パスワードが違います'); }
     return res.json();
   }
 
@@ -60,6 +79,8 @@
     const today = new Date(), to = new Date(); to.setDate(to.getDate() + 60);
     const list = await call(`/api/admin/reservations?from=${iso(today)}&to=${iso(to)}`);
     $('login').hidden = true; $('list').hidden = $('days').hidden = false;
+    const features = await call('/api/admin/features');
+    $('karte').hidden = !features.karte;
     const box = $('items'); box.textContent = '';
     if (!list.length) box.textContent = '予約はありません。';
     for (const r of list) {
@@ -89,9 +110,49 @@
       };
       if (r.status === 'pending') { act('承認する', 'approve'); act('お断りする', 'reject', 'この予約をお断りしますか？', 'danger'); }
       act('キャンセルする', 'cancel', 'この予約をキャンセルしますか？', 'danger');
+      if (r.customerId && !$('karte').hidden) {
+        const b = document.createElement('button'); b.type = 'button'; b.textContent = 'カルテ'; b.onclick = () => openCustomer(r.customerId); actions.append(b);
+      }
       div.append(when, body, actions); box.append(div);
     }
   }
+
+  // ---- カルテ ----
+  const STATUS = { confirmed: '', pending: '（承認待ち）', cancelled: '（キャンセル）', rejected: '（お断り）' };
+  let current = null;
+  async function searchCustomers() {
+    const list = await call('/api/admin/customers?q=' + encodeURIComponent($('k-q').value));
+    const box = $('k-list'); box.textContent = '';
+    if (!list.length) box.textContent = '見つかりません。';
+    for (const c of list) {
+      const b = document.createElement('button'); b.type = 'button'; b.style.margin = '4px';
+      b.textContent = `${c.name} 様（${c.phone}・${c.visits}件）`; b.onclick = () => openCustomer(c.id); box.append(b);
+    }
+  }
+  async function openCustomer(id) {
+    current = await call('/api/admin/customers/' + encodeURIComponent(id));
+    $('k-detail').hidden = false;
+    $('k-name').textContent = current.name + ' 様';
+    $('k-info').textContent = `${current.phone}${current.line ? '　LINEあり' : ''}　予約 ${current.visits}件`;
+    $('k-profile').value = current.profileNote;
+    const notes = $('k-notes'); notes.textContent = '';
+    for (const n of current.notes) { const d = document.createElement('div'); d.className = 'r'; d.style.whiteSpace = 'pre-line'; d.textContent = `${n.at.slice(0, 10)}\n${n.text}`; notes.append(d); }
+    const h = $('k-history'); h.textContent = '';
+    for (const r of current.history) { const d = document.createElement('div'); d.className = 'r'; d.textContent = `${label(r.date)} ${r.time}　${r.menus.join('、')}${STATUS[r.status] || ''}`; h.append(d); }
+    $('karte').scrollIntoView();
+  }
+  $('k-search').onclick = () => searchCustomers().catch(e => { $('error').textContent = e.message; });
+  $('k-note-add').onclick = async () => {
+    const text = $('k-note').value.trim(); if (!text || !current) return;
+    await call(`/api/admin/customers/${encodeURIComponent(current.id)}/notes`, { requestId: rid(), text });
+    $('k-note').value = ''; openCustomer(current.id);
+  };
+  $('k-profile-save').onclick = async () => {
+    if (!current) return;
+    const out = await call(`/api/admin/customers/${encodeURIComponent(current.id)}/profile`, { profileNote: $('k-profile').value, expectedRevision: current.revision });
+    if (!out.ok) $('error').textContent = '他の画面で変更されています。開き直してください。';
+    openCustomer(current.id);
+  };
 
   async function special(value) {
     const date = $('sd-date').value;

@@ -12,7 +12,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { createBookingService, createMemoryStore, createFirestoreStore, BookingError } = require('../../src/index.cjs');
-const { createLine, messageFor, ownerMessageFor } = require('./line.cjs');
+const { createLine, messageFor, ownerMessageFor, verifySignature } = require('./line.cjs');
+const { createReception, RECEPTION_ACTOR } = require('../../src/ai/reception.cjs');
+const { renderHomepage } = require('./homepage.cjs');
 
 function loadEnv(file) {
   if (!fs.existsSync(file)) return;
@@ -22,7 +24,7 @@ function loadEnv(file) {
   }
 }
 
-function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log = console, firestoreDb = null } = {}) {
+function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log = console, firestoreDb = null, anthropicClient = null } = {}) {
   const config = JSON.parse(fs.readFileSync(path.resolve(__dirname, env.SALON_CONFIG || '../sample-salon/config.json'), 'utf8'));
   // FIRESTORE_ROOT set: save to Firestore (Cloud Run etc.). Otherwise: memory, optionally saved to DATA_FILE.
   const useFirestore = !!env.FIRESTORE_ROOT;
@@ -52,7 +54,8 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         const text = messageFor(event, config.salon.name);
         if (userId && text) await line.push(userId, text);
         // The owner gets every customer booking and cancellation on LINE (OWNER_LINE_USER_ID).
-        if (env.OWNER_LINE_USER_ID && event.actor?.kind === 'customer') {
+        const byCustomer = event.actor?.kind === 'customer' || event.actor?.staffId === RECEPTION_ACTOR.staffId;
+        if (env.OWNER_LINE_USER_ID && byCustomer) {
           const ownerText = ownerMessageFor(event);
           if (ownerText) await line.push(env.OWNER_LINE_USER_ID, ownerText);
         }
@@ -60,6 +63,35 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       onHookError: err => log.error('hook failed:', err.message)
     }
   });
+
+  // AI受付 (features.aiReception in the salon config + ANTHROPIC_API_KEY + LINE_CHANNEL_SECRET).
+  // The API key stays on the server: it is read here and never sent to the browser or the model.
+  let reception = null;
+  if (svc.config.features.aiReception) {
+    const missing = ['ANTHROPIC_API_KEY', 'LINE_CHANNEL_SECRET', 'LINE_CHANNEL_ACCESS_TOKEN'].filter(k => !env[k] && !(k === 'ANTHROPIC_API_KEY' && anthropicClient));
+    if (missing.length) log.error(`AI受付はオフのままです。.env に ${missing.join(', ')} を入れてください`);
+    else {
+      let client = anthropicClient;
+      if (!client) {
+        const Anthropic = require('@anthropic-ai/sdk'); // npm install
+        client = new (Anthropic.default || Anthropic)({ apiKey: env.ANTHROPIC_API_KEY });
+      }
+      reception = createReception({ service: svc, store, client, model: env.ANTHROPIC_MODEL || undefined, ...(now ? { now } : {}), log });
+    }
+  }
+  const readRaw = req => new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on('data', c => { size += c.length; if (size > 256 * 1024) { reject(new BookingError('payload_too_large')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+  async function onLineEvent(ev) {
+    if (ev.type !== 'message' || ev.message?.type !== 'text' || ev.source?.type !== 'user' || !ev.source.userId) return;
+    if (ev.deliveryContext?.isRedelivery && !ev.webhookEventId) return;
+    const text = await reception.handle({ userId: ev.source.userId, text: ev.message.text, eventId: ev.webhookEventId || null });
+    save();
+    if (text) await line.reply(ev.replyToken, text);
+  }
 
   const PUBLIC = path.join(__dirname, 'public');
   const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
@@ -79,7 +111,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     const a = Buffer.from(crypto.createHash('sha256').update(token).digest()), b = Buffer.from(crypto.createHash('sha256').update(got).digest());
     return crypto.timingSafeEqual(a, b);
   };
-  const STATUS = { forbidden: 403, reservation_not_found: 404, request_id_reused: 409, payload_too_large: 413, transaction_contention: 503 };
+  const STATUS = { forbidden: 403, karte_disabled: 404, customer_not_found: 404, reservation_not_found: 404, request_id_reused: 409, payload_too_large: 413, transaction_contention: 503 };
   const CUSTOMER = { kind: 'customer' };
 
   async function handle(req, res) {
@@ -87,7 +119,22 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     const p = url.pathname;
     if (req.method === 'GET' && p === '/config.js') {
       // Values the browser may know. Never put tokens or secrets here.
-      return send(res, 200, `window.SALON=${JSON.stringify({ name: config.salon.name, liffId: env.LIFF_ID || null })};`, { 'Content-Type': 'text/javascript; charset=utf-8' });
+      return send(res, 200, `window.SALON=${JSON.stringify({ name: config.salon.name, liffId: env.LIFF_ID || null, themeColor: svc.config.site?.themeColor || null, homepage: svc.config.features.homepage })};`, { 'Content-Type': 'text/javascript; charset=utf-8' });
+    }
+    if (req.method === 'POST' && p === '/api/line/webhook') {
+      // LINE Messaging API webhook (AI受付). Only requests signed with the channel secret are accepted.
+      const raw = await readRaw(req);
+      if (!verifySignature(env.LINE_CHANNEL_SECRET, raw, req.headers['x-line-signature'])) return send(res, 401, { code: 'bad_signature' });
+      if (!reception) return send(res, 200, { ok: true, aiReception: false });
+      let body; try { body = JSON.parse(raw.toString('utf8')); } catch (_) { return send(res, 400, { code: 'invalid_json' }); }
+      for (const ev of body.events || []) {
+        try { await onLineEvent(ev); }
+        catch (err) {
+          log.error('AI受付でエラー:', err.status || '', err.message);
+          if (ev.replyToken) await line.reply(ev.replyToken, '申し訳ありません、ただいま自動受付が混み合っています。少し時間をおいてお送りいただくか、お店に直接ご連絡ください。').catch(() => {});
+        }
+      }
+      return send(res, 200, { ok: true });
     }
     if (req.method === 'GET' && p === '/api/menus') return send(res, 200, { salon: config.salon.name, menus: svc.listMenus() });
     if (req.method === 'GET' && p === '/api/availability') {
@@ -129,6 +176,20 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     if (p.startsWith('/api/admin/')) {
       if (!isAdmin(req)) return send(res, 401, { code: 'unauthorized' });
       const STAFF = { kind: 'store', staffId: 'admin' };
+      if (req.method === 'GET' && p === '/api/admin/features') return send(res, 200, { ...svc.config.features, aiReceptionRunning: !!reception });
+      if (req.method === 'GET' && p === '/api/admin/customers') return send(res, 200, await svc.searchCustomers({ query: url.searchParams.get('q') || '' }, STAFF));
+      if (req.method === 'GET' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)$/))) {
+        const c = await svc.getCustomer(m[1], STAFF);
+        return c ? send(res, 200, c) : send(res, 404, { code: 'customer_not_found' });
+      }
+      if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/notes$/))) {
+        const out = await svc.addCustomerNote({ ...(await readBody(req)), customerId: m[1] }, STAFF); save();
+        return send(res, 200, out);
+      }
+      if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/profile$/))) {
+        const out = await svc.setCustomerProfileNote({ ...(await readBody(req)), customerId: m[1] }, STAFF); save();
+        return send(res, out.ok ? 200 : 409, out);
+      }
       if (req.method === 'GET' && p === '/api/admin/reservations') {
         return send(res, 200, await svc.listReservations({ from: url.searchParams.get('from'), to: url.searchParams.get('to') }, STAFF));
       }
@@ -149,8 +210,18 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       if (req.method === 'POST' && p === '/api/admin/auto-confirm') { const ids = await svc.autoConfirmDue(); save(); return send(res, 200, { confirmed: ids }); }
       return send(res, 404, { code: 'not_found' });
     }
+    if (req.method === 'GET' && p === '/' && svc.config.features.homepage) {
+      // A hand-made public/home.html wins; otherwise the page is built from the config.
+      const custom = path.join(PUBLIC, 'home.html');
+      if (fs.existsSync(custom)) { res.writeHead(200, { 'Content-Type': TYPES['.html'], 'X-Content-Type-Options': 'nosniff' }); return fs.createReadStream(custom).pipe(res); }
+      const sd = await store.get('settings/specialDays');
+      const html = renderHomepage(svc.config, { specialDays: sd.exists ? sd.data.days : {}, ...(now ? { now: now() } : {}) });
+      res.writeHead(200, { 'Content-Type': TYPES['.html'], 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=300' });
+      return res.end(html);
+    }
     if (req.method === 'GET') {
-      const file = path.normalize(path.join(PUBLIC, p === '/' ? 'index.html' : p));
+      // The booking page answers at /booking.html (use this as the LIFF endpoint URL) and, without a homepage, at / too.
+      const file = path.normalize(path.join(PUBLIC, p === '/' || p === '/booking.html' ? 'index.html' : p));
       if (!file.startsWith(PUBLIC + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return send(res, 404, { code: 'not_found' });
       res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' });
       return fs.createReadStream(file).pipe(res);
@@ -165,7 +236,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       send(res, 500, { ok: false, code: 'internal_error' });
     });
   });
-  return { server, svc, store };
+  return { server, svc, store, reception };
 }
 
 if (require.main === module) {

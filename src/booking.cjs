@@ -27,6 +27,14 @@ const canonical = v => JSON.stringify(order(v));
 const sha256 = v => crypto.createHash('sha256').update(canonical(v)).digest('hex');
 const ACTIVE = ['confirmed', 'pending'];
 
+// カルテ: one record per customer. LINE customers are matched by LINE user id; others by
+// phone number + name (both must match, so a shared family phone does not merge people).
+function customerKeyOf(c) {
+  if (!c) return null;
+  const basis = c.lineUserId ? 'line:' + c.lineUserId : 'tel:' + c.phone + ':' + c.name.replace(/\s+/g, '');
+  return 'c' + crypto.createHash('sha256').update(basis).digest('hex').slice(0, 24);
+}
+
 function defaultValidateCustomer(c) {
   if (!c || typeof c !== 'object') fail('invalid_customer');
   const name = typeof c.name === 'string' ? c.name.normalize('NFKC').trim() : '';
@@ -75,6 +83,7 @@ function createBookingService({
   const resPath = id => 'reservations/' + id;
   const opPath = id => 'operations/' + id;
   const SETTINGS = 'settings/specialDays';
+  const customerPath = id => 'customers/' + id;
 
   // Reads (inside tx) the occupancy around `date` and returns the evaluation snapshot.
   async function readDays(tx, date) {
@@ -116,7 +125,7 @@ function createBookingService({
   const view = (r, actor) => {
     if (!r) return null;
     const v = JSON.parse(JSON.stringify(r));
-    if (actor.kind === 'customer') { delete v.customer; delete v.staffNote; delete v.history; }
+    if (actor.kind === 'customer') { delete v.customer; delete v.customerId; delete v.staffNote; delete v.history; }
     return v;
   };
 
@@ -178,6 +187,15 @@ function createBookingService({
         approvalDeadline: needsApproval ? { date: T.addDays(start.date, Math.floor((T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) / 1440)), time: T.toTime(T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) } : null,
         warnings: evaluation ? evaluation.warnings : [], createdAt: isoNow(), updatedAt: isoNow(), requestId
       };
+      if (config.features.karte && customer) {
+        // Same transaction as the booking: the カルテ never misses a booking and never gets a phantom one.
+        const customerId = customerKeyOf(customer);
+        const cur = await tx.get(customerPath(customerId));
+        const base = cur.exists ? cur.data : { id: customerId, revision: 0, createdAt: isoNow(), notes: [], reservationIds: [] };
+        reservation.customerId = customerId;
+        tx.set(customerPath(customerId), { ...base, name: customer.name, phone: customer.phone, email: customer.email || base.email || null,
+          lineUserId: customer.lineUserId || base.lineUserId || null, revision: (base.revision || 0) + 1, reservationIds: [...base.reservationIds, id].slice(-500), updatedAt: isoNow() });
+      }
       tx.set(resPath(id), reservation);
       writeDays(tx, days, id, null, occupancyItem(reservation));
       const result = { ok: true, reservation: view(reservation, actor), cancelToken: actor.kind === 'customer' ? tokenFor(id) : null };
@@ -343,8 +361,72 @@ function createBookingService({
     });
   }
 
+  // ------------------------------------------------------------------ カルテ (store only, features.karte)
+  function karteActor(actorInput) {
+    const actor = actorOf(actorInput);
+    if (actor.kind !== 'store') fail('unauthorized_store_operation');
+    if (!config.features.karte) fail('karte_disabled');
+    return actor;
+  }
+  const customerSummary = c => ({ id: c.id, name: c.name, phone: c.phone, line: !!c.lineUserId, visits: c.reservationIds.length, revision: c.revision || 0, updatedAt: c.updatedAt });
+
+  // Search by name (partial, spaces ignored) or phone (digits). Empty query: most recent first.
+  async function searchCustomers({ query = '', limit = 50 } = {}, actorInput) {
+    karteActor(actorInput);
+    const q = String(query).normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+    const phoneQuery = /^[\d-]{3,}$/.test(q) ? q.replace(/-/g, '') : null;
+    return (await store.list('customers/')).map(x => x.data)
+      .filter(c => !q || (phoneQuery ? c.phone.includes(phoneQuery) : c.name.replace(/\s+/g, '').toLowerCase().includes(q)))
+      .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1)).slice(0, Math.min(Math.max(Number(limit) || 50, 1), 200)).map(customerSummary);
+  }
+
+  // One customer: profile, notes (newest first) and every booking incl. cancelled (newest first).
+  async function getCustomer(customerId, actorInput) {
+    karteActor(actorInput);
+    const d = await store.get(customerPath(String(customerId)));
+    if (!d.exists) return null;
+    const c = d.data;
+    const res = await Promise.all(c.reservationIds.map(id => store.get(resPath(id))));
+    const history = res.filter(x => x.exists).map(x => x.data).sort((a, b) => (a.start.date + a.start.time < b.start.date + b.start.time ? 1 : -1))
+      .map(r => ({ id: r.id, date: r.start.date, time: r.start.time, status: r.status, menus: (r.pricing?.items || []).map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name),
+        total: r.pricing?.total || null, note: r.note || null }));
+    return { ...customerSummary(c), email: c.email || null, profileNote: c.profileNote || '', notes: [...c.notes].reverse(), history };
+  }
+
+  // 施術メモ: appended, never rewritten. requestId makes a resent request harmless.
+  async function addCustomerNote({ requestId, customerId, text, reservationId = null }, actorInput) {
+    const actor = karteActor(actorInput);
+    requestIdOf(requestId);
+    const body = typeof text === 'string' ? text.trim() : '';
+    if (!body || body.length > 2000) fail('invalid_note');
+    return store.runTransaction(async tx => {
+      const cur = await tx.get(customerPath(String(customerId)));
+      if (!cur.exists) fail('customer_not_found');
+      if (cur.data.notes.some(n => n.requestId === requestId)) return { ok: true, replayed: true };
+      const note = { id: uuid(), requestId, at: isoNow(), staffId: actor.staffId, text: body, reservationId: reservationId ? String(reservationId) : null };
+      tx.set(customerPath(cur.data.id), { ...cur.data, notes: [...cur.data.notes, note].slice(-300), revision: (cur.data.revision || 0) + 1, updatedAt: isoNow() });
+      return { ok: true, replayed: false, note };
+    });
+  }
+
+  // お客様の基本メモ (アレルギー・好みなど、上書き). expectedRevision guards against two screens editing at once.
+  async function setCustomerProfileNote({ customerId, profileNote, expectedRevision }, actorInput) {
+    karteActor(actorInput);
+    const body = typeof profileNote === 'string' ? profileNote.trim() : '';
+    if (body.length > 2000) fail('invalid_note');
+    return store.runTransaction(async tx => {
+      const cur = await tx.get(customerPath(String(customerId)));
+      if (!cur.exists) fail('customer_not_found');
+      if ((cur.data.revision || 0) !== expectedRevision) return { ok: false, code: 'revision_conflict', currentRevision: cur.data.revision || 0 };
+      const next = { ...cur.data, profileNote: body, revision: (cur.data.revision || 0) + 1, updatedAt: isoNow() };
+      tx.set(customerPath(cur.data.id), next);
+      return { ok: true, revision: next.revision };
+    });
+  }
+
   return Object.freeze({ config, evaluator, listMenus: evaluator.listMenus, create, reschedule, cancel, approve, reject,
-    autoConfirmDue, availability, getReservation, listReservations, setSpecialDay });
+    autoConfirmDue, availability, getReservation, listReservations, setSpecialDay,
+    searchCustomers, getCustomer, addCustomerNote, setCustomerProfileNote });
 }
 
-module.exports = { createBookingService, defaultValidateCustomer, canonical, sha256 };
+module.exports = { createBookingService, defaultValidateCustomer, customerKeyOf, canonical, sha256 };

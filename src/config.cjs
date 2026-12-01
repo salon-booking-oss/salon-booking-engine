@@ -109,7 +109,51 @@ function normalizeConfig(input) {
       return { a: x.a.map(known), b: x.b.map(known), discountYen: x.discountYen, label: x.label || '' };
     })
   };
-  return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, specialDays }, menus, rules });
+  // Optional features. All are off unless the config turns them on.
+  const FEATURES = ['homepage', 'aiReception', 'karte'];
+  const f = input.features === undefined ? {} : input.features;
+  if (!isObj(f)) fail('invalid_config', 'features は {"homepage": true/false, "aiReception": true/false, "karte": true/false} の形で書いてください');
+  for (const k of Object.keys(f)) if (!FEATURES.includes(k)) fail('invalid_config', `features.${k} は使えません（${FEATURES.join(' / ')}）`);
+  for (const k of FEATURES) if (f[k] !== undefined && typeof f[k] !== 'boolean') fail('invalid_config', `features.${k} は true か false`);
+  const features = Object.freeze(Object.fromEntries(FEATURES.map(k => [k, f[k] === true])));
+  const site = normalizeSite(input.site, features.homepage);
+  return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, specialDays }, menus, rules, features, site });
+}
+
+// Homepage text (features.homepage). Plain text only: the page escapes everything, so no HTML here.
+function normalizeSite(input, required) {
+  if (input === undefined || input === null) {
+    if (required) fail('invalid_config', 'features.homepage が true のときは site（キャッチコピー・コンセプト・住所など）を書いてください');
+    return null;
+  }
+  if (!isObj(input)) fail('invalid_config', 'site はオブジェクトで書いてください');
+  const KEYS = { catchcopy: 60, concept: 1500, address: 120, access: 300, phone: 20, notes: 600 };
+  const out = {};
+  for (const [k, max] of Object.entries(KEYS)) {
+    const v = input[k];
+    if (v === undefined || v === null || v === '') { out[k] = ''; continue; }
+    if (typeof v !== 'string' || [...v].length > max) fail('invalid_config', `site.${k} は${max}文字以内の文字列`);
+    out[k] = v;
+  }
+  for (const k of ['instagramUrl', 'mapUrl']) {
+    const v = input[k];
+    if (v === undefined || v === null || v === '') { out[k] = ''; continue; }
+    if (typeof v !== 'string' || !/^https:\/\/[^\s"'<>]+$/.test(v) || v.length > 300) fail('invalid_config', `site.${k} は https:// で始まるURL`);
+    out[k] = v;
+  }
+  const color = input.themeColor ?? '#06c755';
+  if (typeof color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(color)) fail('invalid_config', 'site.themeColor は "#06c755" のような6桁の色コード');
+  out.themeColor = color;
+  const sections = input.sections ?? [];
+  if (!Array.isArray(sections) || sections.length > 8) fail('invalid_config', 'site.sections は8個までの配列');
+  out.sections = sections.map((x, i) => {
+    if (!isObj(x) || typeof x.title !== 'string' || !x.title || [...x.title].length > 40 || typeof x.body !== 'string' || [...x.body].length > 1500) {
+      fail('invalid_config', `site.sections[${i}] は {"title": 40文字以内, "body": 1500文字以内}`);
+    }
+    return { title: x.title, body: x.body };
+  });
+  if (required && !out.catchcopy && !out.concept) fail('invalid_config', 'site.catchcopy か site.concept のどちらかは書いてください');
+  return Object.freeze(out);
 }
 
 // specialDays: { "2026-12-31": {closed:true} | {open:"10:00", close:"15:00"} }
