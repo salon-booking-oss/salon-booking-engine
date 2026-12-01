@@ -1,7 +1,7 @@
 {
   "name": "salon-booking-engine",
   "version": "0.1.0",
-  "description": "美容室・サロン向けの予約エンジン。メニュー・料金・所要時間・営業日をJSONで書くだけで、空き枠計算と二重予約しない予約保存ができる。LINE(LIFF)サンプル付き。",
+  "description": "個人経営の美容室・フリーランス美容師向けの予約エンジン。メニュー・料金・所要時間・営業日をJSONで書くだけで、空き枠計算と二重予約しない予約保存ができる。LINE(LIFF)サンプル付き。",
   "license": "MIT",
   "main": "src/index.cjs",
   "files": ["src", "examples/sample-salon"],
