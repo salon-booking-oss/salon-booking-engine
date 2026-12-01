@@ -117,7 +117,13 @@ function normalizeConfig(input) {
   for (const k of FEATURES) if (f[k] !== undefined && typeof f[k] !== 'boolean') fail('invalid_config', `features.${k} は true か false`);
   const features = Object.freeze(Object.fromEntries(FEATURES.map(k => [k, f[k] === true])));
   const site = normalizeSite(input.site, features.homepage);
-  return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, specialDays }, menus, rules, features, site });
+  // AI受付 model. Ignored unless features.aiReception. ANTHROPIC_MODEL in .env overrides it.
+  const aiIn = input.ai === undefined ? {} : input.ai;
+  if (!isObj(aiIn)) fail('invalid_config', 'ai は {"model": "claude-sonnet-5-5"} の形で書いてください');
+  const AI_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
+  if (aiIn.model !== undefined && !AI_MODELS.includes(aiIn.model)) fail('invalid_config', `ai.model は ${AI_MODELS.join(' / ')} のどれか`);
+  const ai = Object.freeze({ model: aiIn.model || 'claude-sonnet-5-5' });
+  return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, specialDays }, menus, rules, features, site, ai });
 }
 
 // Homepage text (features.homepage). Plain text only: the page escapes everything, so no HTML here.

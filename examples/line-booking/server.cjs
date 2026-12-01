@@ -76,7 +76,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         const Anthropic = require('@anthropic-ai/sdk'); // npm install
         client = new (Anthropic.default || Anthropic)({ apiKey: env.ANTHROPIC_API_KEY });
       }
-      reception = createReception({ service: svc, store, client, model: env.ANTHROPIC_MODEL || undefined, ...(now ? { now } : {}), log });
+      reception = createReception({ service: svc, store, client, model: env.ANTHROPIC_MODEL || svc.config.ai.model, ...(now ? { now } : {}), log });
     }
   }
   const readRaw = req => new Promise((resolve, reject) => {

@@ -8,6 +8,9 @@
     "aiReception": false,
     "karte": false
   },
+  "ai": {
+    "model": "claude-sonnet-5-5"
+  },
   "site": {
     "catchcopy": "ひとりで、ていねいに。",
     "concept": "美容師ひとりの小さなサロンです。\n\nカウンセリングから仕上げまで、同じ美容師が担当します。",

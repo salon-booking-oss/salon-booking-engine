@@ -33,6 +33,9 @@ test('features: off by default, typos and missing homepage text are reported', (
   assert.throws(() => normalizeConfig(withFeatures({ homepage: true }, { site: undefined })), /site/);
   assert.throws(() => normalizeConfig(withFeatures({ homepage: true }, { site: { ...SITE, mapUrl: 'javascript:alert(1)' } })), /mapUrl/);
   assert.equal(normalizeConfig(withFeatures({ homepage: true }, { site: SITE })).site.themeColor, '#aa5500');
+  assert.equal(normalizeConfig(sample).ai.model, 'claude-sonnet-5-5');
+  assert.equal(normalizeConfig({ ...sample, ai: { model: 'claude-haiku-5-5' } }).ai.model, 'claude-haiku-5-5');
+  assert.throws(() => normalizeConfig({ ...sample, ai: { model: 'gpt-5' } }), /ai\.model/);
 });
 
 test('カルテ: one record per customer, history, notes; nothing when turned off', async () => {
@@ -97,7 +100,8 @@ test('AI受付: books only after the customer answered, and only their own booki
   assert.match(await ai.handle({ userId: U, text: '明日の11時にカットできますか？佐藤一郎 080-1111-2222', eventId: 'ev1' }), /よろしいですか/);
   const first = client.requests[0];
   assert.match(first.messages[0].content, /［現在 2026-11-30（月）09:00］/);
-  assert.equal(first.model, 'claude-opus-5-5');
+  assert.equal(first.model, 'claude-sonnet-5-5');
+  assert.deepEqual(first.betas, ['server-side-fallback-2026-07-01']);
   assert.ok(first.tools.every(t => t.strict && t.input_schema.additionalProperties === false));
   assert.equal(first.thinking, undefined);
   assert.equal((await store.list('reservations/')).length, 0, 'nothing booked before the customer answered');
@@ -118,6 +122,9 @@ test('AI受付: refusal and tool errors end in a polite fixed reply', async () =
   const client = fakeClaude([{ stop_reason: 'refusal', content: [] }]);
   const ai = createReception({ service: svc, store, client, now: () => new Date('2026-11-30T00:00:00Z') });
   assert.match(await ai.handle({ userId: 'U' + 'd'.repeat(32), text: '???' }), /お答えできません/);
+  const haiku = fakeClaude([say('はい')]);
+  await createReception({ service: svc, store, client: haiku, model: 'claude-haiku-5-5' }).handle({ userId: 'U' + 'f'.repeat(32), text: 'こんにちは' });
+  assert.equal(haiku.requests[0].fallbacks, undefined, 'Haiku has no server-side fallback');
 });
 
 function tmpConfig(obj) {

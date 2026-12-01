@@ -16,7 +16,12 @@ const crypto = require('node:crypto');
 const T = require('../time.cjs');
 const { BookingError } = require('../errors.cjs');
 
-const DEFAULT_MODEL = 'claude-opus-5-5';
+// Models the owner can pick (config "ai": {"model": ...}). Sonnet is the recommended balance of
+// accuracy and cost; Opus is the most accurate; Haiku is the cheapest.
+const MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
+const DEFAULT_MODEL = 'claude-sonnet-5-5';
+// Server-side fallback (another model answers when the chosen one is overloaded) is not offered for Haiku.
+const supportsFallback = model => !/haiku/.test(model);
 const MAX_TOOL_ROUNDS = 8;
 const IDLE_RESET_MINUTES = 6 * 60;
 const MAX_STORED_MESSAGES = 60;
@@ -202,7 +207,7 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
       const res = await client.beta.messages.create({
         model, max_tokens: 16000, system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
         tools: TOOLS, messages: state.messages, output_config: { effort },
-        betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default'
+        ...(supportsFallback(model) ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' } : {})
       });
       state.messages.push({ role: 'assistant', content: res.content });
       if (res.stop_reason === 'refusal') { reply = '申し訳ありません。その内容にはお答えできません。ご予約のことでしたら、もう一度お知らせください。'; break; }
@@ -232,4 +237,4 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
   return { handle, runTool, TOOLS, SYSTEM_PROMPT: system };
 }
 
-module.exports = { createReception, DEFAULT_MODEL, RECEPTION_ACTOR };
+module.exports = { createReception, DEFAULT_MODEL, MODELS, RECEPTION_ACTOR };
