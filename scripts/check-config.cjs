@@ -26,7 +26,7 @@ try {
   console.log('この先7日の営業時間:');
   for (let i = 0; i < 7; i++) {
     const d = time.addDays(today, i), h = dayHours(c, d);
-    console.log(`  ${d}(${'日月火水木金土'[['sun','mon','tue','wed','thu','fri','sat'].indexOf(time.weekday(d))]}) ${h.closed ? '休み' : h.open + '〜' + h.close}`);
+    console.log(`  ${d}(${'日月火水木金土'[['sun','mon','tue','wed','thu','fri','sat'].indexOf(time.weekday(d))]}) ${h.closed ? '休み' : h.open + '〜' + h.close + (h.lastStart ? '（最終受付 ' + h.lastStart + '）' : '')}`);
   }
 } catch (e) {
   console.error('NG: ' + e.message);

@@ -11,7 +11,7 @@ const snap = (occupancy = [], extra = {}) => ({ now: NOW, occupancy, ...extra })
 
 test('business hours: weekly, nth-week holiday and special days', () => {
   assert.equal(dayHours(config, '2026-11-30').closed, true);          // Mon
-  assert.deepEqual(dayHours(config, '2026-12-01'), { closed: false, open: '10:30', close: '19:00', reason: null }); // Tue
+  assert.deepEqual(dayHours(config, '2026-12-01'), { closed: false, open: '10:30', close: '19:00', lastStart: null, reason: null }); // Tue
   assert.equal(dayHours(config, '2026-12-06').closed, true);          // 1st Sun
   assert.equal(dayHours(config, '2026-12-13').closed, false);         // 2nd Sun
   assert.equal(dayHours(config, '2026-12-20').closed, true);          // 3rd Sun
@@ -101,4 +101,26 @@ test('config validation explains mistakes', () => {
   assert.throws(() => normalizeConfig({ ...sample, menus: [{ id: 'x', name: 'X', priceYen: 100, durationMinutes: 45 }] }), /10分単位/);
   assert.throws(() => normalizeConfig({ ...sample, rules: { exclusions: [['cut', 'nope']] } }), /unknown menu id/);
   assert.throws(() => normalizeConfig({ ...sample, businessHours: { weekly: { mon: null } } }), /businessHours.weekly/);
+});
+
+test('最終受付 (lastStart) and 第1・第3火曜休み: the test shop from the template trial', () => {
+  const shop = { ...require('../examples/sample-salon/config.json'), businessHours: {
+    weekly: { mon: null, tue: { open: '09:00', close: '20:00', lastStart: '19:00' }, wed: { open: '09:00', close: '20:00', lastStart: '19:00' },
+      thu: { open: '09:00', close: '20:00', lastStart: '19:00' }, fri: { open: '09:00', close: '20:00', lastStart: '19:00' },
+      sat: { open: '09:00', close: '20:00', lastStart: '19:00' }, sun: { open: '09:00', close: '20:00', lastStart: '19:00' } },
+    closedRules: [{ weekday: 'tue', weeksOfMonth: [1, 3] }] } };
+  const c = normalizeConfig(shop);
+  assert.equal(dayHours(c, '2026-12-01').closed, true, '1st Tue');
+  assert.equal(dayHours(c, '2026-12-08').closed, false, '2nd Tue');
+  assert.equal(dayHours(c, '2026-12-15').closed, true, '3rd Tue');
+  const e = createEvaluator(c);
+  const s = { now: { date: '2026-11-30', time: '09:00' }, occupancy: [], specialDays: {} };
+  const cut = e.evaluate({ menuIds: ['cut'], date: '2026-12-09' }, s).scheduling.availableStartTimes; // 60 min
+  assert.equal(cut[cut.length - 1], '19:00', 'last start is 19:00 even though a 60-min cut could start at 19:00 and end at 20:00');
+  const shave = e.evaluate({ menuIds: ['shave'], date: '2026-12-09' }, s).scheduling.availableStartTimes; // 30 min
+  assert.equal(shave[shave.length - 1], '19:00', '19:30 would end by 20:00 but is after 最終受付');
+  const bleach = e.evaluate({ menuIds: ['bleach'], date: '2026-12-09' }, s).scheduling.availableStartTimes; // 120 min
+  assert.equal(bleach[bleach.length - 1], '18:00', 'long menus still have to end by 20:00');
+  assert.equal(e.evaluate({ menuIds: ['shave'], date: '2026-12-09', time: '19:30' }, s).reasons[0].code, 'outside_hours');
+  assert.throws(() => normalizeConfig({ ...shop, businessHours: { ...shop.businessHours, weekly: { ...shop.businessHours.weekly, tue: { open: '09:00', close: '20:00', lastStart: '20:00' } } } }), /lastStart/);
 });

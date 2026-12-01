@@ -24,7 +24,12 @@ function hours(value, where) {
   if (!isObj(value) || !T.isTime(value.open) || !T.isTime(value.close) || T.toMinutes(value.open) >= T.toMinutes(value.close)) {
     fail('invalid_config', where + ': {open:"HH:MM", close:"HH:MM"} か null を指定してください');
   }
-  return { open: value.open, close: value.close };
+  // lastStart (最終受付): the latest start time. The treatment must still end by close.
+  if (value.lastStart !== undefined && value.lastStart !== null &&
+    (!T.isTime(value.lastStart) || T.toMinutes(value.lastStart) < T.toMinutes(value.open) || T.toMinutes(value.lastStart) >= T.toMinutes(value.close))) {
+    fail('invalid_config', where + '.lastStart（最終受付）は open 以上・close より前の "HH:MM"');
+  }
+  return { open: value.open, close: value.close, lastStart: value.lastStart || null };
 }
 
 function normalizeConfig(input) {
@@ -183,14 +188,14 @@ function normalizeSpecialDays(input) {
 // Opening hours of one day: {closed, open, close, reason}.
 function dayHours(config, date, extraSpecialDays = {}) {
   const special = extraSpecialDays[date] || config.businessHours.specialDays[date];
-  if (special) return special.closed ? { closed: true, open: null, close: null, reason: 'special_closed' } : { closed: false, open: special.open, close: special.close, reason: 'special_open' };
+  if (special) return special.closed ? { closed: true, open: null, close: null, reason: 'special_closed' } : { closed: false, open: special.open, close: special.close, lastStart: special.lastStart || null, reason: 'special_open' };
   const wd = T.weekday(date);
   const base = config.businessHours.weekly[wd];
   if (!base) return { closed: true, open: null, close: null, reason: 'regular_holiday' };
   if (config.businessHours.closedRules.some(r => r.weekday === wd && r.weeksOfMonth.includes(T.weekOfMonth(date)))) {
     return { closed: true, open: null, close: null, reason: 'regular_holiday' };
   }
-  return { closed: false, open: base.open, close: base.close, reason: null };
+  return { closed: false, open: base.open, close: base.close, lastStart: base.lastStart || null, reason: null };
 }
 
 module.exports = { normalizeConfig, normalizeSpecialDays, dayHours, DEFAULT_BOOKING };

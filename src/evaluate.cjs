@@ -141,7 +141,9 @@ function createEvaluator(config) {
       const s = origin + m, e = s + duration;
       return peakOverlap(occupied, s, e).peak < booking.capacity;
     };
-    const customerOk = m => !day.closed && !sameDayClosed && !tooFar && m >= T.toMinutes(day.open) && m + duration <= T.toMinutes(day.close) &&
+    // Within hours: start at or after open, at or before lastStart (最終受付) if set, and end by close.
+    const inHours = m => !day.closed && m >= T.toMinutes(day.open) && m + duration <= T.toMinutes(day.close) && (!day.lastStart || m <= T.toMinutes(day.lastStart));
+    const customerOk = m => !day.closed && !sameDayClosed && !tooFar && inHours(m) &&
       origin + m > nowAbs + (store ? 0 : lead) && fits(m);
 
     let starts = [];
@@ -155,7 +157,7 @@ function createEvaluator(config) {
       }
     }
     const available = starts.filter(customerOk).map(T.toTime);
-    result.scheduling = { date: request.date, closed: day.closed, closedReason: day.reason, open: day.open, close: day.close,
+    result.scheduling = { date: request.date, closed: day.closed, closedReason: day.reason, open: day.open, close: day.close, lastStart: day.lastStart || null,
       slotMinutes: booking.slotMinutes, startIntervalMinutes: step, availableStartTimes: available, start: null, end: null };
 
     if (request.time === undefined || request.time === null) {
@@ -175,7 +177,7 @@ function createEvaluator(config) {
         const code = day.closed ? 'closed' : sameDayClosed ? 'same_day_closed' : tooFar ? 'too_far_ahead' :
           start <= nowAbs ? 'past_start' : start <= nowAbs + lead ? 'within_lead_time' :
           m % step !== 0 && !starts.includes(m) ? 'invalid_start_time' :
-          (m < T.toMinutes(day.open) || m + duration > T.toMinutes(day.close)) ? 'outside_hours' : 'conflict';
+          !inHours(m) ? 'outside_hours' : 'conflict';
         result.reasons.push({ code });
         return finish('rejected');
       }
@@ -186,7 +188,7 @@ function createEvaluator(config) {
     const w = result.warnings;
     if (day.closed) w.push({ code: 'closed' });
     if (start <= nowAbs) w.push({ code: 'past_start' });
-    if (!day.closed && (m < T.toMinutes(day.open) || m + duration > T.toMinutes(day.close))) w.push({ code: 'outside_hours' });
+    if (!day.closed && !inHours(m)) w.push({ code: 'outside_hours' });
     const { peak, hits } = peakOverlap(occupied, start, end);
     if (peak >= booking.capacity) w.push({ code: 'conflict', reservationIds: hits.map(h => h.id) });
     if (!w.length) return finish('allowed');

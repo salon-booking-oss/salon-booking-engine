@@ -16,7 +16,7 @@ function hoursRows(config) {
   // Group consecutive days with the same hours: "火〜金 10:30〜19:00".
   const rows = [];
   for (const d of ORDER) {
-    const h = w[d], text = h ? `${h.open}〜${h.close}` : '定休日';
+    const h = w[d], text = h ? `${h.open}〜${h.close}${h.lastStart ? '（最終受付 ' + h.lastStart + '）' : ''}` : '定休日';
     const last = rows[rows.length - 1];
     if (last && last.text === text) last.days.push(d); else rows.push({ days: [d], text });
   }
