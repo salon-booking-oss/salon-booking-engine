@@ -24,7 +24,7 @@ function loadEnv(file) {
   }
 }
 
-function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log = console, firestoreDb = null, anthropicClient = null } = {}) {
+function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log = console, firestoreDb = null, anthropicClient = null, aiClient = null } = {}) {
   const config = JSON.parse(fs.readFileSync(path.resolve(__dirname, env.SALON_CONFIG || '../sample-salon/config.json'), 'utf8'));
   // FIRESTORE_ROOT set: save to Firestore (Cloud Run etc.). Otherwise: memory, optionally saved to DATA_FILE.
   const useFirestore = !!env.FIRESTORE_ROOT;
@@ -68,15 +68,21 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
   // The API key stays on the server: it is read here and never sent to the browser or the model.
   let reception = null;
   if (svc.config.features.aiReception) {
-    const missing = ['ANTHROPIC_API_KEY', 'LINE_CHANNEL_SECRET', 'LINE_CHANNEL_ACCESS_TOKEN'].filter(k => !env[k] && !(k === 'ANTHROPIC_API_KEY' && anthropicClient));
+    const ai = svc.config.ai;
+    const keyName = ai.provider === 'gemini' ? 'GEMINI_API_KEY' : 'ANTHROPIC_API_KEY';
+    const injected = aiClient || anthropicClient;
+    const missing = [keyName, 'LINE_CHANNEL_SECRET', 'LINE_CHANNEL_ACCESS_TOKEN'].filter(k => !env[k] && !(k === keyName && injected));
     if (missing.length) log.error(`AI受付はオフのままです。.env に ${missing.join(', ')} を入れてください`);
     else {
-      let client = anthropicClient;
+      let client = injected;
+      if (!client && ai.provider === 'gemini') client = require('../../src/ai/gemini.cjs').createGeminiClient({ apiKey: env.GEMINI_API_KEY, fetchImpl });
       if (!client) {
         const Anthropic = require('@anthropic-ai/sdk'); // npm install
         client = new (Anthropic.default || Anthropic)({ apiKey: env.ANTHROPIC_API_KEY });
       }
-      reception = createReception({ service: svc, store, client, model: env.ANTHROPIC_MODEL || svc.config.ai.model, ...(now ? { now } : {}), log });
+      const model = (ai.provider === 'gemini' ? env.GEMINI_MODEL : env.ANTHROPIC_MODEL) || ai.model;
+      reception = createReception({ service: svc, store, client, model, dailyLimitPerUser: ai.dailyLimitPerUser, dailyLimitTotal: ai.dailyLimitTotal,
+        ...(now ? { now } : {}), log });
     }
   }
   const readRaw = req => new Promise((resolve, reject) => {

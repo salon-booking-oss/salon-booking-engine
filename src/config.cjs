@@ -117,12 +117,19 @@ function normalizeConfig(input) {
   for (const k of FEATURES) if (f[k] !== undefined && typeof f[k] !== 'boolean') fail('invalid_config', `features.${k} は true か false`);
   const features = Object.freeze(Object.fromEntries(FEATURES.map(k => [k, f[k] === true])));
   const site = normalizeSite(input.site, features.homepage);
-  // AI受付 model. Ignored unless features.aiReception. ANTHROPIC_MODEL in .env overrides it.
+  // AI受付: which AI answers, and daily limits. Ignored unless features.aiReception.
+  // ANTHROPIC_MODEL / GEMINI_MODEL in .env override the model.
   const aiIn = input.ai === undefined ? {} : input.ai;
-  if (!isObj(aiIn)) fail('invalid_config', 'ai は {"model": "claude-sonnet-5-5"} の形で書いてください');
+  if (!isObj(aiIn)) fail('invalid_config', 'ai は {"provider": "anthropic", "model": "claude-sonnet-5-5"} の形で書いてください');
+  const provider = aiIn.provider ?? 'anthropic';
+  if (!['anthropic', 'gemini'].includes(provider)) fail('invalid_config', 'ai.provider は anthropic か gemini');
   const AI_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
-  if (aiIn.model !== undefined && !AI_MODELS.includes(aiIn.model)) fail('invalid_config', `ai.model は ${AI_MODELS.join(' / ')} のどれか`);
-  const ai = Object.freeze({ model: aiIn.model || 'claude-sonnet-5-5' });
+  if (aiIn.model !== undefined && (provider === 'anthropic' ? !AI_MODELS.includes(aiIn.model) : !/^gemini-[a-z0-9.-]{1,60}$/.test(String(aiIn.model)))) {
+    fail('invalid_config', provider === 'anthropic' ? `ai.model は ${AI_MODELS.join(' / ')} のどれか` : 'ai.model は "gemini-3.1-flash-lite" のような Gemini のモデル名');
+  }
+  for (const k of ['dailyLimitPerUser', 'dailyLimitTotal']) if (aiIn[k] !== undefined && !isInt(aiIn[k], 0)) fail('invalid_config', `ai.${k} は0以上の整数（0は上限なし）`);
+  const ai = Object.freeze({ provider, model: aiIn.model || (provider === 'anthropic' ? 'claude-sonnet-5-5' : 'gemini-3.1-flash-lite'),
+    dailyLimitPerUser: aiIn.dailyLimitPerUser || 0, dailyLimitTotal: aiIn.dailyLimitTotal || 0 });
   return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, specialDays }, menus, rules, features, site, ai });
 }
 

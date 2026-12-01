@@ -104,7 +104,12 @@ const TOOLS = [
 
 const RECEPTION_ACTOR = { kind: 'store', staffId: 'ai-reception' };
 
-function createReception({ service, store, client, model = DEFAULT_MODEL, effort = 'low', now = () => new Date(), log = console }) {
+const LIMIT_REPLY = '本日のAI受付のご利用回数の上限に達しました。ご予約はメニューの「予約する」からお願いします。';
+
+// dailyLimitPerUser / dailyLimitTotal: messages per day (0 = no limit). Meant for public demos,
+// so a stranger cannot run up the owner's AI bill. Counted in the salon's time zone.
+function createReception({ service, store, client, model = DEFAULT_MODEL, effort = 'low', now = () => new Date(), log = console,
+  dailyLimitPerUser = 0, dailyLimitTotal = 0, limitReply = LIMIT_REPLY }) {
   if (!service || !store || !client) throw new Error('service, store and client are required');
   const config = service.config;
   const tz = config.salon.timeZone;
@@ -179,12 +184,14 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
 
   async function loadState(userId) {
     const doc = await store.get(convPath(userId));
-    const fresh = () => ({ messages: [], proposals: {}, turn: 0, updatedAt: null, seenEvents: [] });
+    const fresh = () => ({ messages: [], proposals: {}, turn: 0, updatedAt: null, seenEvents: [], model, daily: null });
     if (!doc.exists) return fresh();
     const s = doc.data;
+    // A different model (or provider) cannot read the other one's history: start over.
+    if (s.model !== model) return { ...fresh(), seenEvents: s.seenEvents || [], daily: s.daily || null };
     const idle = s.updatedAt ? (now().getTime() - Date.parse(s.updatedAt)) / 60000 : Infinity;
     // Start over instead of editing history: after a long pause, or when the conversation got long.
-    if (idle > IDLE_RESET_MINUTES || s.messages.length > MAX_STORED_MESSAGES) return { ...fresh(), seenEvents: s.seenEvents || [] };
+    if (idle > IDLE_RESET_MINUTES || s.messages.length > MAX_STORED_MESSAGES) return { ...fresh(), seenEvents: s.seenEvents || [], daily: s.daily || null };
     return s;
   }
   async function saveState(userId, state) {
@@ -196,8 +203,21 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
     if (typeof userId !== 'string' || !userId) throw new BookingError('invalid_user');
     const state = await loadState(userId);
     if (eventId && state.seenEvents.includes(eventId)) return null; // LINE redelivery
-    state.turn += 1;
     const c = T.clockIn(tz, now());
+    const daily = state.daily && state.daily.date === c.date ? state.daily : { date: c.date, count: 0 };
+    if (dailyLimitPerUser > 0 && daily.count >= dailyLimitPerUser) return limitReply;
+    if (dailyLimitTotal > 0) {
+      const ok = await store.runTransaction(async tx => {
+        const u = await tx.get('aiUsage/' + c.date);
+        const n = u.exists ? u.data.count : 0;
+        if (n >= dailyLimitTotal) return false;
+        tx.set('aiUsage/' + c.date, { date: c.date, count: n + 1 });
+        return true;
+      });
+      if (!ok) return limitReply;
+    }
+    state.daily = { date: c.date, count: daily.count + 1 };
+    state.turn += 1;
     const wd = '日月火水木金土'[T.WEEKDAYS.indexOf(T.weekday(c.date))];
     // The clock goes in the user turn (not the system prompt) so the system prompt stays cacheable.
     state.messages.push({ role: 'user', content: `［現在 ${c.date}（${wd}）${c.time}］\n${String(text).slice(0, 1000)}` });
@@ -237,4 +257,4 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
   return { handle, runTool, TOOLS, SYSTEM_PROMPT: system };
 }
 
-module.exports = { createReception, DEFAULT_MODEL, MODELS, RECEPTION_ACTOR };
+module.exports = { createReception, DEFAULT_MODEL, MODELS, RECEPTION_ACTOR, LIMIT_REPLY };

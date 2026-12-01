@@ -15,7 +15,7 @@ try {
   const c = normalizeConfig(raw);
   console.log(`OK: ${c.salon.name}（${c.salon.timeZone}）`);
   const on = k => c.features[k] ? '使う' : '使わない';
-  console.log(`ホームページ: ${on('homepage')}　AI受付: ${on('aiReception')}${c.features.aiReception ? '（' + c.ai.model + '）' : ''}　カルテ: ${on('karte')}`);
+  console.log(`ホームページ: ${on('homepage')}　AI受付: ${on('aiReception')}${c.features.aiReception ? '（' + c.ai.model + (c.ai.dailyLimitPerUser ? '・1人1日' + c.ai.dailyLimitPerUser + '回まで' : '') + (c.ai.dailyLimitTotal ? '・全体で1日' + c.ai.dailyLimitTotal + '回まで' : '') + '）' : ''}　カルテ: ${on('karte')}`);
   console.log(`メニュー ${c.menus.size}件`);
   for (const m of c.menus.values()) {
     const p = m.variants ? Object.values(m.variants).map(v => `${v.label} ${v.priceYen}円/${v.durationMinutes}分`).join('、')
