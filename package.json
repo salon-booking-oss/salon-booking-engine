@@ -1,7 +1,7 @@
 {
   "name": "salon-booking-engine",
   "version": "0.1.0",
-  "description": "個人経営の美容室・フリーランス美容師向けの予約システム。メニューや営業日はAIに伝えれば設定できる。二重予約しない予約保存機能付き。LINE予約サンプルあり。",
+  "description": "AIに指示すれば、自分の店用になるLINE・WEB予約システム。個人経営の美容室・フリーランス美容師向け。二重予約しない予約保存機能付き。",
   "license": "MIT",
   "main": "src/index.cjs",
   "files": ["src", "examples/sample-salon"],
