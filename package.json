@@ -6,6 +6,7 @@
   "main": "src/index.cjs",
   "files": ["src", "examples/sample-salon"],
   "engines": { "node": ">=20" },
+  "optionalDependencies": { "firebase-admin": "^13.0.0" },
   "scripts": {
     "test": "node --test test/*.test.cjs",
     "test:tz": "for tz in Asia/Tokyo UTC America/New_York; do TZ=$tz node --test test/*.test.cjs || exit 1; done",

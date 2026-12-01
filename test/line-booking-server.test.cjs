@@ -80,3 +80,16 @@ test('LINE booking: verified ID token links the user and sends a push', async t 
 test('server refuses to start without a cancel secret', () => {
   assert.throws(() => createApp({ env: { ...env, CANCEL_SECRET: '' } }), /CANCEL_SECRET/);
 });
+
+test('FIRESTORE_ROOT switches the server to the Firestore store', async () => {
+  const calls = [];
+  const fakeDb = {
+    doc: p => { calls.push(p); return { get: async () => ({ exists: false }) }; },
+    collection: () => ({ get: async () => ({ docs: [] }) }),
+    runTransaction: async fn => fn({ getAll: async (...refs) => refs.map(() => ({ exists: false })), set() {}, delete() {} })
+  };
+  const app = createApp({ env: { ...env, FIRESTORE_ROOT: 'salons/test' }, firestoreDb: fakeDb, now: () => new Date('2026-11-30T00:00:00Z'), log: { error() {} } });
+  const out = await app.svc.create({ requestId: 'fs-req-000001', menuIds: ['cut'], date: '2026-12-01', time: '11:00', customer: { name: '山田', phone: '09000000000' } }, { kind: 'customer' });
+  assert.equal(out.ok, true);
+  assert.ok(calls.some(p => p.startsWith('salons/test/days/')));
+});

@@ -11,7 +11,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { createBookingService, createMemoryStore, BookingError } = require('../../src/index.cjs');
+const { createBookingService, createMemoryStore, createFirestoreStore, BookingError } = require('../../src/index.cjs');
 const { createLine, messageFor } = require('./line.cjs');
 
 function loadEnv(file) {
@@ -22,10 +22,22 @@ function loadEnv(file) {
   }
 }
 
-function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log = console } = {}) {
+function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log = console, firestoreDb = null } = {}) {
   const config = JSON.parse(fs.readFileSync(path.resolve(__dirname, env.SALON_CONFIG || '../sample-salon/config.json'), 'utf8'));
-  const store = createMemoryStore();
-  const dataFile = env.DATA_FILE ? path.resolve(__dirname, env.DATA_FILE) : null;
+  // FIRESTORE_ROOT set: save to Firestore (Cloud Run etc.). Otherwise: memory, optionally saved to DATA_FILE.
+  const useFirestore = !!env.FIRESTORE_ROOT;
+  let store;
+  if (useFirestore) {
+    let db = firestoreDb;
+    if (!db) {
+      const { initializeApp, getApps } = require('firebase-admin/app'); // npm install firebase-admin
+      const { getFirestore } = require('firebase-admin/firestore');
+      if (!getApps().length) initializeApp();
+      db = getFirestore();
+    }
+    store = createFirestoreStore({ db, root: env.FIRESTORE_ROOT });
+  } else store = createMemoryStore();
+  const dataFile = !useFirestore && env.DATA_FILE ? path.resolve(__dirname, env.DATA_FILE) : null;
   if (dataFile && fs.existsSync(dataFile)) store.load(JSON.parse(fs.readFileSync(dataFile, 'utf8')));
   const save = () => { if (dataFile) fs.writeFileSync(dataFile, JSON.stringify(store.dump(), null, 1), { mode: 0o600 }); };
   const line = createLine({ loginChannelId: env.LINE_LOGIN_CHANNEL_ID, channelAccessToken: env.LINE_CHANNEL_ACCESS_TOKEN, fetchImpl, log });
@@ -94,7 +106,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       const out = await svc.create({ requestId: body.requestId, menuIds: body.menuIds, variants: body.variants, date: body.date, time: body.time, customer, note: body.note }, CUSTOMER);
       save();
       if (!out.ok) return send(res, 409, { ok: false, code: out.code, reasons: out.evaluation?.reasons || [] });
-      const base = (env.PUBLIC_URL || '').replace(/\/$/, '');
+      const base = (env.PUBLIC_URL || ('https://' + req.headers.host)).replace(/\/$/, '');
       return send(res, 200, { ok: true, reservation: out.reservation,
         cancelUrl: `${base}/cancel.html#id=${encodeURIComponent(out.reservation.id)}&token=${encodeURIComponent(out.cancelToken)}` });
     }
