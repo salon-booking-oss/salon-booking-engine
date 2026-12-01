@@ -39,7 +39,7 @@ test('booking service works on the Firestore adapter with a root prefix', async 
   const db = fakeFirestore();
   const store = createFirestoreStore({ db, root: 'salons/sample' });
   const svc = createBookingService({ config: sample, store, now: () => new Date('2026-11-30T00:00:00Z'), cancelSecret: 'x'.repeat(32) });
-  const a = await svc.create({ requestId: 'req-fs-0001', menuIds: ['cut', 'shave'], date: '2026-12-01', time: '11:00', customer: { name: '山田', phone: '09012345678' } }, { kind: 'customer' });
+  const a = await svc.create({ requestId: 'req-fs-0001', menuIds: ['cut', 'shave'], date: '2026-12-01', time: '11:00', customer: { name: '山田', phone: '09000000000' } }, { kind: 'customer' });
   assert.equal(a.ok, true);
   assert.ok(db.docs.has('salons/sample/reservations/' + a.reservation.id));
   assert.ok(db.docs.has('salons/sample/days/2026-12-01'));

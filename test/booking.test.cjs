@@ -7,7 +7,7 @@ const sample = require('../examples/sample-salon/config.json');
 const SECRET = 'test-secret-test-secret-test-secret-0123';
 const STAFF = { kind: 'store', staffId: 'staff-1' };
 const CUSTOMER = { kind: 'customer' };
-const guest = { name: '山田 花子', phone: '090-1234-5678' };
+const guest = { name: '山田 花子', phone: '090-0000-0000' };
 let seq = 0;
 const rid = () => 'req-' + String(++seq).padStart(6, '0');
 
@@ -54,7 +54,7 @@ test('two customers racing for one slot: exactly one wins', async () => {
   const { svc, store } = setup({ storeHooks: { beforeCommit: async ({ attempt }) => { if (attempt === 1 && ++waiting === 2) gate(); if (attempt === 1) await both; } } });
   const [a, b] = await Promise.all([
     svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-02', time: '11:00', customer: guest }, CUSTOMER),
-    svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-02', time: '11:30', customer: { name: '佐藤', phone: '08011112222' } }, CUSTOMER)
+    svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-02', time: '11:30', customer: { name: '佐藤', phone: '08000000001' } }, CUSTOMER)
   ]);
   assert.deepEqual([a.ok, b.ok].sort(), [false, true]);
   assert.ok(store.stats.aborts >= 1);
@@ -139,8 +139,8 @@ test('special days set by the store close the day for customers', async () => {
 test('customer input is validated', async () => {
   const { svc } = setup();
   const base = { menuIds: ['cut'], date: '2026-12-01', time: '15:00' };
-  await assert.rejects(svc.create({ ...base, requestId: rid(), customer: { name: 'https://spam.example', phone: '09012345678' } }, CUSTOMER), /invalid_customer_name/);
-  await assert.rejects(svc.create({ ...base, requestId: rid(), customer: { name: 'A'.repeat(41), phone: '09012345678' } }, CUSTOMER), /invalid_customer_name/);
+  await assert.rejects(svc.create({ ...base, requestId: rid(), customer: { name: 'https://spam.example', phone: '09000000000' } }, CUSTOMER), /invalid_customer_name/);
+  await assert.rejects(svc.create({ ...base, requestId: rid(), customer: { name: 'A'.repeat(41), phone: '09000000000' } }, CUSTOMER), /invalid_customer_name/);
   await assert.rejects(svc.create({ ...base, requestId: rid(), customer: { name: '田中', phone: '12345' } }, CUSTOMER), /invalid_customer_phone/);
   await assert.rejects(svc.create({ ...base, requestId: 'x', customer: guest }, CUSTOMER), /invalid_request_id/);
 });

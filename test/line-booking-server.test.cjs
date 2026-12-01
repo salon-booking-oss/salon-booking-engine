@@ -45,11 +45,11 @@ test('WEB booking, cancel link and admin list over HTTP', async t => {
   assert.deepEqual(Object.keys(av.body), ['2026-12-01', '2026-12-02']);
   assert.equal(av.body['2026-12-01'].pricing.discount.amountYen, 1000);
   assert.ok(av.body['2026-12-01'].availableStartTimes.includes('10:30'));
-  const made = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'web-req-000001', menuIds: ['cut'], date: '2026-12-01', time: '10:30', customer: { name: '山田', phone: '09012345678', lineUserId: 'Uforged' } } });
+  const made = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'web-req-000001', menuIds: ['cut'], date: '2026-12-01', time: '10:30', customer: { name: '山田', phone: '09000000000', lineUserId: 'Uforged' } } });
   assert.equal(made.status, 200);
   assert.match(made.body.cancelUrl, /^https:\/\/booking\.example\/cancel\.html#id=/);
   assert.equal(s.line.calls.length, 0, 'no LINE user, no push (a browser-sent lineUserId is ignored)');
-  const dup = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'web-req-000002', menuIds: ['cut'], date: '2026-12-01', time: '10:30', customer: { name: '佐藤', phone: '09012345678' } } });
+  const dup = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'web-req-000002', menuIds: ['cut'], date: '2026-12-01', time: '10:30', customer: { name: '佐藤', phone: '09000000000' } } });
   assert.equal(dup.status, 409);
   const token = decodeURIComponent(made.body.cancelUrl.split('token=')[1]);
   const id = made.body.reservation.id;
@@ -66,9 +66,9 @@ test('WEB booking, cancel link and admin list over HTTP', async t => {
 
 test('LINE booking: verified ID token links the user and sends a push', async t => {
   const s = await start(); t.after(s.close);
-  const bad = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'line-req-00001', menuIds: ['cut'], date: '2026-12-01', time: '11:30', customer: { name: '山田', phone: '09012345678' }, lineIdToken: 'forged' } });
+  const bad = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'line-req-00001', menuIds: ['cut'], date: '2026-12-01', time: '11:30', customer: { name: '山田', phone: '09000000000' }, lineIdToken: 'forged' } });
   assert.equal(bad.status, 403);
-  const ok = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'line-req-00002', menuIds: ['cut'], date: '2026-12-01', time: '11:30', customer: { name: '山田', phone: '09012345678' }, lineIdToken: 'good-id-token' } });
+  const ok = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'line-req-00002', menuIds: ['cut'], date: '2026-12-01', time: '11:30', customer: { name: '山田', phone: '09000000000' }, lineIdToken: 'good-id-token' } });
   assert.equal(ok.status, 200);
   const push = s.line.calls.find(c => c.url.endsWith('/push'));
   const msg = JSON.parse(push.opts.body);
