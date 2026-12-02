@@ -93,7 +93,7 @@
       else {
         const menus = (r.pricing?.items || []).map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name).join('、');
         const t = r.pricing?.total;
-        body.textContent = `${r.customer?.name || ''} 様　${r.customer?.phone || ''}${r.customer?.lineUserId ? '　LINE' : ''}\n${menus}　${t ? (t.minYen === t.maxYen ? t.minYen.toLocaleString() : t.minYen.toLocaleString() + '〜' + t.maxYen.toLocaleString()) + '円' : ''}${r.note ? '\nご要望：' + r.note : ''}`;
+        body.textContent = `${r.customer?.name || ''} 様　${r.customer?.phone || ''}${r.customer?.lineUserId ? '　LINE' : ''}${r.customer?.email ? '\nメール：' + r.customer.email : ''}\n${menus}　${t ? (t.minYen === t.maxYen ? t.minYen.toLocaleString() : t.minYen.toLocaleString() + '〜' + t.maxYen.toLocaleString()) + '円' : ''}${r.note ? '\nご要望：' + r.note : ''}`;
         body.style.whiteSpace = 'pre-line';
       }
       const actions = document.createElement('div'); actions.className = 'actions';

@@ -106,3 +106,21 @@ test('owner gets customer bookings on LINE, not their own staff actions', async 
   assert.equal(c.body.reservation.status, 'cancelled');
   assert.equal(s.line.calls.filter(x => x.url.endsWith('/push')).length, 1, 'staff cancel of a WEB booking sends nothing');
 });
+
+test('WEB booking email reaches the store list only, never the customer view', async t => {
+  const s = await start(); t.after(s.close);
+  const admin = { Authorization: 'Bearer ' + env.ADMIN_TOKEN };
+  const made = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'web-mail-00001', menuIds: ['cut'], date: '2026-12-01', time: '10:30', customer: { name: '合成', phone: '09000000102', email: 'synthetic-web@example.invalid' } } });
+  assert.equal(made.status, 200);
+  assert.equal(Object.hasOwn(made.body.reservation, 'customer'), false, 'the booking reply carries no customer data');
+  const plain = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'web-mail-00002', menuIds: ['cut'], date: '2026-12-01', time: '13:00', customer: { name: '合成二', phone: '09000000103' } } });
+  assert.equal(plain.status, 200);
+  const list = (await s.call('/api/admin/reservations?from=2026-12-01&to=2026-12-31', { headers: admin })).body;
+  assert.equal(list.find(r => r.id === made.body.reservation.id).customer.email, 'synthetic-web@example.invalid');
+  assert.equal(list.find(r => r.id === plain.body.reservation.id).customer.email, null, 'no email: null, and the admin card shows no line');
+  const token = decodeURIComponent(made.body.cancelUrl.split('token=')[1]);
+  const own = await s.call('/api/reservations/' + made.body.reservation.id, { headers: { 'X-Cancel-Token': token } });
+  assert.doesNotMatch(JSON.stringify(own.body), /synthetic-web@/, 'the cancel page never sees the email');
+  const bad = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'web-mail-00003', menuIds: ['cut'], date: '2026-12-02', time: '10:30', customer: { name: '合成三', phone: '09000000104', email: 'not-an-email' } } });
+  assert.equal(bad.status, 400);
+});
