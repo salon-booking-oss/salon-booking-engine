@@ -36,7 +36,7 @@ test('config: provider and limits', () => {
   const g = normalizeConfig({ ...cfg, ai: { provider: 'gemini', dailyLimitPerUser: 10 } }).ai;
   assert.equal(g.model, 'gemini-3.1-flash-lite');
   assert.equal(g.dailyLimitPerUser, 10);
-  assert.throws(() => normalizeConfig({ ...cfg, ai: { provider: 'openai' } }), /provider/);
+  assert.throws(() => normalizeConfig({ ...cfg, ai: { provider: 'mistral' } }), /provider/);
   assert.throws(() => normalizeConfig({ ...cfg, ai: { provider: 'gemini', model: 'claude-sonnet-5-5' } }), /Gemini/);
   assert.throws(() => normalizeConfig({ ...cfg, ai: { dailyLimitPerUser: -1 } }), /dailyLimitPerUser/);
 });

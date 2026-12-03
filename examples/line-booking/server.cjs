@@ -69,18 +69,19 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
   let reception = null;
   if (svc.config.features.aiReception) {
     const ai = svc.config.ai;
-    const keyName = ai.provider === 'gemini' ? 'GEMINI_API_KEY' : 'ANTHROPIC_API_KEY';
+    const keyName = { anthropic: 'ANTHROPIC_API_KEY', gemini: 'GEMINI_API_KEY', openai: 'OPENAI_API_KEY' }[ai.provider];
     const injected = aiClient || anthropicClient;
     const missing = [keyName, 'LINE_CHANNEL_SECRET', 'LINE_CHANNEL_ACCESS_TOKEN'].filter(k => !env[k] && !(k === keyName && injected));
     if (missing.length) log.error(`AI受付はオフのままです。.env に ${missing.join(', ')} を入れてください`);
     else {
       let client = injected;
       if (!client && ai.provider === 'gemini') client = require('../../src/ai/gemini.cjs').createGeminiClient({ apiKey: env.GEMINI_API_KEY, fetchImpl });
+      if (!client && ai.provider === 'openai') client = require('../../src/ai/openai.cjs').createOpenAIClient({ apiKey: env.OPENAI_API_KEY, fetchImpl });
       if (!client) {
         const Anthropic = require('@anthropic-ai/sdk'); // npm install
         client = new (Anthropic.default || Anthropic)({ apiKey: env.ANTHROPIC_API_KEY });
       }
-      const model = (ai.provider === 'gemini' ? env.GEMINI_MODEL : env.ANTHROPIC_MODEL) || ai.model;
+      const model = { anthropic: env.ANTHROPIC_MODEL, gemini: env.GEMINI_MODEL, openai: env.OPENAI_MODEL }[ai.provider] || ai.model;
       reception = createReception({ service: svc, store, client, model, dailyLimitPerUser: ai.dailyLimitPerUser, dailyLimitTotal: ai.dailyLimitTotal,
         ...(now ? { now } : {}), log });
     }
