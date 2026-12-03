@@ -21,7 +21,7 @@ const { BookingError } = require('../errors.cjs');
 const MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
 const DEFAULT_MODEL = 'claude-sonnet-5-5';
 // Server-side fallback (another model answers when the chosen one is overloaded) is not offered for Haiku.
-const supportsFallback = model => !/haiku/.test(model);
+const supportsFallback = model => /^claude-/.test(model) && !/haiku/.test(model);
 const MAX_TOOL_ROUNDS = 8;
 const IDLE_RESET_MINUTES = 6 * 60;
 const MAX_STORED_MESSAGES = 60;
