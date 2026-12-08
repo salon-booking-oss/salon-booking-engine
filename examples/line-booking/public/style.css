@@ -149,3 +149,4 @@ body.booking { --mark: color-mix(in srgb, var(--accent) 80%, #fff); --accent-dar
   .booking .bk-head p { display: none; }
 }
 @media (min-width: 768px) { .booking .schedule button { font-size: 23px; } .booking .schedule th, .booking .schedule td, .booking .schedule button { height: 44px; } }
+.booking [tabindex="-1"]:focus { outline: none; }
