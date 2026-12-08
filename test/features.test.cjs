@@ -183,3 +183,35 @@ test('server: AI受付 stays off when keys are missing, and the booking page sta
   await new Promise(r => app.server.listen(0, '127.0.0.1', r)); t.after(() => new Promise(r => app.server.close(r)));
   assert.match(await (await fetch('http://127.0.0.1:' + app.server.address().port + '/')).text(), /id="menus"/);
 });
+
+test('homepage: photos, LINE link, menu with set discounts, hours, map; booking week answer has hours', async t => {
+  const site = { ...SITE, heroImage: '/images/hero.jpg', gallery: ['https://example.com/a.jpg'], lineUrl: 'https://lin.ee/abc' };
+  assert.throws(() => normalizeConfig(withFeatures({ homepage: true }, { site: { ...SITE, heroImage: 'javascript:alert(1)' } })), /heroImage/);
+  assert.throws(() => normalizeConfig(withFeatures({ homepage: true }, { site: { ...SITE, heroImage: 'https://x.example/a.jpg)' } })), /heroImage/);
+  assert.throws(() => normalizeConfig(withFeatures({ homepage: true }, { site: { ...SITE, gallery: ['/../secret.jpg'] } })), /gallery/);
+  assert.throws(() => normalizeConfig(withFeatures({ homepage: true }, { site: { ...SITE, gallery: Array(10).fill('/a.jpg') } })), /gallery/);
+  assert.throws(() => normalizeConfig(withFeatures({ homepage: true }, { site: { ...SITE, lineUrl: 'line://x' } })), /lineUrl/);
+  const env = { CANCEL_SECRET: 'c'.repeat(40), ADMIN_TOKEN: 'admin-token-0123456789',
+    SALON_CONFIG: tmpConfig(withFeatures({ homepage: true }, { site, salon: { ...sample.salon, name: '店</script>' } })) };
+  const app = createApp({ env, now: () => new Date('2026-11-30T00:00:00Z'), log: { error() {} } });
+  await new Promise(r => app.server.listen(0, '127.0.0.1', r)); t.after(() => new Promise(r => app.server.close(r)));
+  const base = 'http://127.0.0.1:' + app.server.address().port;
+  const home = await (await fetch(base + '/')).text();
+  assert.match(home, /src="\/images\/hero\.jpg"/);
+  assert.match(home, /src="https:\/\/example\.com\/a\.jpg"/);
+  assert.match(home, /href="https:\/\/lin\.ee\/abc"/);
+  assert.match(home, /セット割/);
+  assert.match(home, /−1,000円/);
+  assert.match(home, /id="hours"/);
+  assert.match(home, /maps\.google\.com\/maps\?q=/);
+  assert.match(home, /本日はお休みです/, '2026-11-30 is a Monday, the sample salon is closed on Mondays');
+  const cfg = await (await fetch(base + '/config.js')).text();
+  assert.doesNotMatch(cfg, /<\/script>/, 'config.js cannot close a script tag');
+  assert.match(cfg, /"timeZone":"Asia\/Tokyo"/);
+  const week = await (await fetch(base + '/api/availability?menuIds=cut&startDate=2026-11-30&days=7')).json();
+  assert.equal(week['2026-11-30'].closed, true);
+  assert.equal(week['2026-11-30'].closedReason, 'regular_holiday');
+  assert.equal(week['2026-12-01'].open, '10:30');
+  assert.equal(week['2026-12-01'].close, '19:00');
+  assert.equal(week['2026-12-01'].startIntervalMinutes, 30);
+});

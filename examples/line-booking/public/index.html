@@ -2,46 +2,89 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>ご予約</title>
 <link rel="stylesheet" href="style.css">
 <script src="/config.js"></script>
 </head>
-<body>
-<main>
-  <h1 id="salon">ご予約</h1>
-  <p id="line-status" class="note" hidden></p>
+<body class="booking">
+<div class="container">
+  <header class="bk-head">
+    <a id="home-link" class="bk-home" href="/" hidden>‹ ホーム</a>
+    <h1 id="salon">ご予約</h1>
+    <p>RESERVATION / ご予約</p>
+  </header>
+  <p id="line-status" class="hint" hidden></p>
 
-  <section>
-    <h2>1. メニュー</h2>
-    <div id="menus" class="menus"></div>
-  </section>
+  <form id="bookingForm" data-step="menu" novalidate>
+    <ol class="steps" aria-label="予約の手順"><li id="step-menu" aria-current="step">1 メニュー</li><li id="step-date">2 日時</li><li id="step-customer">3 お客様情報</li><li id="step-review">4 確認</li></ol>
+    <div id="menuSummary" class="summary" hidden><p id="menuSummaryText"></p><button id="editMenu" type="button">メニュー変更</button></div>
+    <div id="dateSummary" class="summary" hidden><p id="dateSummaryText"></p><button id="editDate" type="button">日時変更</button></div>
 
-  <section>
-    <h2>2. 日時</h2>
-    <div class="week-nav"><button id="prev" type="button">‹ 前の週</button><span id="range"></span><button id="next" type="button">次の週 ›</button></div>
-    <p id="summary" class="note"></p>
-    <div id="days"></div>
-  </section>
+    <!-- 1. メニュー -->
+    <section class="panel" id="menuPanel" aria-labelledby="menuHeading">
+      <p id="menuHeading" class="hint" tabindex="-1">ご希望のメニューを選択してください（複数選択可）。もう一度押すと解除できます。</p>
+      <div id="menuLoading" class="menu-loading" role="status"><p>メニューを読み込んでいます…</p></div>
+      <div id="menus"></div>
+      <div class="menu-dock"><div class="dock-inner">
+        <p id="menuDetails" class="hint" aria-live="polite">メニューを選択してください</p>
+        <button class="btn" id="toDate" type="button" disabled>日時を選ぶ</button>
+      </div></div>
+    </section>
 
-  <section>
-    <h2>3. お客様情報</h2>
-    <form id="form">
-      <label>お名前 <input name="name" required maxlength="40" autocomplete="name"></label>
-      <label>電話番号 <input name="phone" required inputmode="tel" autocomplete="tel" placeholder="090-0000-0000"></label>
-      <label>ご要望（任意） <textarea name="note" maxlength="500" rows="2"></textarea></label>
-      <p id="chosen" class="chosen">日時を選んでください</p>
-      <button id="submit" type="submit" disabled>予約する</button>
-    </form>
-  </section>
+    <!-- 2. 日時（週の空き状況） -->
+    <section class="panel" id="datePanel" aria-labelledby="dateLabel" hidden>
+      <h2 class="step-label" id="dateLabel" tabindex="-1">週間の空き状況</h2>
+      <div class="week-nav"><button id="prevWeek" type="button" aria-label="前の週">‹</button><span id="weekLabel"></span><button id="nextWeek" type="button" aria-label="次の週">›</button></div>
+      <p id="weekStatus" class="hint" role="status" aria-live="polite"></p><button id="retryWeek" type="button" class="retry" hidden>空き状況を再取得</button>
+      <div id="calendarRegion" class="schedule-scroll" tabindex="0" role="region" aria-label="7日間の予約可能時間">
+        <table id="schedule" class="schedule" aria-label="予約可能時間一覧"></table>
+        <div id="calendarLoading" class="calendar-loading" role="status" hidden><span class="spinner" aria-hidden="true"></span><span>空き状況を<br>読み込んでいます…</span></div>
+      </div>
+      <p id="hoursHint" class="hint hours-hint"></p>
+      <div class="date-dock"><div class="dock-inner">
+        <p id="selectionStatus" class="hint" role="status" aria-live="polite">◎から開始時刻を選択（黒は予約不可）</p>
+        <button class="btn" id="toCustomer" type="button" disabled>お客様情報へ</button>
+      </div></div>
+    </section>
 
-  <section id="done" hidden>
-    <h2>ご予約ありがとうございます</h2>
-    <p id="done-text"></p>
-    <p>キャンセルはこちら（このリンクは他の人に教えないでください）：<br><a id="cancel-link" href="#">キャンセルページ</a></p>
+    <!-- 3. お客様情報 -->
+    <section class="panel" id="customerPanel" aria-labelledby="customerHeading" hidden>
+      <h2 id="customerHeading" tabindex="-1">お客様情報</h2>
+      <label for="name">お名前（フルネーム）</label>
+      <input type="text" id="name" name="name" autocomplete="name" maxlength="40" placeholder="山田 太郎" required>
+      <label for="phone">電話番号（必須）</label>
+      <input type="tel" id="phone" name="phone" inputmode="tel" autocomplete="tel" maxlength="40" placeholder="090-1234-5678" aria-describedby="phoneHint" required>
+      <p id="phoneHint" class="hint">ハイフンあり・なし、どちらでも入力できます。</p>
+      <label for="note">メッセージ・ご要望があればどうぞ（任意）</label>
+      <textarea id="note" name="note" rows="2" maxlength="500"></textarea>
+      <section class="cancel-policy" aria-labelledby="cancelPolicyHeading">
+        <h3 id="cancelPolicyHeading">キャンセルについて</h3>
+        <p id="cancelPolicyText"></p>
+        <label class="policy-check" for="cancelPolicy"><input id="cancelPolicy" type="checkbox" aria-describedby="cancelPolicyText" required><span>キャンセルポリシーを確認しました</span></label>
+      </section>
+      <div class="actions"><button id="backDate" type="button">日時へ戻る</button><button class="btn" id="reviewBtn" type="button" disabled>予約内容を確認する</button></div>
+    </section>
+
+    <!-- 4. 確認 -->
+    <section class="panel" id="reviewPanel" aria-labelledby="reviewHeading" hidden>
+      <h2 id="reviewHeading" tabindex="-1">予約内容の確認</h2>
+      <dl class="review" id="reviewDetails"></dl>
+      <p class="hint">内容をご確認のうえ、予約を確定してください。表示の料金は目安です。髪の長さ・量やご相談の内容により、ご来店時に変わる場合があります。</p>
+      <div class="actions"><button id="backCustomer" type="button">お客様情報を修正</button><button class="btn" id="submitBtn" type="button">予約を確定する</button></div>
+    </section>
+  </form>
+
+  <div class="loading" id="loadingMsg" role="status" hidden>予約を送信中...</div>
+
+  <section id="completedPanel" class="panel" aria-labelledby="completedHeading" hidden>
+    <h2 id="completedHeading" tabindex="-1">ご予約を承りました。</h2>
+    <dl id="completedDetails" class="review"></dl>
+    <p id="completedText"></p>
+    <p class="hint">キャンセルが必要な場合はこちら（このリンクは他の人に教えないでください）：<br><a id="cancelLink" href="#">キャンセルページ</a></p>
   </section>
   <p id="error" class="error" role="alert"></p>
-</main>
+</div>
 <script src="app.js"></script>
 </body>
 </html>

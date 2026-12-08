@@ -126,7 +126,8 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     const p = url.pathname;
     if (req.method === 'GET' && p === '/config.js') {
       // Values the browser may know. Never put tokens or secrets here.
-      return send(res, 200, `window.SALON=${JSON.stringify({ name: config.salon.name, liffId: env.LIFF_ID || null, themeColor: svc.config.site?.themeColor || null, homepage: svc.config.features.homepage })};`, { 'Content-Type': 'text/javascript; charset=utf-8' });
+      return send(res, 200, `window.SALON=${JSON.stringify({ name: config.salon.name, timeZone: config.salon.timeZone, liffId: env.LIFF_ID || null, themeColor: svc.config.site?.themeColor || null, homepage: svc.config.features.homepage,
+        cancelMinutesBefore: svc.config.booking.customerCancelMinutesBefore, phone: svc.config.site?.phone || '', lineUrl: svc.config.site?.lineUrl || '' }).replace(/</g, '\\u003c')};`, { 'Content-Type': 'text/javascript; charset=utf-8' });
     }
     if (req.method === 'POST' && p === '/api/line/webhook') {
       // LINE Messaging API webhook (AI受付). Only requests signed with the channel secret are accepted.
@@ -151,7 +152,9 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       // Customers see only what they need for choosing a time.
       return send(res, 200, Object.fromEntries(Object.entries(days).map(([d, e]) => [d, {
         state: e.state, reasons: e.reasons, missingInformation: e.missingInformation, effectiveMenuIds: e.effectiveMenuIds,
-        pricing: e.pricing, durationMinutes: e.durationMinutes, closed: e.scheduling?.closed ?? null, availableStartTimes: e.scheduling?.availableStartTimes ?? []
+        pricing: e.pricing, durationMinutes: e.durationMinutes, closed: e.scheduling?.closed ?? null, closedReason: e.scheduling?.closedReason ?? null,
+        open: e.scheduling?.open ?? null, close: e.scheduling?.close ?? null, startIntervalMinutes: e.scheduling?.startIntervalMinutes ?? null,
+        availableStartTimes: e.scheduling?.availableStartTimes ?? []
       }])));
     }
     if (req.method === 'POST' && p === '/api/reservations') {
