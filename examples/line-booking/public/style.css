@@ -17,3 +17,135 @@ label { display: block; margin: 10px 0; }
 input, textarea, select { font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
 form input, form textarea { width: 100%; margin-top: 4px; }
 .note { color: var(--muted); font-size: .9rem; } .chosen { font-weight: bold; } .error { color: #c00; }
+
+/* ---------------------------------------------------------------- booking page (index.html / booking.html)
+   Mobile first: compact header, 4 steps, menu cards, a week table (◎ = bookable, black = not), and the next
+   action fixed at the bottom of the screen. --accent is site.themeColor. */
+body.booking { --accent: #234f43; --accent-soft: color-mix(in srgb, var(--accent) 12%, #fff); --base: #f7f6f2; --rule: #dedbd4;
+  padding: 32px 16px; background: var(--base); color: #222; font: 15px/1.8 -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Hiragino Sans", "Noto Sans JP", sans-serif; }
+.booking [hidden] { display: none !important; }
+.booking .container { max-width: 620px; margin: auto; }
+.booking .bk-head { position: relative; text-align: center; padding: 4px 0 16px; }
+.booking .bk-head h1 { font-size: 28px; font-weight: 400; letter-spacing: .15em; margin: 0; }
+.booking .bk-head p { font-size: 12px; letter-spacing: .12em; color: #666; margin: 2px 0 0; }
+.booking .bk-home { position: absolute; left: 0; top: 8px; font-size: 13px; color: #555; text-decoration: none; }
+.booking label { display: block; font-size: 15px; margin: 16px 0 8px; font-weight: 500; }
+.booking input, .booking select, .booking textarea { width: 100%; min-height: 48px; padding: 12px; border: 1px solid #aaa; border-radius: 4px; background: #fff; color: #222; font: inherit; font-size: 16px; }
+.booking button { font: inherit; min-height: 48px; border: 1px solid #aaa; border-radius: 4px; background: transparent; color: #222; cursor: pointer; padding: 0 14px; }
+.booking button:disabled { color: #999; border-color: #ddd; cursor: default; opacity: 1; }
+.booking :focus-visible { outline: 2px solid #222; outline-offset: 3px; }
+.booking .hint { color: #666; font-size: 13px; margin: 12px 0; }
+.booking .btn { width: 100%; background: var(--accent); border-color: var(--accent); color: #fff; padding: 12px; font-weight: 600; }
+.booking .btn:disabled { background: #e4e2dd; border-color: #e4e2dd; color: #777; }
+.booking .panel { background: #fff; border: 1px solid var(--rule); border-radius: 8px; padding: 24px; margin: 0 0 20px; }
+.booking .panel h2 { font-size: 18px; font-weight: 500; margin: 0 0 8px; }
+.booking .steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; list-style: none; padding: 0; margin: 0 0 16px; font-size: 12px; }
+.booking .steps li { text-align: center; padding: 8px 2px; border-bottom: 3px solid var(--rule); color: #666; }
+.booking .steps li[aria-current="step"] { color: var(--accent); border-color: var(--accent); font-weight: 700; background: var(--accent-soft); }
+.booking .summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; margin-bottom: 12px; border-bottom: 1px solid var(--rule); font-size: 14px; }
+.booking .summary p { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.booking .summary button { flex-shrink: 0; font-size: 12px; padding: 0 8px; }
+/* 1. menu */
+.booking .menu-loading { padding: 40px 14px; font-size: 20px; font-weight: 500; text-align: center; }
+.booking .category-title { font-size: 13px; letter-spacing: .08em; margin: 16px 0 6px; color: #666; font-weight: 500; }
+.booking .menu-card { display: block; width: 100%; text-align: left; padding: 12px 14px; margin: 8px 0; background: #fff; border-radius: 6px; overflow-wrap: anywhere; line-height: 1.6; }
+.booking .menu-card span { display: block; }
+.booking .menu-card .card-meta { font-size: 14px; color: #666; margin-top: 2px; }
+.booking .menu-card .card-note { font-size: 13px; color: #4f4b42; margin-top: 4px; }
+.booking .menu-card[aria-pressed="true"] { border: 2px solid var(--accent); background: var(--accent-soft); }
+.booking .conditions { margin: -2px 0 12px; padding: 4px 12px 12px; border: 1px solid #d9d4c7; border-radius: 8px; background: #fff; }
+.booking .conditions label { margin: 8px 0 0; font-size: 14px; }
+.booking .menu-selection-heading { display: block; font-size: 13px; line-height: 1.35; font-weight: 700; margin-bottom: 5px; color: #222; }
+.booking .menu-selection-chips { display: flex; flex-wrap: wrap; gap: 5px; max-height: 74px; overflow: hidden; margin-bottom: 4px; }
+.booking .menu-selection-chip { display: inline-block; max-width: 100%; padding: 2px 8px; border: 1px solid #9b9b91; border-radius: 999px; background: #fff; color: #222; font-size: 14px; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.booking .dock-total { display: block; color: #222; font-weight: 700; }
+.booking .dock-status { display: block; }
+.booking .menu-dock, .booking .date-dock { position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: var(--base); border-top: 1px solid var(--rule); }
+.booking .dock-inner { max-width: 620px; margin: auto; }
+.booking .menu-dock .hint, .booking .date-dock .hint { margin: 0 0 6px; overflow-wrap: anywhere; }
+.booking #menuPanel { margin-bottom: 170px; }
+.booking #datePanel { margin-bottom: 110px; }
+/* 2. week table */
+.booking .week-nav { display: flex; justify-content: space-between; align-items: center; gap: 8px; height: 44px; }
+.booking .week-nav button { min-width: 44px; min-height: 44px; padding: 0; font-size: 28px; border: 0; }
+.booking .week-nav span { font-size: 14px; white-space: nowrap; }
+.booking .schedule-scroll { position: relative; overflow: auto; max-height: min(650px, calc(100dvh - 250px)); border: 1px solid #ccc; margin: 4px 0 8px; overscroll-behavior: contain; }
+.booking .schedule { border-collapse: separate; border-spacing: 0; width: 100%; table-layout: fixed; font-size: 12px; }
+.booking .schedule th, .booking .schedule td { padding: 0; text-align: center; border-right: 1px solid #ccc; border-bottom: 1px solid #ccc; height: 36px; }
+.booking .schedule th { background: var(--base); font-weight: 400; }
+.booking .schedule thead th { position: sticky; top: 0; z-index: 3; line-height: 1.3; height: 40px; }
+.booking .schedule th:first-child { position: sticky; left: 0; width: 46px; z-index: 2; }
+.booking .schedule thead th:first-child { z-index: 4; }
+.booking .schedule-date, .booking .schedule-weekday { display: block; }
+.booking .schedule thead th.saturday { color: #2459a6; }
+.booking .schedule thead th.sunday { color: #b42323; }
+.booking .schedule thead th.today { background: var(--accent); color: #fff; font-weight: 700; }
+.booking .schedule button { display: block; width: 100%; height: 36px; min-height: 36px; padding: 0; line-height: 1; border: 0; border-radius: 0; font-size: 22px; color: var(--accent); background: #fff; }
+.booking .schedule td.today button:not([aria-pressed="true"]) { background: var(--accent-soft); }
+.booking .schedule button[aria-pressed="true"] { background: var(--accent); color: #fff; box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--accent) 70%, #000); }
+.booking .schedule td.multi button { height: 18px; min-height: 18px; font-size: 12px; }
+.booking .schedule td button.gap-start { font-size: 12px; font-weight: 600; }
+.booking .schedule .unavailable { background: #292929; }
+.booking .schedule .unknown { background: #f0eee7; color: #666; }
+.booking .schedule td.closed-day { padding: 8px 2px; vertical-align: top; color: #d0d0d0; font-size: 15px; font-weight: 600; line-height: 1.25; writing-mode: vertical-rl; text-orientation: upright; }
+.booking .calendar-loading { position: absolute; inset: 40px 0 0; display: flex; align-items: center; justify-content: center; gap: 10px; background: rgba(255,255,255,.85); font-weight: 600; color: var(--accent); }
+.booking .spinner { width: 20px; height: 20px; border: 3px solid var(--accent-soft); border-top-color: var(--accent); border-radius: 50%; animation: bk-spin .8s linear infinite; }
+@keyframes bk-spin { to { transform: rotate(360deg); } }
+/* 3–4 */
+.booking .cancel-policy { margin: 20px 0 0; padding: 12px 14px; border: 1px solid #d9d4c7; border-radius: 8px; background: #faf9f6; }
+.booking .cancel-policy h3 { font-size: 15px; margin: 0 0 4px; }
+.booking .cancel-policy p { font-size: 13px; margin: 0; }
+.booking .policy-check { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; }
+.booking .policy-check input { width: 22px; min-height: 22px; height: 22px; flex: none; }
+.booking .actions { display: flex; gap: 12px; margin-top: 24px; }
+.booking .actions button { padding: 12px 18px; }
+.booking .actions .btn { flex: 1; }
+.booking .review { margin: 0; }
+.booking .review div { padding: 12px 0; border-bottom: 1px solid var(--rule); }
+.booking .review dt { font-size: 13px; color: #666; }
+.booking .review dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+.booking .loading { text-align: center; margin: 16px 0; }
+.booking .error { color: #b00020; font-weight: 600; }
+@media (max-width: 767px) {
+  body.booking { padding: 12px 10px; }
+  .booking .bk-head { padding: 0 0 12px; }
+  .booking .bk-head h1 { font-size: 22px; }
+  .booking .bk-head p { font-size: 10px; }
+  .booking .panel { padding: 8px 0; border: 0; border-radius: 0; background: transparent; }
+  .booking #customerPanel, .booking #reviewPanel { margin-bottom: 110px; }
+  .booking .actions { position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; margin: 0; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--rule); background: var(--base); }
+  .booking .actions button { padding: 10px; font-size: 13px; }
+  .booking .schedule-scroll { margin: 4px -10px 8px; border-left: 0; border-right: 0; }
+  .booking .schedule th:first-child { width: 42px; }
+  .booking .schedule thead th { font-size: 11px; height: 34px; }
+  /* Date step: the week takes the first screen. */
+  .booking #bookingForm[data-step="date"] .steps { margin-bottom: 2px; font-size: 11px; }
+  .booking #bookingForm[data-step="date"] .steps li { padding: 1px 2px; border-bottom-width: 2px; }
+  .booking #bookingForm[data-step="date"] .summary { padding: 0; margin: 0; border: 0; font-size: 13px; }
+  .booking #bookingForm[data-step="date"] .summary button { min-height: 32px; border: 0; text-decoration: underline; }
+  .booking #datePanel .week-nav { height: 32px; }
+  .booking #datePanel .week-nav button { min-height: 32px; font-size: 24px; }
+  .booking #datePanel .hint { font-size: 12px; margin: 4px 0; }
+}
+@media (min-width: 768px) { body.booking { padding: 48px 24px; } .booking .schedule th, .booking .schedule td, .booking .schedule button { height: 40px; } }
+@media (max-width: 360px) { .booking .steps { font-size: 10px; } }
+/* Week table details (same look as the original shop page): ◎ colour, today's column, one-screen fit on phones. */
+body.booking { --mark: color-mix(in srgb, var(--accent) 80%, #fff); --accent-dark: color-mix(in srgb, var(--accent) 70%, #000); --accent-edge: color-mix(in srgb, var(--accent) 55%, #fff); }
+.booking .schedule button { color: var(--mark); }
+.booking .schedule button[aria-pressed="true"] { color: #fff; box-shadow: inset 0 0 0 3px var(--accent-dark); }
+.booking .schedule td.today, .booking .schedule td.today button:not([aria-pressed="true"]) { box-shadow: inset 3px 0 0 var(--accent-edge), inset -3px 0 0 var(--accent-edge); }
+.booking .schedule td.today.unavailable { box-shadow: none; }
+.booking .retry { min-height: 40px; margin: 0 0 8px; font-size: 14px; }
+@media (max-width: 767px) {
+  .booking #datePanel { --row: clamp(22px, calc((100dvh - 290px) / 18 - 1px), 32px); }
+  .booking #datePanel .schedule-scroll { max-height: none; overflow: visible; }
+  .booking #datePanel .schedule tbody th, .booking #datePanel .schedule td { height: var(--row); line-height: 1.2; }
+  .booking #datePanel .schedule tbody th { font-size: 11px; }
+  .booking #datePanel .schedule button { height: var(--row); min-height: var(--row); font-size: clamp(16px, calc(var(--row) * .72), 21px); }
+  .booking #datePanel .schedule td.multi button { height: calc(var(--row) / 2); min-height: 0; font-size: 11px; }
+  .booking #datePanel .schedule thead th { position: static; }
+  .booking #datePanel .date-dock { padding: 6px 12px calc(6px + env(safe-area-inset-bottom)); }
+  .booking #datePanel .date-dock .btn { min-height: 42px; padding: 6px; }
+  .booking .bk-head p { display: none; }
+}
+@media (min-width: 768px) { .booking .schedule button { font-size: 23px; } .booking .schedule th, .booking .schedule td, .booking .schedule button { height: 44px; } }
