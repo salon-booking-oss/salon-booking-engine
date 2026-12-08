@@ -232,16 +232,17 @@
         }
         const td = el('td');
         if (date === today) td.classList.add('today');
-        const starts = e && m !== null ? e.availableStartTimes.filter(t => toMin(t) >= m && toMin(t) < m + step) : [];
-        if (starts.length) {
-          if (starts.length > 1) td.classList.add('multi');
-          for (const t of starts) {
-            const b = el('button', toMin(t) === m ? '' : 'gap-start', toMin(t) === m ? '◎' : t); b.type = 'button';
-            b.setAttribute('aria-label', `${label(date)} ${t} 予約可能`);
-            b.setAttribute('aria-pressed', String(!!state.slot && state.slot.date === date && state.slot.time === t));
-            b.onclick = () => pickSlot(date, t);
-            td.append(b);
-          }
+        // One mark per row, like the original shop page: ◎ when the row's own time is free. When it is not but a
+        // later start inside the row is (e.g. a gap left by another booking ends at 11:50), that one time is shown.
+        // Every 10-minute start is never listed.
+        const inRow = e && m !== null ? e.availableStartTimes.filter(t => toMin(t) >= m && toMin(t) < m + step).sort() : [];
+        const t = inRow.length ? (inRow.find(x => toMin(x) === m) || inRow[0]) : null;
+        if (t) {
+          const b = el('button', toMin(t) === m ? '' : 'gap-start', toMin(t) === m ? '◎' : t); b.type = 'button';
+          b.setAttribute('aria-label', `${label(date)} ${t} 予約可能`);
+          b.setAttribute('aria-pressed', String(!!state.slot && state.slot.date === date && state.slot.time === t));
+          b.onclick = () => pickSlot(date, t);
+          td.append(b);
         } else {
           const past = date < today;
           td.classList.add(e || past ? 'unavailable' : 'unknown');
