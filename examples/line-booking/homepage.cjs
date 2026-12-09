@@ -51,6 +51,7 @@ function renderHomepage(config, { specialDays = {}, now = new Date(), bookingPat
   const addr = isPlaceholder(s.address) ? '' : s.address;
   const mapLink = s.mapUrl || (addr ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(addr) : '');
   // LINE予約 opens the booking page inside LINE (LIFF). Without a LIFF id, the official account's friend-add URL.
+  // With neither, the LINE panel still shows, with a greyed-out 「LINE予約（準備中）」 that cannot be pressed.
   const lineBook = /^[0-9]+-[A-Za-z0-9]+$/.test(liffId) ? 'https://liff.line.me/' + liffId : s.lineUrl;
   const phoneOk = s.phoneBooking && !!s.phone;
   const phoneLine = phoneOk ? '' : '<p class="lead"><strong>お電話でのご予約は、基本的に承っておりません。</strong></p>';
@@ -77,6 +78,7 @@ function renderHomepage(config, { specialDays = {}, now = new Date(), bookingPat
   .panel p { margin: 0 0 12px; font-size: 14px; }
   .btn { display: block; text-align: center; padding: 14px 12px; border-radius: 8px; text-decoration: none; font-weight: 700; font-size: 16px; color: #fff; }
   .btn.line { background: #06c755; } .btn.web { background: var(--accent); }
+  .btn.off { background: #c9c7c1; color: #fff; cursor: default; }
   .btn.tel { background: #fff; color: #222; border: 1px solid #222; }
   .panel p.tel { font-size: 20px; letter-spacing: .06em; text-align: center; margin: 0 0 10px; }
   .note { font-size: 12.5px; color: var(--muted); margin: 6px 0 0; }
@@ -93,7 +95,8 @@ function renderHomepage(config, { specialDays = {}, now = new Date(), bookingPat
 <h1>RESERVATION</h1>
 ${phoneLine}
 <p class="lead">ご予約は、下の${ways}からお願いいたします。</p>
-${lineBook ? `<section class="panel"><h2>LINEからのご予約</h2><p>会員登録は不要です。お名前と電話番号だけでご予約いただけます。LINEアプリが開きます。</p><a class="btn line" href="${esc(lineBook)}" rel="noopener">LINE予約 ↗</a></section>` : ''}
+${lineBook ? `<section class="panel"><h2>LINEからのご予約</h2><p>会員登録は不要です。お名前と電話番号だけでご予約いただけます。LINEアプリが開きます。</p><a class="btn line" href="${esc(lineBook)}" rel="noopener">LINE予約 ↗</a></section>`
+  : `<section class="panel"><h2>LINEからのご予約</h2><p>LINE予約は現在準備中です。準備が整うまでは、WEB予約をご利用ください。</p><span class="btn line off" aria-disabled="true">LINE予約（準備中）</span></section>`}
 <section class="panel"><h2>WEBからのご予約</h2><p>アプリのインストールや会員登録は不要です。ブラウザからそのままご予約いただけます。</p><a class="btn web" href="${esc(bookingPath)}">WEB予約 ↗</a></section>
 ${phoneOk ? `<section class="panel"><h2>お電話でのご予約</h2><p class="tel">${esc(s.phone)}</p><a class="btn tel" href="tel:${esc(tel)}">電話する</a></section>` : ''}
 ${ask ? `<p class="lead">${ask}</p>` : ''}
