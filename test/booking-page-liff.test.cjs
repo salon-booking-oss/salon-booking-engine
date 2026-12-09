@@ -17,7 +17,7 @@ function fakeElement() {
   return new Proxy(props, { get: (t, k) => (k in t ? t[k] : fn), set: (t, k, v) => { t[k] = v; return true; } });
 }
 
-async function openPage({ liffId = '1000000000-dummyLif', inClient, loggedIn }) {
+async function openPage({ liffId = '1000000000-dummyLif', inClient, loggedIn, askEmail = false }) {
   const calls = [];
   const elements = new Map();
   const $ = id => { if (!elements.has(id)) elements.set(id, fakeElement()); return elements.get(id); };
@@ -38,7 +38,7 @@ async function openPage({ liffId = '1000000000-dummyLif', inClient, loggedIn }) 
   };
   const fetched = [];
   const fetch = async url => { fetched.push(url); return { ok: true, status: 200, json: async () => ({ menus: [] }) }; };
-  const window = { SALON: { name: 'テストヘア', timeZone: 'Asia/Tokyo', liffId }, scrollTo() {}, addEventListener() {} };
+  const window = { SALON: { name: 'テストヘア', timeZone: 'Asia/Tokyo', liffId, askEmail }, scrollTo() {}, addEventListener() {} };
   const errors = [];
   const ctx = vm.createContext({ window, document, liff, fetch, crypto: { randomUUID: () => 'x' }, Intl, Date, Math, JSON, Promise, URLSearchParams,
     console: { error: e => errors.push(e), log() {} } });
@@ -82,4 +82,13 @@ test('no LIFF id (e.g. the GitHub Pages demo): the LINE SDK is not even loaded',
   const p = await openPage({ liffId: null, inClient: false, loggedIn: false });
   assert.deepEqual(p.calls, []);
   assert.ok(p.fetched.includes('/api/menus'));
+});
+
+test('askEmail: shown and required for WEB booking, hidden when opened inside LINE (LIFF)', async () => {
+  const web = await openPage({ inClient: false, loggedIn: false, askEmail: true });
+  assert.equal(web.$('emailField').hidden, false);
+  assert.equal(web.$('email').required, true);
+  const line = await openPage({ inClient: true, loggedIn: true, askEmail: true });
+  assert.equal(line.$('emailField').hidden, true);
+  assert.notEqual(line.$('email').required, true);
 });

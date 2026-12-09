@@ -79,28 +79,36 @@ function messageFor(event, salonName) {
 }
 
 // Notice sent to the owner (by e-mail or LINE, config "notify": {"owner"}) when a customer books, changes or cancels.
-// Returns { subject, text } or null.
-function ownerNoticeFor(event) {
+// Returns { subject, text } or null. Customer e-mail is intentionally omitted from the owner notice body.
+function ownerNoticeFor(event, { publicUrl = '' } = {}) {
   const r = event.reservation, c = r.customer || {};
   const md = d => `${Number(d.slice(5, 7))}/${Number(d.slice(8))}`;
   const when = `${r.start.date} ${r.start.time}〜${r.end.time}`;
   const menus = (r.pricing?.items || []).map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name).join('、');
+  const total = r.pricing?.total
+    ? (r.pricing.total.minYen === r.pricing.total.maxYen
+      ? `${r.pricing.total.minYen.toLocaleString('ja-JP')}円`
+      : `${r.pricing.total.minYen.toLocaleString('ja-JP')}〜${r.pricing.total.maxYen.toLocaleString('ja-JP')}円（目安）`)
+    : '';
+  const menuLine = total ? `${menus}（${total}）` : menus;
   const how = c.lineUserId ? (event.actor?.via === 'ai-reception' || event.actor?.staffId === 'ai-reception' ? 'LINE・AI受付' : 'LINE') : 'WEB';
   const who = `${c.name || ''} 様 ${c.phone || ''}（${how}）`;
   const head = `${md(r.start.date)} ${r.start.time} ${c.name || ''}様`;
+  const base = String(publicUrl || '').trim().replace(/\/+$/, '');
+  const adminLink = base ? `\n管理画面で開く：${base}/admin.html#r=${encodeURIComponent(r.id)}&d=${encodeURIComponent(r.start.date)}` : '';
   if (event.type === 'created') {
     const title = `新しい予約${r.status === 'pending' ? '・承認待ち' : ''}`;
-    return { subject: `【${title}】${head}`, text: `【${title}】\n${when}\n${menus}\n${who}${r.note ? '\nご要望：' + r.note : ''}` };
+    return { subject: `【${title}】${head}`, text: `【${title}】\n${when}\n${menuLine}\n${who}${r.note ? '\nご要望：' + r.note : ''}${adminLink}` };
   }
   if (event.type === 'rescheduled') {
     const p = event.previous;
     const before = p ? `変更前：${p.start.date} ${p.start.time}〜${p.end.time}\n` : '';
-    return { subject: `【予約の変更】${head}`, text: `【予約の変更】\n${before}変更後：${when}\n${menus}\n${who}` };
+    return { subject: `【予約の変更】${head}`, text: `【予約の変更】\n${before}変更後：${when}\n${menuLine}\n${who}${adminLink}` };
   }
-  if (event.type === 'cancelled') return { subject: `【キャンセル】${head}`, text: `【キャンセル】\n${when}\n${menus}\n${who}` };
+  if (event.type === 'cancelled') return { subject: `【キャンセル】${head}`, text: `【キャンセル】\n${when}\n${menuLine}\n${who}${adminLink}` };
   return null;
 }
 // Text only (LINE).
-const ownerMessageFor = event => ownerNoticeFor(event)?.text || null;
+const ownerMessageFor = (event, opts) => ownerNoticeFor(event, opts)?.text || null;
 
 module.exports = { verifySignature, createLine, messageFor, ownerMessageFor, ownerNoticeFor };

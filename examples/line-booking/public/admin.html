@@ -9,8 +9,14 @@
 <link rel="stylesheet" href="style.css">
 <style>
   .r { padding: 10px 0; border-bottom: 1px solid #eee; }
+  .r.focused { background: #fff8dc; border: 2px solid #e0a800; border-radius: 8px; padding: 10px 12px; margin: 6px 0; }
   .r .when { font-weight: bold; }
   .r .actions { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .r .cancel-box { margin-top: 8px; padding: 10px; border: 1px solid #e8b4b4; border-radius: 8px; background: #fff8f8; }
+  .r .cancel-box p { margin: 0 0 6px; font-size: .9rem; font-weight: bold; }
+  .r .cancel-box label { display: inline-flex; align-items: center; gap: 4px; margin: 4px 12px 6px 0; }
+  .r .cancel-box input[type=radio] { width: auto; margin: 0; }
+  #filter-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 8px; }
   .pending { color: #b26a00; font-weight: bold; }
   .danger { color: #c00; border-color: #e8b4b4; }
   #karte textarea, #karte input { width: 100%; margin-top: 4px; }
@@ -25,6 +31,7 @@
   </section>
   <section id="list" hidden>
     <p class="note">今日から60日分。お客様の名前・電話番号が表示されるので、人に見せないでください。</p>
+    <div id="filter-bar" hidden><strong id="filter-label"></strong><button id="show-all" type="button">今日から60日分を表示</button></div>
     <button id="reload" type="button">更新</button>
     <div id="items"></div>
   </section>
@@ -74,20 +81,39 @@
     return res.json();
   }
 
+  function readHashTarget() {
+    const p = new URLSearchParams(location.hash.replace(/^#/, ''));
+    const r = p.get('r') || '';
+    const d = /^\d{4}-\d{2}-\d{2}$/.test(p.get('d') || '') ? p.get('d') : '';
+    return { targetId: r, targetDate: d };
+  }
+
   async function load() {
     $('error').textContent = '';
+    const { targetId, targetDate } = readHashTarget();
     const today = new Date(), to = new Date(); to.setDate(to.getDate() + 60);
-    const list = await call(`/api/admin/reservations?from=${iso(today)}&to=${iso(to)}`);
+    const from = targetDate || iso(today);
+    const toDate = targetDate || iso(to);
+    const qs = `from=${from}&to=${toDate}${targetId ? '&includeInactive=1' : ''}`;
+    const rawList = await call(`/api/admin/reservations?${qs}`);
+    const list = rawList.filter(r => r.status === 'confirmed' || r.status === 'pending' || r.id === targetId);
     $('login').hidden = true; $('list').hidden = $('days').hidden = false;
+    $('filter-bar').hidden = !targetDate;
+    if (targetDate) $('filter-label').textContent = `${label(targetDate)} の予約`;
     const features = await call('/api/admin/features');
     $('karte').hidden = !features.karte;
     const box = $('items'); box.textContent = '';
-    if (!list.length) box.textContent = '予約はありません。';
+    if (!list.length) box.textContent = targetDate ? `${label(targetDate)} の予約はありません。` : '予約はありません。';
+    let focusedEl = null;
     for (const r of list) {
       const div = document.createElement('div'); div.className = 'r';
+      div.dataset.id = r.id; div.dataset.date = r.start.date;
+      if (targetId && r.id === targetId) { div.classList.add('focused'); focusedEl = div; }
       const when = document.createElement('div'); when.className = 'when';
       when.textContent = `${label(r.start.date)} ${r.start.time}〜${r.end.time}`;
       if (r.status === 'pending') { const p = document.createElement('span'); p.className = 'pending'; p.textContent = '　承認待ち'; when.append(p); }
+      if (r.status === 'cancelled') { const p = document.createElement('span'); p.className = 'note'; p.textContent = '　キャンセル済み'; when.append(p); }
+      if (r.status === 'rejected') { const p = document.createElement('span'); p.className = 'note'; p.textContent = '　お断り済み'; when.append(p); }
       const body = document.createElement('div');
       if (r.kind === 'block') body.textContent = `（予定）${r.title || ''}`;
       else {
@@ -97,6 +123,7 @@
         body.style.whiteSpace = 'pre-line';
       }
       const actions = document.createElement('div'); actions.className = 'actions';
+      const active = r.status === 'confirmed' || r.status === 'pending';
       const act = (text, kind, confirmText, cls) => {
         const b = document.createElement('button'); b.type = 'button'; b.textContent = text; if (cls) b.className = cls;
         b.onclick = async () => {
@@ -108,13 +135,45 @@
         };
         actions.append(b);
       };
+      let cancelBox = null;
       if (r.status === 'pending') { act('承認する', 'approve'); act('お断りする', 'reject', 'この予約をお断りしますか？', 'danger'); }
-      act('キャンセルする', 'cancel', 'この予約をキャンセルしますか？', 'danger');
+      if (active) {
+        const cb = document.createElement('button'); cb.type = 'button'; cb.textContent = 'キャンセルする'; cb.className = 'danger';
+        cancelBox = document.createElement('div'); cancelBox.className = 'cancel-box'; cancelBox.hidden = true;
+        const p = document.createElement('p'); p.textContent = 'キャンセル理由を選んでください';
+        const radioName = 'reason-' + r.id;
+        const makeOpt = (val, labelText, checked) => {
+          const lb = document.createElement('label');
+          const inp = document.createElement('input'); inp.type = 'radio'; inp.name = radioName; inp.value = val; inp.checked = checked;
+          lb.append(inp, document.createTextNode(labelText));
+          return { lb, inp };
+        };
+        const optCust = makeOpt('customer_request', 'お客様からのご依頼', true);
+        const optStore = makeOpt('store', '店舗都合', false);
+        const confirmRow = document.createElement('div'); confirmRow.className = 'actions';
+        const doCancel = document.createElement('button'); doCancel.type = 'button'; doCancel.textContent = 'キャンセルを確定する'; doCancel.className = 'danger';
+        const abortCancel = document.createElement('button'); abortCancel.type = 'button'; abortCancel.textContent = 'やめる';
+        abortCancel.onclick = () => { cancelBox.hidden = true; };
+        doCancel.onclick = async () => {
+          const reason = optStore.inp.checked ? 'store' : 'customer_request';
+          doCancel.disabled = true;
+          const out = await call(`/api/admin/reservations/${encodeURIComponent(r.id)}/cancel`, { requestId: rid(), expectedRevision: r.revision, reason });
+          if (!out.ok) $('error').textContent = out.code === 'revision_conflict' ? '他の画面で変更されています。更新してからやり直してください。' : '操作できませんでした（' + out.code + '）';
+          load();
+        };
+        confirmRow.append(doCancel, abortCancel);
+        cancelBox.append(p, optCust.lb, optStore.lb, confirmRow);
+        cb.onclick = () => { cancelBox.hidden = !cancelBox.hidden; };
+        actions.append(cb);
+      }
       if (r.customerId && !$('karte').hidden) {
         const b = document.createElement('button'); b.type = 'button'; b.textContent = 'カルテ'; b.onclick = () => openCustomer(r.customerId); actions.append(b);
       }
-      div.append(when, body, actions); box.append(div);
+      div.append(when, body, actions);
+      if (cancelBox) div.append(cancelBox);
+      box.append(div);
     }
+    if (focusedEl && focusedEl.scrollIntoView) focusedEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
   // ---- カルテ ----
@@ -163,6 +222,8 @@
 
   $('enter').onclick = () => { token = $('token').value; sessionStorage.setItem('adminToken', token); load().catch(e => { $('error').textContent = e.message; }); };
   $('reload').onclick = () => load().catch(e => { $('error').textContent = e.message; });
+  $('show-all').onclick = () => { history.replaceState(null, '', location.pathname); load().catch(e => { $('error').textContent = e.message; }); };
+  window.addEventListener('hashchange', () => { if (token) load().catch(e => { $('error').textContent = e.message; }); });
   $('sd-save').onclick = () => special($('sd-closed').checked ? { closed: true } : { open: $('sd-open').value, close: $('sd-close').value }).catch(e => { $('sd-result').textContent = e.message; });
   $('sd-clear').onclick = () => special(null).catch(e => { $('sd-result').textContent = e.message; });
   if (token) load().catch(e => { $('error').textContent = e.message; });

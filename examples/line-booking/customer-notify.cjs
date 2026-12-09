@@ -1,0 +1,178 @@
+'use strict';
+// Customer notifications: LINE push (when reservation has lineUserId and notify.customer.line is true)
+// or e-mail (when non-LINE reservation has customer.email, notify.customer.email is true, and Gmail is set up).
+
+const T = require('../../src/time.cjs');
+const { RECEPTION_ACTOR, RECEPTION_VIA } = require('../../src/ai/reception.cjs');
+
+const WD_JA = { sun: '日', mon: '月', tue: '火', wed: '水', thu: '木', fri: '金', sat: '土' };
+
+function formatWhen(r) {
+  const m = Number(r.start.date.slice(5, 7));
+  const d = Number(r.start.date.slice(8, 10));
+  const wd = WD_JA[T.weekday(r.start.date)];
+  return `${m}/${d}(${wd}) ${r.start.time}〜${r.end.time}`;
+}
+
+function formatMenus(r) {
+  return (r.pricing?.items || []).map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name).join('、');
+}
+
+function formatTotal(r) {
+  if (!r.pricing || !r.pricing.total) return '';
+  const { minYen, maxYen } = r.pricing.total;
+  if (minYen === maxYen) return `${minYen.toLocaleString('ja-JP')}円`;
+  return `${minYen.toLocaleString('ja-JP')}〜${maxYen.toLocaleString('ja-JP')}円（目安）`;
+}
+
+function formatCancelDeadline(minutes) {
+  const cm = Number(minutes) || 0;
+  if (!cm) return 'ご予約の開始時刻までキャンセル可能です。';
+  if (cm % 1440 === 0) return `ご予約の${cm / 1440}日前の同じ時刻までキャンセル可能です。`;
+  if (cm % 60 === 0) return `ご予約の${cm / 60}時間前までキャンセル可能です。`;
+  return `ご予約の${cm}分前までキャンセル可能です。`;
+}
+
+function cancelUrlOf(r, publicUrl, cancelToken) {
+  const base = String(publicUrl || '').trim().replace(/\/+$/, '');
+  if (!base || !cancelToken) return '';
+  return `${base}/cancel.html#id=${encodeURIComponent(r.id)}&token=${encodeURIComponent(cancelToken)}`;
+}
+
+function buildDetails(r, config, { includePrice = false, includeLocation = false, cancelUrl = '', includeDeadline = false } = {}) {
+  const lines = [`日時：${formatWhen(r)}`];
+  const menus = formatMenus(r);
+  if (menus) lines.push(`メニュー：${menus}`);
+  if (includePrice) {
+    const total = formatTotal(r);
+    if (total) lines.push(`合計：${total}`);
+  }
+  if (includeLocation && config.site) {
+    if (config.site.address) lines.push(`住所：${config.site.address}`);
+    if (config.site.mapUrl) lines.push(`地図：${config.site.mapUrl}`);
+  }
+  if (cancelUrl) lines.push('', `キャンセル用リンク：\n${cancelUrl}`);
+  if (includeDeadline) lines.push(`キャンセル期限：${formatCancelDeadline(config.booking?.customerCancelMinutesBefore)}`);
+  return lines.join('\n');
+}
+
+function formatMessage({ salonName, customerName, subject, heading, details, closing = '' }) {
+  const greet = customerName ? `${customerName} 様\n\n` : '';
+  const tail = closing ? `\n\n${closing}` : '';
+  return {
+    subject,
+    text: `${greet}${heading}\n\n${details}${tail}\n\n--\n${salonName}`,
+    lineText: `【${salonName}】${heading}\n\n${details}${tail}`
+  };
+}
+
+// Builds { subject, text, lineText } for a booking event or reminder, or null when nothing should be sent.
+function customerNoticeFor(event, config, { publicUrl = '', cancelToken = null } = {}) {
+  const r = event.reservation;
+  if (!r || r.kind !== 'reservation') return null;
+  const salonName = config.salon?.name || 'Salon';
+  const customerName = r.customer?.name || '';
+  const cancelUrl = cancelUrlOf(r, publicUrl, cancelToken);
+
+  switch (event.type) {
+    case 'created': {
+      // Store-created bookings do not notify the customer.
+      if (event.actor?.kind !== 'customer') return null;
+      const pending = r.status === 'pending';
+      return formatMessage({
+        salonName, customerName,
+        subject: pending ? `【${salonName}】ご予約リクエストを受け付けました` : `【${salonName}】ご予約確定のお知らせ`,
+        heading: pending ? 'ご予約リクエストを受け付けました。お店の確認後に確定します。' : 'ご予約が確定しました。',
+        details: buildDetails(r, config, { includePrice: true, includeLocation: true, cancelUrl, includeDeadline: true })
+      });
+    }
+    case 'approved':
+    case 'auto_confirmed':
+      return formatMessage({
+        salonName, customerName,
+        subject: `【${salonName}】ご予約確定のお知らせ`,
+        heading: 'ご予約が確定しました。',
+        details: buildDetails(r, config, { includePrice: true, includeLocation: true, cancelUrl, includeDeadline: true })
+      });
+    case 'rejected':
+      return formatMessage({
+        salonName, customerName,
+        subject: `【${salonName}】ご予約についてのお知らせ`,
+        heading: '申し訳ありません。以下のご予約はお受けできませんでした。',
+        details: buildDetails(r, config)
+      });
+    case 'rescheduled':
+      return formatMessage({
+        salonName, customerName,
+        subject: `【${salonName}】ご予約内容変更のお知らせ`,
+        heading: 'ご予約の内容を変更しました。',
+        details: buildDetails(r, config, { includePrice: true, includeLocation: true, cancelUrl, includeDeadline: true })
+      });
+    case 'cancelled': {
+      const reason = event.actor?.kind === 'store' ? (event.cancelReason || r.cancelReason || 'customer_request') : 'customer_request';
+      const heading = event.actor?.kind === 'store' && reason === 'store'
+        ? '店舗都合により、ご予約を取り消しました。ご迷惑をおかけし申し訳ありません。'
+        : 'ご予約のキャンセルを承りました。';
+      return formatMessage({
+        salonName, customerName,
+        subject: `【${salonName}】ご予約キャンセルのお知らせ`,
+        heading,
+        details: buildDetails(r, config)
+      });
+    }
+    case 'reminder': {
+      const daysBefore = config.notify?.reminder?.daysBefore ?? 1;
+      const dayLabel = daysBefore === 1 ? '明日' : `${Number(r.start.date.slice(5, 7))}月${Number(r.start.date.slice(8, 10))}日`;
+      return formatMessage({
+        salonName, customerName,
+        subject: `【${salonName}】${dayLabel}のご予約のお知らせ`,
+        heading: `${dayLabel}のご予約のお知らせです。`,
+        details: buildDetails(r, config, { includePrice: true, includeLocation: true, cancelUrl, includeDeadline: true }),
+        closing: 'ご来店をお待ちしております。'
+      });
+    }
+    default:
+      return null;
+  }
+}
+
+function createCustomerNotifier({ config, line, mailer = null, publicUrl = '', cancelTokenFor = () => null } = {}) {
+  const customerCfg = config.notify?.customer || { line: true, email: true };
+
+  async function deliver(r, notice) {
+    if (!notice || !r?.customer) return { sent: false, channel: 'none' };
+    if (r.customer.lineUserId) {
+      if (!customerCfg.line || !line?.enabled?.push) return { sent: false, channel: 'none' };
+      const ok = await line.push(r.customer.lineUserId, notice.lineText);
+      if (!ok) return { sent: false, channel: 'line', error: 'LINE push failed' };
+      return { sent: true, channel: 'line' };
+    }
+    if (r.customer.email) {
+      if (!customerCfg.email || !mailer) return { sent: false, channel: 'none' };
+      await mailer.sendTo(r.customer.email, notice.subject, notice.text);
+      return { sent: true, channel: 'email' };
+    }
+    return { sent: false, channel: 'none' };
+  }
+
+  async function notifyEvent(event) {
+    // AI受付 already answers the customer directly in the LINE chat (free reply), so do not push on top of it.
+    const fromAi = event.actor?.via === RECEPTION_VIA || event.actor?.staffId === RECEPTION_ACTOR.staffId;
+    if (fromAi) return { sent: false, channel: 'none' };
+    const r = event.reservation;
+    if (!r) return { sent: false, channel: 'none' };
+    const cancelToken = cancelTokenFor ? cancelTokenFor(r.id) : null;
+    const notice = customerNoticeFor(event, config, { publicUrl, cancelToken });
+    return deliver(r, notice);
+  }
+
+  async function sendReminder(reservation) {
+    const cancelToken = cancelTokenFor ? cancelTokenFor(reservation.id) : null;
+    const notice = customerNoticeFor({ type: 'reminder', reservation }, config, { publicUrl, cancelToken });
+    return deliver(reservation, notice);
+  }
+
+  return { notifyEvent, sendReminder };
+}
+
+module.exports = { customerNoticeFor, createCustomerNotifier, formatWhen, formatTotal, formatCancelDeadline };

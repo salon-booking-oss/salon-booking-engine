@@ -127,7 +127,7 @@ function createBookingService({
   const view = (r, actor) => {
     if (!r) return null;
     const v = JSON.parse(JSON.stringify(r));
-    if (actor.kind === 'customer') { delete v.customer; delete v.customerId; delete v.staffNote; delete v.history; }
+    if (actor.kind === 'customer') { delete v.customer; delete v.customerId; delete v.staffNote; delete v.history; delete v.reminder; }
     return v;
   };
 
@@ -181,13 +181,14 @@ function createBookingService({
       const approval = config.booking.approval;
       const startAbs = T.absolute(start.date, start.time), nowAbs = T.absolute(snapshot.now.date, snapshot.now.time);
       const needsApproval = content.kind === 'reservation' && actor.kind === 'customer' && approval.enabled && startAbs - nowAbs > approval.autoConfirmMinutesBefore;
+      const nowIso = isoNow();
       const reservation = {
         id, kind: content.kind, revision: 1, status: needsApproval ? 'pending' : 'confirmed', source: actor.kind,
         menuIds: content.menuIds, effectiveMenuIds: evaluation ? evaluation.effectiveMenuIds : null, variants: content.variants,
         start, end, durationMinutes: evaluation ? evaluation.durationMinutes : T.toMinutes(end.time) - T.toMinutes(start.time),
         pricing: evaluation ? evaluation.pricing : null, customer, note: content.note, title: content.title,
         approvalDeadline: needsApproval ? { date: T.addDays(start.date, Math.floor((T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) / 1440)), time: T.toTime(T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) } : null,
-        warnings: evaluation ? evaluation.warnings : [], createdAt: isoNow(), updatedAt: isoNow(), requestId
+        warnings: evaluation ? evaluation.warnings : [], scheduledAt: nowIso, createdAt: nowIso, updatedAt: nowIso, requestId
       };
       if (config.features.karte && customer) {
         // Same transaction as the booking: the カルテ never misses a booking and never gets a phantom one.
@@ -234,9 +235,13 @@ function createBookingService({
       const evaluation = evaluator.evaluate({ menuIds: content.menuIds || old.menuIds, variants: content.variants || old.variants, date: content.date, time: content.time,
         excludeReservationId: old.id, durationOverrideMinutes: content.durationOverrideMinutes, force: content.force }, snapshot, 'store');
       if (!evaluation.bookable) return evaluationFailure(evaluation);
+      const nowIso = isoNow();
+      const timeChanged = old.start.date !== evaluation.scheduling.start.date || old.start.time !== evaluation.scheduling.start.time;
       const next = { ...old, revision: old.revision + 1, menuIds: content.menuIds || old.menuIds, variants: content.variants || old.variants,
         effectiveMenuIds: evaluation.effectiveMenuIds, start: evaluation.scheduling.start, end: evaluation.scheduling.end,
-        durationMinutes: evaluation.durationMinutes, pricing: evaluation.pricing, warnings: evaluation.warnings, updatedAt: isoNow() };
+        durationMinutes: evaluation.durationMinutes, pricing: evaluation.pricing, warnings: evaluation.warnings,
+        scheduledAt: timeChanged ? nowIso : (old.scheduledAt || old.createdAt), updatedAt: nowIso };
+      if (timeChanged) delete next.reminder;
       tx.set(resPath(old.id), next);
       writeDays(tx, days, old.id, occupancyItem(old), occupancyItem(next));
       const result = { ok: true, reservation: view(next, actor) };
@@ -254,7 +259,12 @@ function createBookingService({
     const actor = actorOf(actorInput);
     if (kind !== 'cancel' && actor.kind !== 'store') fail('unauthorized_store_operation');
     const requestId = requestIdOf(input.requestId);
-    const content = { reservationId: input.reservationId, expectedRevision: input.expectedRevision ?? null, by: actor.kind };
+    let cancelReason = null;
+    if (kind === 'cancel' && actor.kind === 'store') {
+      cancelReason = input.reason === undefined || input.reason === null || input.reason === '' ? 'customer_request' : input.reason;
+      if (!['store', 'customer_request'].includes(cancelReason)) fail('invalid_cancel_reason');
+    }
+    const content = { reservationId: input.reservationId, expectedRevision: input.expectedRevision ?? null, by: actor.kind, ...(cancelReason ? { reason: cancelReason } : {}) };
     const events = [];
     const out = await store.runTransaction(async tx => {
       events.length = 0;
@@ -282,12 +292,12 @@ function createBookingService({
         const docs = await tx.getAll(dates.map(dayPath));
         days = Object.fromEntries(dates.map((d, i) => [d, docs[i].exists ? docs[i].data.items : []]));
       }
-      const next = { ...old, revision: old.revision + 1, status, approvalDeadline: null, updatedAt: isoNow() };
+      const next = { ...old, revision: old.revision + 1, status, approvalDeadline: null, ...(cancelReason ? { cancelReason } : {}), updatedAt: isoNow() };
       tx.set(resPath(old.id), next);
       if (frees) writeDays(tx, days, old.id, occupancyItem(old), null);
       const result = { ok: true, reservation: view(next, actor) };
       tx.set(opPath(requestId), { requestId, kind, contentHash: r.hash, result, at: isoNow() });
-      events.push({ type: { cancel: 'cancelled', approve: 'approved', reject: 'rejected' }[kind], reservation: next, actor });
+      events.push({ type: { cancel: 'cancelled', approve: 'approved', reject: 'rejected' }[kind], reservation: next, actor, ...(cancelReason ? { cancelReason } : {}) });
       return { ...result, replayed: false };
     });
     if (out.ok && !out.replayed) await emit(events);
@@ -317,6 +327,61 @@ function createBookingService({
       if (next) { done.push(next.id); await emit(events); }
     }
     return done;
+  }
+
+  // Claims confirmed reservations due for a reminder (config.notify.reminder).
+  // Writes reminder: { for, claimedAt } inside a transaction before sending, without incrementing revision.
+  async function claimDueReminders() {
+    const rem = config.notify.reminder;
+    if (!rem || !rem.enabled) return [];
+    const c = clock();
+    if (c.time < rem.time) return [];
+    const targetDate = T.addDays(c.date, rem.daysBefore);
+    const triggerKey = c.date + ' ' + rem.time;
+    const nowKey = c.date + ' ' + c.time;
+    const isDue = r => {
+      if (!r || r.status !== 'confirmed' || r.kind !== 'reservation') return false;
+      if (r.start.date !== targetDate) return false;
+      const forKey = r.start.date + ' ' + r.start.time;
+      if (forKey <= nowKey) return false;
+      if (r.reminder && r.reminder.for === forKey) return false;
+      const basis = r.scheduledAt || r.createdAt;
+      if (basis) {
+        const sc = T.clockIn(tz, new Date(basis));
+        if (sc.date + ' ' + sc.time >= triggerKey) return false;
+      }
+      return true;
+    };
+    const claimed = [];
+    for (const { data } of await store.list('reservations/')) {
+      if (!isDue(data)) continue;
+      const rec = await store.runTransaction(async tx => {
+        const cur = await tx.get(resPath(data.id));
+        if (!cur.exists || !isDue(cur.data)) return null;
+        const r = cur.data;
+        const next = { ...r, reminder: { for: r.start.date + ' ' + r.start.time, claimedAt: isoNow() } };
+        tx.set(resPath(r.id), next);
+        return next;
+      });
+      if (rec) claimed.push(rec);
+    }
+    return claimed;
+  }
+
+  // Records whether a claimed reminder succeeded (sentAt) or failed (error). Never increments revision.
+  async function recordReminderResult(reservationId, { forKey, sent = false, error = null } = {}) {
+    return store.runTransaction(async tx => {
+      const cur = await tx.get(resPath(String(reservationId)));
+      if (!cur.exists) return null;
+      const r = cur.data;
+      if (!r.reminder || (forKey && r.reminder.for !== forKey)) return null;
+      const reminder = sent
+        ? { ...r.reminder, sentAt: isoNow() }
+        : { ...r.reminder, error: String(error || 'send_failed').slice(0, 500) };
+      const next = { ...r, reminder };
+      tx.set(resPath(r.id), next);
+      return next;
+    });
   }
 
   // ------------------------------------------------------------------ reads
@@ -428,7 +493,8 @@ function createBookingService({
   }
 
   return Object.freeze({ config, evaluator, listMenus: evaluator.listMenus, create, reschedule, cancel, approve, reject,
-    autoConfirmDue, availability, getReservation, listReservations, setSpecialDay,
+    autoConfirmDue, claimDueReminders, recordReminderResult, cancelTokenFor: tokenFor,
+    availability, getReservation, listReservations, setSpecialDay,
     searchCustomers, getCustomer, addCustomerNote, setCustomerProfileNote });
 }
 

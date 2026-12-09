@@ -56,6 +56,11 @@
       <label for="phone">電話番号（必須）</label>
       <input type="tel" id="phone" name="phone" inputmode="tel" autocomplete="tel" maxlength="40" placeholder="090-1234-5678" aria-describedby="phoneHint" required>
       <p id="phoneHint" class="hint">ハイフンあり・なし、どちらでも入力できます。</p>
+      <div id="emailField" hidden>
+        <label for="email">メールアドレス（必須）</label>
+        <input type="email" id="email" name="email" inputmode="email" autocomplete="email" maxlength="254" placeholder="example@example.com" aria-describedby="emailHint">
+        <p id="emailHint" class="hint">ご予約の確認メールと前日のお知らせをお送りします。</p>
+      </div>
       <label for="note">メッセージ・ご要望があればどうぞ（任意）</label>
       <textarea id="note" name="note" rows="2" maxlength="500"></textarea>
       <section class="cancel-policy" aria-labelledby="cancelPolicyHeading">

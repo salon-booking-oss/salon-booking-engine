@@ -52,6 +52,11 @@
       }
     } catch (e) { console.error(e); }
   }
+  const needEmail = () => !!salon.askEmail && !state.lineIdToken;
+  if (needEmail()) {
+    $('emailField').hidden = false;
+    $('email').required = true;
+  }
 
   const api = async (url, opts) => {
     const res = await fetch(url, opts);
@@ -291,14 +296,15 @@
   }
 
   // ------------------------------------------------------------ 3. お客様情報 / 4. 確認
-  const customerReady = () => $('name').value.trim() && $('phone').value.trim() && $('cancelPolicy').checked;
-  for (const id of ['name', 'phone', 'cancelPolicy']) $(id).addEventListener('input', () => { $('reviewBtn').disabled = !customerReady(); });
+  const customerReady = () => $('name').value.trim() && $('phone').value.trim() && (!needEmail() || $('email').value.trim()) && $('cancelPolicy').checked;
+  for (const id of ['name', 'phone', 'email', 'cancelPolicy']) $(id).addEventListener('input', () => { $('reviewBtn').disabled = !customerReady(); });
   $('cancelPolicy').addEventListener('change', () => { $('reviewBtn').disabled = !customerReady(); });
 
   function reviewRows(box, extra = []) {
     box.textContent = '';
     const rows = [['メニュー', menuNames().join('、')], ['日時', `${longLabel(state.slot.date)} ${state.slot.time}〜`],
       ['所要時間・料金（目安）', quoteText(state.quote)], ['お名前', $('name').value.trim()], ['電話番号', $('phone').value.trim()]];
+    if (needEmail() && $('email').value.trim()) rows.push(['メールアドレス', $('email').value.trim()]);
     if ($('note').value.trim()) rows.push(['ご要望', $('note').value.trim()]);
     for (const [k, v] of [...rows, ...extra]) { const d = el('div'); d.append(el('dt', null, k), el('dd', null, v)); box.append(d); }
   }
@@ -346,9 +352,11 @@
     if (state.submitting) return;
     state.submitting = true; $('submitBtn').disabled = true; $('loadingMsg').hidden = false; $('error').textContent = '';
     try {
+      const customer = { name: $('name').value.trim(), phone: $('phone').value.trim() };
+      if (needEmail()) customer.email = $('email').value.trim();
       const out = await api('/api/reservations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
         requestId: state.requestId, menuIds: state.selected, variants: state.variants, date: state.slot.date, time: state.slot.time,
-        customer: { name: $('name').value.trim(), phone: $('phone').value.trim() }, note: $('note').value, lineIdToken: state.lineIdToken }) });
+        customer, note: $('note').value, lineIdToken: state.lineIdToken }) });
       if (!out.ok) {
         state.requestId = newRequestId(); state.slot = null; state.week = null; weekCache.clear();
         showStep('date');
@@ -363,7 +371,12 @@
       $('cancelLink').href = out.cancelUrl;
       window.scrollTo(0, 0); $('completedHeading').focus({ preventScroll: true });
     } catch (e) {
-      const msg = { invalid_customer_name: 'お名前を確認してください（40文字まで）。', invalid_customer_phone: '電話番号を確認してください。' }[e.message];
+      const msg = {
+        invalid_customer_name: 'お名前を確認してください（40文字まで）。',
+        invalid_customer_phone: '電話番号を確認してください。',
+        email_required: 'メールアドレスを入力してください。',
+        invalid_customer_email: 'メールアドレスの形を確認してください。'
+      }[e.message];
       $('error').textContent = msg || '予約できませんでした。時間をおいてもう一度お試しください。';
       // A retry after a network error reuses the same requestId, so it can never book twice.
     } finally { state.submitting = false; $('submitBtn').disabled = false; $('loadingMsg').hidden = true; }
