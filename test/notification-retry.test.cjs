@@ -367,3 +367,105 @@ test('reminder retry becomes obsolete if reservation start time has already pass
   const rem = all.find(n => n.type === 'reminder');
   assert.equal(rem.status, 'obsolete');
 });
+
+test('stale sending notification: unchanged at 9 min, becomes unknown at 10 min, never auto-retried, manual resend -> sent', async t => {
+  let failCust = true;
+  const mail = fakeMail({ shouldFail: m => failCust && m.to === 'stale@example.invalid' });
+  const s = await start({ mail, nowIso: '2026-12-08T01:00:00Z' }); t.after(s.close);
+
+  const made = await s.call('/api/reservations', {
+    method: 'POST',
+    body: { requestId: 'ret-stale-001', menuIds: ['cut'], date: '2026-12-10', time: '10:30', customer: { name: '途中停止客', phone: '09099990001', email: 'stale@example.invalid' } }
+  });
+  assert.equal(made.status, 200);
+
+  // Simulate server crash while status === 'sending' at 01:05:00Z
+  const orig = Object.entries(s.store.dump()).find(([k]) => k.startsWith('notifications/'))[1];
+  const sendingAt = '2026-12-08T01:05:00.000Z';
+  await s.store.runTransaction(async tx => {
+    tx.set('notifications/' + orig.id, { ...orig, status: 'sending', attempts: 2, sendingAt, updatedAt: sendingAt });
+  });
+
+  failCust = false;
+  // 9 minutes later (01:14:00Z): still 'sending', NOT unknown and NOT auto-retried
+  s.setNow('2026-12-08T01:14:00Z');
+  await s.runScheduled();
+  assert.equal(s.store.dump()['notifications/' + orig.id].status, 'sending');
+  assert.equal(mail.sent.filter(m => m.to === 'stale@example.invalid').length, 0);
+
+  // 10 minutes later (01:15:00Z): transitions to 'unknown' with Japanese message, still NOT auto-retried
+  s.setNow('2026-12-08T01:15:00Z');
+  const out = await s.runScheduled();
+  assert.equal(out.notificationsRetried, 0);
+  const after10 = s.store.dump()['notifications/' + orig.id];
+  assert.equal(after10.status, 'unknown');
+  assert.equal(after10.lastError, '送信結果が分かりません（途中で止まった可能性）');
+  assert.equal(mail.sent.filter(m => m.to === 'stale@example.invalid').length, 0);
+
+  // Appears in open list
+  const open = await s.call('/api/admin/notifications?status=open', { headers: ADMIN_HDR });
+  assert.equal(open.body.length, 1);
+  assert.equal(open.body[0].id, orig.id);
+  assert.equal(open.body[0].status, 'unknown');
+
+  // Even 30 minutes later, unknown is NEVER auto-retried
+  s.addMinutes(30);
+  await s.runScheduled();
+  assert.equal(mail.sent.filter(m => m.to === 'stale@example.invalid').length, 0);
+
+  // Manual resend succeeds -> status becomes 'sent' and leaves open list
+  const resent = await s.call(`/api/admin/notifications/${orig.id}/resend`, { method: 'POST', headers: ADMIN_HDR });
+  assert.equal(resent.status, 200);
+  assert.equal(resent.body.ok, true);
+  assert.equal(resent.body.notification.status, 'sent');
+  assert.equal(mail.sent.filter(m => m.to === 'stale@example.invalid').length, 1);
+  const openAfter = await s.call('/api/admin/notifications?status=open', { headers: ADMIN_HDR });
+  assert.equal(openAfter.body.length, 0);
+});
+
+test('stale claimed reminder (claimedAt only, no sentAt/error) records exactly one unknown after 10 min even across repeated/concurrent runs', async t => {
+  const mail = fakeMail();
+  const s = await start({ mail, nowIso: '2026-12-08T01:00:00Z' }); t.after(s.close);
+
+  const made = await s.call('/api/reservations', {
+    method: 'POST',
+    body: { requestId: 'ret-strem-001', menuIds: ['cut'], date: '2026-12-10', time: '10:30', customer: { name: '中断リマインド', phone: '09099990002', email: 'strem@example.invalid' } }
+  });
+  assert.equal(made.status, 200);
+  const resId = made.body.reservation.id;
+  mail.sent.length = 0;
+
+  // Claim reminder at 2026-12-09 19:00 JST (10:00Z) and simulate server crash before send/record
+  s.setNow('2026-12-09T10:00:00Z');
+  const claimed = await s.svc.claimDueReminders();
+  assert.equal(claimed.length, 1);
+
+  // 9 minutes later (10:09Z): still nothing recorded
+  s.setNow('2026-12-09T10:09:00Z');
+  await s.runScheduled();
+  assert.equal((await s.call('/api/admin/notifications?status=open', { headers: ADMIN_HDR })).body.length, 0);
+
+  // 10 minutes later (10:10Z): runScheduled twice concurrently + once more sequentially -> exactly ONE unknown record
+  s.setNow('2026-12-09T10:10:00Z');
+  await Promise.all([s.runScheduled(), s.runScheduled()]);
+  await s.runScheduled();
+
+  const open = await s.call('/api/admin/notifications?status=open', { headers: ADMIN_HDR });
+  assert.equal(open.body.length, 1, 'exactly one unknown notification recorded');
+  assert.equal(open.body[0].status, 'unknown');
+  assert.equal(open.body[0].type, 'reminder');
+  assert.equal(open.body[0].reservationId, resId);
+  assert.equal(open.body[0].lastError, '送信結果が分かりません（途中で止まった可能性）');
+  assert.equal(mail.sent.length, 0, 'not auto-retried');
+
+  // Revision on reservation was not incremented by recovery
+  const resDoc = s.store.dump()['reservations/' + resId];
+  assert.equal(resDoc.revision, 1);
+
+  // Owner can manually resend the recovered reminder -> sent and reminder.sentAt recorded
+  const resent = await s.call(`/api/admin/notifications/${open.body[0].id}/resend`, { method: 'POST', headers: ADMIN_HDR });
+  assert.equal(resent.status, 200);
+  assert.equal(resent.body.notification.status, 'sent');
+  assert.equal(mail.sent.filter(m => m.to === 'strem@example.invalid' && m.subject.includes('明日のご予約のお知らせ')).length, 1);
+  assert.ok(s.store.dump()['reservations/' + resId].reminder.sentAt);
+});

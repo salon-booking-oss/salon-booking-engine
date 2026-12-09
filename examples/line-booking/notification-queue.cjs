@@ -12,7 +12,9 @@ const { RECEPTION_VIA } = require('../../src/ai/reception.cjs');
 
 const MAX_ATTEMPTS = 3;
 const RETRY_DELAYS_MS = [5 * 60 * 1000, 15 * 60 * 1000]; // after attempt 1 (+5m), after attempt 2 (+15m)
-const OPEN_STATUSES = ['unresolved', 'no_destination', 'retrying'];
+const STALE_SENDING_MS = 10 * 60 * 1000; // 10 minutes without completion -> status: 'unknown'
+const STALE_ERROR = '送信結果が分かりません（途中で止まった可能性）';
+const OPEN_STATUSES = ['unresolved', 'unknown', 'no_destination', 'retrying'];
 const notifPath = id => 'notifications/' + id;
 const resPath = id => 'reservations/' + id;
 
@@ -132,9 +134,67 @@ function createNotificationQueue({
     });
   }
 
+  // Marks notifications stuck in 'sending' for >= 10 minutes as 'unknown' (never auto-retried),
+  // and records 'unknown' once for reminders whose claim was left without sentAt/error for >= 10 minutes.
+  async function recoverStale() {
+    const nowIso = isoNow();
+    const cutoffIso = new Date(now().getTime() - STALE_SENDING_MS).toISOString();
+
+    for (const { data } of await store.list('notifications/')) {
+      if (data.status !== 'sending' || !data.sendingAt || data.sendingAt > cutoffIso) continue;
+      await store.runTransaction(async tx => {
+        const cur = await tx.get(notifPath(data.id));
+        if (!cur.exists) return null;
+        const d = cur.data;
+        if (d.status !== 'sending' || !d.sendingAt || d.sendingAt > cutoffIso) return null;
+        tx.set(notifPath(d.id), {
+          ...d, status: 'unknown', lastError: STALE_ERROR, nextAttemptAt: null, updatedAt: nowIso
+        });
+        return true;
+      });
+    }
+
+    for (const { data } of await store.list('reservations/')) {
+      const rem = data.reminder;
+      if (!rem || !rem.claimedAt || rem.sentAt || rem.error || rem.skippedAt || rem.unknownRecordedAt) continue;
+      if (rem.claimedAt > cutoffIso) continue;
+      const ch = customerNotifier.channelFor ? customerNotifier.channelFor(data) : 'none';
+      if (ch === 'none') continue;
+      const notifId = crypto.randomUUID();
+      await store.runTransaction(async tx => {
+        const cur = await tx.get(resPath(data.id));
+        if (!cur.exists) return null;
+        const r = cur.data;
+        const rr = r.reminder;
+        if (!rr || !rr.claimedAt || rr.sentAt || rr.error || rr.skippedAt || rr.unknownRecordedAt || rr.claimedAt > cutoffIso) return null;
+        // Mark the reservation's reminder as recorded without incrementing revision,
+        // and create the 'unknown' notification atomically in the same transaction.
+        tx.set(resPath(r.id), { ...r, reminder: { ...rr, unknownRecordedAt: nowIso } });
+        tx.set(notifPath(notifId), {
+          id: notifId,
+          reservationId: r.id,
+          reservationRevision: r.revision,
+          target: 'customer',
+          type: 'reminder',
+          channel: ch,
+          actorKind: 'system',
+          reminderFor: rr.for,
+          attempts: 1,
+          status: 'unknown',
+          lastError: STALE_ERROR,
+          nextAttemptAt: null,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        });
+        return true;
+      });
+    }
+  }
+
   // Retries all due notifications (status === 'retrying' && nextAttemptAt <= now).
   // Atomically claims each record in a transaction before sending to prevent double sends.
   async function retryDue() {
+    await recoverStale();
     const nowIso = isoNow();
     let retried = 0, unresolved = 0;
     for (const { data } of await store.list('notifications/')) {
@@ -231,7 +291,7 @@ function createNotificationQueue({
       if (!cur.exists) return { error: { ok: false, status: 404, code: 'notification_not_found' } };
       const d = cur.data;
       if (d.status === 'no_destination') return { error: { ok: false, status: 400, code: 'no_destination' } };
-      if (!['unresolved', 'retrying'].includes(d.status)) return { error: { ok: false, status: 409, code: 'invalid_status', currentStatus: d.status } };
+      if (!['unresolved', 'unknown', 'retrying'].includes(d.status)) return { error: { ok: false, status: 409, code: 'invalid_status', currentStatus: d.status } };
       const next = { ...d, status: 'sending', attempts: (d.attempts || 0) + 1, sendingAt: nowIso, updatedAt: nowIso };
       tx.set(notifPath(d.id), next);
       return { doc: next };
@@ -280,7 +340,7 @@ function createNotificationQueue({
     return { ok: true, status: 200, notification: out };
   }
 
-  return { recordFailure, recordNoDestination, isObsolete, retryDue, list, resend, dismiss };
+  return { recordFailure, recordNoDestination, isObsolete, recoverStale, retryDue, list, resend, dismiss };
 }
 
-module.exports = { createNotificationQueue, MAX_ATTEMPTS, RETRY_DELAYS_MS };
+module.exports = { createNotificationQueue, MAX_ATTEMPTS, RETRY_DELAYS_MS, STALE_SENDING_MS, STALE_ERROR };

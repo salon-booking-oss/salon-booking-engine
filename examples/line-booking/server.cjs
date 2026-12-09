@@ -181,6 +181,8 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
             channel: res.channel, error: res.error, actorKind: 'system', reminderFor: r.reminder.for
           });
           failed.push(r.id);
+        } else {
+          await svc.recordReminderResult(r.id, { forKey: r.reminder.for, skipped: true });
         }
       } catch (err) {
         log.error('リマインド送信に失敗しました:', err.message);

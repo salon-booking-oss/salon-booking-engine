@@ -409,11 +409,14 @@
         item.append(el('div', 'notif-meta', whenName));
 
         const kindRow = el('div', 'notif-kind');
-        kindRow.textContent = notifKindLabel(n) + (n.status === 'retrying' ? '［自動再送待ち］' : '');
+        const statusTag = n.status === 'retrying' ? '［自動再送待ち］' : n.status === 'unknown' ? '［結果不明］' : '';
+        kindRow.textContent = notifKindLabel(n) + statusTag;
         item.append(kindRow);
 
         if (n.status === 'no_destination') {
           item.append(el('div', 'notif-warn', '連絡先がありません。お電話などでご連絡ください'));
+        } else if (n.status === 'unknown') {
+          item.append(el('div', 'notif-warn', '届いたか分かりません。必要なら再送してください'));
         } else if (n.lastError) {
           item.append(el('div', 'notif-err', 'エラー：' + n.lastError));
         }

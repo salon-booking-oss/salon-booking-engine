@@ -393,8 +393,8 @@ function createBookingService({
     return claimed;
   }
 
-  // Records whether a claimed reminder succeeded (sentAt) or failed (error). Never increments revision.
-  async function recordReminderResult(reservationId, { forKey, sent = false, error = null } = {}) {
+  // Records whether a claimed reminder succeeded (sentAt), failed (error), or was skipped (skippedAt). Never increments revision.
+  async function recordReminderResult(reservationId, { forKey, sent = false, skipped = false, error = null } = {}) {
     return store.runTransaction(async tx => {
       const cur = await tx.get(resPath(String(reservationId)));
       if (!cur.exists) return null;
@@ -402,7 +402,9 @@ function createBookingService({
       if (!r.reminder || (forKey && r.reminder.for !== forKey)) return null;
       const reminder = sent
         ? { for: r.reminder.for, claimedAt: r.reminder.claimedAt, sentAt: isoNow() }
-        : { ...r.reminder, error: String(error || 'send_failed').slice(0, 500) };
+        : skipped
+          ? { for: r.reminder.for, claimedAt: r.reminder.claimedAt, skippedAt: isoNow() }
+          : { ...r.reminder, error: String(error || 'send_failed').slice(0, 500) };
       const next = { ...r, reminder };
       tx.set(resPath(r.id), next);
       return next;
