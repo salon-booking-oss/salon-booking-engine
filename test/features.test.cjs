@@ -216,7 +216,8 @@ test('entry page: LIFF link for LINE予約, phone bookings shown when accepted',
   await new Promise(r => app.server.listen(0, '127.0.0.1', r)); t.after(() => new Promise(r => app.server.close(r)));
   const home = await (await fetch('http://127.0.0.1:' + app.server.address().port + '/')).text();
   assert.match(home, /href="https:\/\/liff\.line\.me\/1234567890-AbCdEfGh"/);
-  assert.match(home, /お電話でもご予約を承ります/);
+  assert.match(home, /<h2>お電話でのご予約<\/h2><p class="tel">03-0000-0000<\/p><a class="btn tel" href="tel:0300000000">電話する/);
+  assert.match(home, /下のLINE・WEB・お電話から/);
   assert.doesNotMatch(home, /承っておりません/);
   assert.match(home, /公式LINE ↗/);
 });
