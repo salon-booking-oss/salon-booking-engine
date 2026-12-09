@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { createBookingService, createMemoryStore, normalizeConfig } = require('../src/index.cjs');
-const { createReception } = require('../src/ai/reception.cjs');
+const { createReception, LIMIT_REPLY } = require('../src/ai/reception.cjs');
 const { createApp } = require('../examples/line-booking/server.cjs');
 const sample = require('../examples/sample-salon/config.json');
 
@@ -92,7 +92,7 @@ test('AI受付: books only after the customer answered, and only their own booki
     req => { assert.equal(lastToolResult(req).reason, 'customer_has_not_confirmed_yet'); return say('12/1 11:00 カット 4,000円でよろしいですか？'); },
     () => toolUse('create_booking', { proposalId }),
     req => { assert.equal(lastToolResult(req).ok, true); return say('ご予約を承りました。'); },
-    toolUse('cancel_booking', { reservationId: 'someone-else' }),
+    toolUse('propose_cancel', { reservationId: 'someone-else' }),
     req => { assert.equal(lastToolResult(req).reason, 'not_found'); return say('ご予約が見つかりませんでした。'); },
   ]);
   const ai = createReception({ service: svc, store, client, now: () => new Date('2026-11-30T00:00:00Z') });
@@ -115,6 +115,77 @@ test('AI受付: books only after the customer answered, and only their own booki
   // History is append-only: earlier assistant turns are sent back exactly as received.
   const later = client.requests[4].messages;
   assert.deepEqual(later.slice(0, client.requests[3].messages.length), client.requests[3].messages);
+});
+
+test('AI受付: buttons — 予約の確認・キャンセル without the AI, 予約の変更 with a confirmed proposal', async () => {
+  const { svc, store } = setup({ aiReception: true });
+  const U = 'U' + '1'.repeat(32), OTHER = 'U' + '2'.repeat(32);
+  const book = (date, time, userId = U) => svc.create({ requestId: rid(), menuIds: ['cut'], date, time, customer: { name: '佐藤 一郎', phone: '080-1111-2222', lineUserId: userId } }, CUSTOMER);
+  const a = await book('2026-12-02', '11:00'), b = await book('2026-12-03', '14:00');
+  await book('2026-12-04', '11:00', OTHER);
+  let proposalId = null;
+  const client = fakeClaude([
+    req => { assert.match(req.messages.at(-1).content, new RegExp(`［変更したい予約 reservationId=${b.reservation.id}`)); return toolUse('propose_change', { reservationId: b.reservation.id, date: '2026-12-03', time: '14:30' }); },
+    req => { const r = lastToolResult(req); assert.equal(r.ok, true, 'moving within its own time is allowed'); proposalId = r.proposalId; return toolUse('change_booking', { proposalId }); },
+    req => { assert.equal(lastToolResult(req).reason, 'customer_has_not_confirmed_yet'); return say('12/3 14:30 に変更してよろしいですか？'); },
+    () => toolUse('change_booking', { proposalId }),
+    req => { assert.equal(lastToolResult(req).ok, true); return say('変更しました。'); },
+    toolUse('propose_cancel', { reservationId: b.reservation.id }),
+    req => { proposalId = lastToolResult(req).proposalId; return toolUse('cancel_booking', { proposalId }); },
+    req => { assert.equal(lastToolResult(req).reason, 'customer_has_not_confirmed_yet'); return say('キャンセルしてよろしいですか？'); },
+  ]);
+  const ai = createReception({ service: svc, store, client, now: () => new Date('2026-11-30T00:00:00Z'), dailyLimitPerUser: 3 });
+  const MAIN = ['予約する', '予約の確認', '予約の変更', '予約のキャンセル'];
+
+  const list = await ai.respond({ userId: U, text: '予約の確認' });
+  assert.match(list.text, /2件/);
+  assert.match(list.text, /12\/2（水）11:00〜 カット/);
+  assert.doesNotMatch(list.text, /12\/4/, 'only this customer\'s bookings');
+  assert.deepEqual(list.quickReply, MAIN);
+  assert.equal(client.requests.length, 0, 'answered without the AI');
+
+  const pick = await ai.respond({ userId: U, text: '予約のキャンセル' });
+  assert.deepEqual(pick.quickReply, ['12/2（水）11:00', '12/3（木）14:00', 'やめる']);
+  const ask = await ai.respond({ userId: U, text: '12/2（水）11:00' });
+  assert.match(ask.text, /キャンセルしますか/);
+  assert.deepEqual(ask.quickReply, ['取り消す', 'やめる']);
+  assert.match((await ai.respond({ userId: U, text: 'やめる' })).text, /中止/);
+  assert.equal((await store.get('reservations/' + a.reservation.id)).data.status, 'confirmed', 'nothing cancelled after やめる');
+
+  await ai.respond({ userId: U, text: '予約のキャンセル' });
+  await ai.respond({ userId: U, text: '12/2（水）11:00' });
+  assert.match((await ai.respond({ userId: U, text: '取り消す' })).text, /キャンセルしました/);
+  assert.equal((await store.get('reservations/' + a.reservation.id)).data.status, 'cancelled');
+  assert.equal(client.requests.length, 0, 'cancel by buttons never calls the AI');
+
+  const ch = await ai.respond({ userId: U, text: '予約の変更' });
+  assert.match(ch.text, /12\/3（木）14:00〜 カット のご予約を変更します/, 'one booking left: picked directly');
+  const proposal = await ai.respond({ userId: U, text: '同じ日の14時半で' });
+  assert.deepEqual(proposal.quickReply, ['はい、お願いします', 'やめる']);
+  assert.equal((await store.get('reservations/' + b.reservation.id)).data.start.time, '14:00', 'not changed before the answer');
+  assert.match((await ai.respond({ userId: U, text: 'はい、お願いします' })).text, /変更しました/);
+  assert.equal((await store.get('reservations/' + b.reservation.id)).data.start.time, '14:30');
+
+  // A cancel through the AI also waits for the customer's answer; the daily limit still answers with buttons.
+  const c2 = await ai.respond({ userId: U, text: '12/3のをキャンセルしたい' });
+  assert.equal(c2.text, 'キャンセルしてよろしいですか？');
+  assert.equal(c2.quickReply[0], 'はい、お願いします');
+  assert.equal((await store.get('reservations/' + b.reservation.id)).data.status, 'confirmed');
+  assert.deepEqual(await ai.respond({ userId: U, text: 'はい' }), { text: LIMIT_REPLY, quickReply: MAIN });
+  assert.match((await ai.respond({ userId: U, text: '予約の確認' })).text, /1件/, 'buttons work past the AI limit');
+});
+
+test('AI受付: change and cancel stop at the cancel deadline', async () => {
+  const { svc, store } = setup({ aiReception: true });
+  const U = 'U' + '3'.repeat(32);
+  const r = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-01', time: '11:00', customer: { name: '佐藤', phone: '080-1111-2222', lineUserId: U } }, CUSTOMER);
+  const client = fakeClaude([
+    toolUse('propose_change', { reservationId: r.reservation.id, date: '2026-12-02', time: '11:00' }),
+    req => { assert.equal(lastToolResult(req).reason, 'deadline_passed'); return say('お店に直接ご連絡ください。'); },
+  ]);
+  const ai = createReception({ service: svc, store, client, now: () => new Date('2026-11-30T05:00:00Z') });
+  assert.match((await ai.respond({ userId: U, text: '予約の変更' })).text, /受付時間を過ぎています/);
+  await ai.respond({ userId: U, text: '明日のを明後日に変えて' });
 });
 
 test('AI受付: refusal and tool errors end in a polite fixed reply', async () => {
@@ -159,7 +230,9 @@ test('server: homepage, LINE webhook signature, カルテ API', async t => {
   assert.equal((await fetch(base + '/api/line/webhook', { method: 'POST', body, headers: { 'X-Line-Signature': sig } })).status, 200);
   assert.equal(calls.length, 1);
   assert.match(calls[0].url, /\/v2\/bot\/message\/reply$/);
-  assert.deepEqual(calls[0].body, { replyToken: 'rt1', messages: [{ type: 'text', text: 'こんにちは！ご予約ですね。' }] });
+  const btn = l => ({ type: 'action', action: { type: 'message', label: l, text: l } });
+  assert.deepEqual(calls[0].body, { replyToken: 'rt1', messages: [{ type: 'text', text: 'こんにちは！ご予約ですね。',
+    quickReply: { items: ['予約する', '予約の確認', '予約の変更', '予約のキャンセル'].map(btn) } }] });
   assert.doesNotMatch(await (await fetch(base + '/config.js')).text(), /line-secret|dummy-access/);
 
   const admin = { Authorization: 'Bearer ' + env.ADMIN_TOKEN, 'Content-Type': 'application/json' };

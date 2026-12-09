@@ -318,13 +318,14 @@ function createBookingService({
   }
 
   // ------------------------------------------------------------------ reads
-  async function availability({ menuIds, variants, startDate, days = 7 }, actorInput) {
+  // excludeReservationId: leave one booking out of the occupancy (moving that booking to another time).
+  async function availability({ menuIds, variants, startDate, days = 7, excludeReservationId = null }, actorInput) {
     const actor = actorOf(actorInput);
     if (!T.isDate(startDate) || !Number.isSafeInteger(days) || days < 1 || days > 31) fail('invalid_range');
     const dates = Array.from({ length: days + 2 }, (_, i) => T.addDays(startDate, i - 1));
     const docs = await Promise.all(dates.map(d => store.get(dayPath(d))));
     const settings = await store.get(SETTINGS);
-    const occupancy = docs.flatMap(d => d.exists ? d.data.items : []).filter((r, i, all) => all.findIndex(x => x.id === r.id) === i);
+    const occupancy = docs.flatMap(d => d.exists ? d.data.items : []).filter((r, i, all) => all.findIndex(x => x.id === r.id) === i && r.id !== excludeReservationId);
     const snapshot = { now: clock(), occupancy, specialDays: settings.exists ? settings.data.days : {} };
     return evaluator.evaluateDays({ menuIds, variants, startDate }, snapshot, days, actor.kind);
   }
