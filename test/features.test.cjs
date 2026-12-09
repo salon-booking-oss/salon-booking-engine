@@ -145,7 +145,7 @@ test('server: homepage, LINE webhook signature, カルテ API', async t => {
   const base = 'http://127.0.0.1:' + app.server.address().port;
 
   const home = await (await fetch(base + '/')).text();
-  assert.match(home, /ひとりで、ていねいに。/);
+  assert.doesNotMatch(home, /ひとりで、ていねいに。/, 'no catch copy on the entry page');
   assert.match(home, /お電話でのご予約は、基本的に承っておりません/);
   assert.match(home, /href="\/booking\.html"/);
   assert.doesNotMatch(home, /<script>alert/, 'config text is escaped');

@@ -51,7 +51,6 @@ function renderHomepage(config, { specialDays = {}, now = new Date(), bookingPat
   const tel = s.phone ? s.phone.replace(/[^\d+]/g, '') : '';
   const addr = isPlaceholder(s.address) ? '' : s.address;
   const mapLink = s.mapUrl || (addr ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(addr) : '');
-  const intro = s.catchcopy || (s.concept ? s.concept.split(/\n{2,}/)[0] : '');
   // LINE予約 opens the booking page inside LINE (LIFF). Without a LIFF id, the official account's friend-add URL.
   const lineBook = /^[0-9]+-[A-Za-z0-9]+$/.test(liffId) ? 'https://liff.line.me/' + liffId : s.lineUrl;
   const phoneLine = s.phoneBooking && s.phone
@@ -65,7 +64,7 @@ function renderHomepage(config, { specialDays = {}, now = new Date(), bookingPat
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>RESERVATION | ${esc(name)}</title>
-<meta name="description" content="${esc((name + 'のご予約はLINEまたはWEBから。' + intro).slice(0, 120))}">
+<meta name="description" content="${esc(name + 'のご予約はLINEまたはWEBから。')}">
 <style>
   :root { --accent: ${s.themeColor}; --base: #f7f6f2; --rule: #dedbd4; --muted: #666; }
   * { box-sizing: border-box; }
@@ -73,7 +72,6 @@ function renderHomepage(config, { specialDays = {}, now = new Date(), bookingPat
   .wrap { max-width: 560px; margin: auto; }
   .salon { text-align: center; font-size: 15px; letter-spacing: .15em; margin: 8px 0 0; }
   h1 { text-align: center; font-size: 26px; font-weight: 400; letter-spacing: .2em; margin: 4px 0 20px; }
-  .intro { text-align: center; color: var(--muted); font-size: 13px; margin: -12px 0 20px; }
   .lead { margin: 0 0 10px; }
   .panel { background: #fff; border: 1px solid var(--rule); border-radius: 8px; padding: 16px; margin: 0 0 12px; }
   h2 { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
@@ -92,7 +90,6 @@ function renderHomepage(config, { specialDays = {}, now = new Date(), bookingPat
 <div class="wrap">
 <p class="salon">${esc(name)}</p>
 <h1>RESERVATION</h1>
-${intro ? `<p class="intro">${esc(intro)}</p>` : ''}
 ${phoneLine}
 <p class="lead">ご予約は、下の${lineBook ? 'LINEまたはWEB' : 'WEB'}からお願いいたします。</p>
 ${s.notes ? `<div class="lead note">${paragraphs(s.notes)}</div>` : ''}

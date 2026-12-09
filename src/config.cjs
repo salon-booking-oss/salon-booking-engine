@@ -144,7 +144,7 @@ function normalizeConfig(input) {
 // Homepage text (features.homepage). Plain text only: the page escapes everything, so no HTML here.
 function normalizeSite(input, required) {
   if (input === undefined || input === null) {
-    if (required) fail('invalid_config', 'features.homepage が true のときは site（キャッチコピー・コンセプト・住所など）を書いてください');
+    if (required) fail('invalid_config', 'features.homepage が true のときは site（住所・電話予約を受けるかなど）を書いてください');
     return null;
   }
   if (!isObj(input)) fail('invalid_config', 'site はオブジェクトで書いてください');
@@ -181,7 +181,6 @@ function normalizeSite(input, required) {
     }
     return { title: x.title, body: x.body };
   });
-  if (required && !out.catchcopy && !out.concept) fail('invalid_config', 'site.catchcopy か site.concept のどちらかは書いてください');
   return Object.freeze(out);
 }
 
