@@ -19,8 +19,7 @@
     "instagramUrl": "",
     "mapUrl": "",
     "lineUrl": "",
-    "themeColor": "#06c755",
-    "notes": "駐車場はありません。近くのコインパーキングをご利用ください。"
+    "themeColor": "#06c755"
   },
   "booking": {
     "slotMinutes": 10,

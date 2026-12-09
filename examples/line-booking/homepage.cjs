@@ -6,7 +6,6 @@
 const { time: T, dayHours } = require('../../src/index.cjs');
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const paragraphs = s => String(s || '').split(/\n{2,}/).filter(Boolean).map(p => `<p>${esc(p).replace(/\n/g, '<br>')}</p>`).join('');
 const WD = { mon: '月', tue: '火', wed: '水', thu: '木', fri: '金', sat: '土', sun: '日' };
 const ORDER = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 
@@ -92,7 +91,6 @@ function renderHomepage(config, { specialDays = {}, now = new Date(), bookingPat
 <h1>RESERVATION</h1>
 ${phoneLine}
 <p class="lead">ご予約は、下の${lineBook ? 'LINEまたはWEB' : 'WEB'}からお願いいたします。</p>
-${s.notes ? `<div class="lead note">${paragraphs(s.notes)}</div>` : ''}
 ${lineBook ? `<section class="panel"><h2>LINEからのご予約</h2><p>会員登録は不要です。お名前と電話番号だけでご予約いただけます。LINEアプリが開きます。</p><a class="btn line" href="${esc(lineBook)}" rel="noopener">LINE予約 ↗</a></section>` : ''}
 <section class="panel"><h2>WEBからのご予約</h2><p>アプリのインストールや会員登録は不要です。ブラウザからそのままご予約いただけます。</p><a class="btn web" href="${esc(bookingPath)}">WEB予約 ↗</a></section>
 ${ask ? `<p class="lead">${ask}</p>` : ''}
