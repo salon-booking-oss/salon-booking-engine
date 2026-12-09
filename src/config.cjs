@@ -13,7 +13,8 @@ const DEFAULT_BOOKING = Object.freeze({
   maxDaysAhead: 90,                   // customers cannot book further ahead than this
   customerCancelMinutesBefore: 0,     // customers can cancel online until this many minutes before the start
   sameDay: { enabled: true, leadMinutes: 60 },
-  approval: { enabled: false, autoConfirmMinutesBefore: 60 }
+  approval: { enabled: false, autoConfirmMinutesBefore: 60 },
+  dailyLimits: Object.freeze({ perPhone: 3, perEmail: 3, total: 30 })
 });
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -39,10 +40,22 @@ function normalizeConfig(input) {
   catch (_) { fail('invalid_config', 'salon.timeZone: unknown time zone'); }
 
   const b = input.booking || {};
+  const dlIn = b.dailyLimits === undefined ? {} : b.dailyLimits;
+  if (!isObj(dlIn)) fail('invalid_config', 'booking.dailyLimits は {"perPhone": 3, "perEmail": 3, "total": 30} の形で書いてください');
+  for (const k of Object.keys(dlIn)) if (!['perPhone', 'perEmail', 'total'].includes(k)) fail('invalid_config', `booking.dailyLimits.${k} は使えません（perPhone / perEmail / total）`);
+  const dailyLimits = {
+    perPhone: dlIn.perPhone ?? DEFAULT_BOOKING.dailyLimits.perPhone,
+    perEmail: dlIn.perEmail ?? DEFAULT_BOOKING.dailyLimits.perEmail,
+    total: dlIn.total ?? DEFAULT_BOOKING.dailyLimits.total
+  };
+  for (const k of ['perPhone', 'perEmail', 'total']) {
+    if (!isInt(dailyLimits[k], 0)) fail('invalid_config', `booking.dailyLimits.${k} は0以上の整数（0は上限なし）`);
+  }
   const booking = {
     ...DEFAULT_BOOKING, ...b,
     sameDay: { ...DEFAULT_BOOKING.sameDay, ...(b.sameDay || {}) },
-    approval: { ...DEFAULT_BOOKING.approval, ...(b.approval || {}) }
+    approval: { ...DEFAULT_BOOKING.approval, ...(b.approval || {}) },
+    dailyLimits: Object.freeze(dailyLimits)
   };
   const slot = booking.slotMinutes;
   if (!isInt(slot, 1) || 1440 % slot !== 0) fail('invalid_config', 'booking.slotMinutes must divide 1440');

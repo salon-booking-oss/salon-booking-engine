@@ -148,6 +148,7 @@ const RECEPTION_VIA = 'ai-reception';
 const AI_CUSTOMER = { kind: 'customer', via: RECEPTION_VIA };
 
 const LIMIT_REPLY = '本日のAI受付のご利用回数の上限に達しました。ご予約はメニューの「予約する」からお願いします。';
+const BOOKING_LIMIT_REPLY = '本日のWEBでのご予約の受付上限に達しました。お手数ですがお店に直接ご連絡ください。';
 
 // dailyLimitPerUser / dailyLimitTotal: messages per day (0 = no limit). Meant for public demos,
 // so a stranger cannot run up the owner's AI bill. Counted in the salon's time zone.
@@ -230,7 +231,14 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
         if (error) return error;
         const out = await service.create({ requestId: 'ai-' + input.proposalId, menuIds: p.menuIds, variants: p.variants, date: p.date, time: p.time,
           customer: { name: p.name, phone: p.phone, lineUserId: ctx.userId }, note: p.note }, AI_CUSTOMER);
-        if (!out.ok) return { ok: false, reason: out.code === 'not_bookable' ? 'slot_taken_or_not_bookable' : out.code };
+        if (!out.ok) {
+          if (out.code === 'daily_limit_reached') {
+            delete ctx.state.proposals[input.proposalId];
+            ctx.fixedReply = BOOKING_LIMIT_REPLY;
+            return { ok: false, reason: 'daily_limit_reached' };
+          }
+          return { ok: false, reason: out.code === 'not_bookable' ? 'slot_taken_or_not_bookable' : out.code };
+        }
         delete ctx.state.proposals[input.proposalId];
         // No separate LINE message is sent for this booking: this reply is the customer's confirmation.
         return { ok: true, reservationId: out.reservation.id, status: out.reservation.status, booked: p.summary || null,
@@ -427,6 +435,11 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
         results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify(out), ...(isError ? { is_error: true } : {}) });
       }
       state.messages.push({ role: 'user', content: results });
+      if (ctx.fixedReply) {
+        reply = ctx.fixedReply;
+        state.messages.push({ role: 'assistant', content: [{ type: 'text', text: reply }] });
+        break;
+      }
     }
     if (!reply) reply = '申し訳ありません、うまく受け付けられませんでした。もう一度お送りいただくか、お店に直接ご連絡ください。';
     markSeen();
@@ -444,4 +457,4 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
   return { handle, respond, runTool, TOOLS, SYSTEM_PROMPT: system };
 }
 
-module.exports = { createReception, DEFAULT_MODEL, MODELS, RECEPTION_ACTOR, RECEPTION_VIA, LIMIT_REPLY, BUTTONS, MAIN_BUTTONS, YES };
+module.exports = { createReception, DEFAULT_MODEL, MODELS, RECEPTION_ACTOR, RECEPTION_VIA, LIMIT_REPLY, BOOKING_LIMIT_REPLY, BUTTONS, MAIN_BUTTONS, YES };

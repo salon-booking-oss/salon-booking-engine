@@ -84,6 +84,8 @@ function createBookingService({
   const dayPath = date => 'days/' + date;
   const resPath = id => 'reservations/' + id;
   const opPath = id => 'operations/' + id;
+  const limitPath = date => 'limits/' + date;
+  const hashKey = value => crypto.createHash('sha256').update(value).digest('hex').slice(0, 24);
   const SETTINGS = 'settings/specialDays';
   const customerPath = id => 'customers/' + id;
 
@@ -178,6 +180,26 @@ function createBookingService({
         start = evaluation.scheduling.start; end = evaluation.scheduling.end;
         if (end.date > T.addDays(start.date, 1)) fail('duration_too_long');
       }
+      let nextLimits = null;
+      const todayDate = snapshot.now.date;
+      if (actor.kind === 'customer' && content.kind === 'reservation') {
+        const dl = config.booking.dailyLimits;
+        const limDoc = await tx.get(limitPath(todayDate));
+        const base = limDoc.exists ? limDoc.data : { date: todayDate, total: 0, phones: {}, emails: {} };
+        const phones = { ...(base.phones || {}) };
+        const emails = { ...(base.emails || {}) };
+        const total = base.total || 0;
+        const normPhone = String(customer.phone || '').normalize('NFKC').replace(/\D/g, '');
+        const phoneKey = hashKey('phone:' + normPhone);
+        const normEmail = customer.email ? String(customer.email).trim().toLowerCase() : null;
+        const emailKey = normEmail ? hashKey('email:' + normEmail) : null;
+        if (dl.perPhone > 0 && (phones[phoneKey] || 0) >= dl.perPhone) return { ok: false, code: 'daily_limit_reached', limit: 'phone' };
+        if (emailKey && dl.perEmail > 0 && (emails[emailKey] || 0) >= dl.perEmail) return { ok: false, code: 'daily_limit_reached', limit: 'email' };
+        if (dl.total > 0 && total >= dl.total) return { ok: false, code: 'daily_limit_reached', limit: 'total' };
+        phones[phoneKey] = (phones[phoneKey] || 0) + 1;
+        if (emailKey) emails[emailKey] = (emails[emailKey] || 0) + 1;
+        nextLimits = { date: todayDate, total: total + 1, phones, emails };
+      }
       const approval = config.booking.approval;
       const startAbs = T.absolute(start.date, start.time), nowAbs = T.absolute(snapshot.now.date, snapshot.now.time);
       const needsApproval = content.kind === 'reservation' && actor.kind === 'customer' && approval.enabled && startAbs - nowAbs > approval.autoConfirmMinutesBefore;
@@ -190,15 +212,18 @@ function createBookingService({
         approvalDeadline: needsApproval ? { date: T.addDays(start.date, Math.floor((T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) / 1440)), time: T.toTime(T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) } : null,
         warnings: evaluation ? evaluation.warnings : [], scheduledAt: nowIso, createdAt: nowIso, updatedAt: nowIso, requestId
       };
+      let karteWrite = null;
       if (config.features.karte && customer) {
         // Same transaction as the booking: the カルテ never misses a booking and never gets a phantom one.
         const customerId = customerKeyOf(customer);
         const cur = await tx.get(customerPath(customerId));
         const base = cur.exists ? cur.data : { id: customerId, revision: 0, createdAt: isoNow(), notes: [], reservationIds: [] };
         reservation.customerId = customerId;
-        tx.set(customerPath(customerId), { ...base, name: customer.name, phone: customer.phone, email: customer.email || base.email || null,
-          lineUserId: customer.lineUserId || base.lineUserId || null, revision: (base.revision || 0) + 1, reservationIds: [...base.reservationIds, id].slice(-500), updatedAt: isoNow() });
+        karteWrite = { path: customerPath(customerId), data: { ...base, name: customer.name, phone: customer.phone, email: customer.email || base.email || null,
+          lineUserId: customer.lineUserId || base.lineUserId || null, revision: (base.revision || 0) + 1, reservationIds: [...base.reservationIds, id].slice(-500), updatedAt: isoNow() } };
       }
+      if (nextLimits) tx.set(limitPath(todayDate), nextLimits);
+      if (karteWrite) tx.set(karteWrite.path, karteWrite.data);
       tx.set(resPath(id), reservation);
       writeDays(tx, days, id, null, occupancyItem(reservation));
       const result = { ok: true, reservation: view(reservation, actor), cancelToken: actor.kind === 'customer' ? tokenFor(id) : null };
