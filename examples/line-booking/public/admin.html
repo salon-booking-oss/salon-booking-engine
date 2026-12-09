@@ -31,7 +31,7 @@
   <section id="days" hidden>
     <h2>臨時休業・臨時営業</h2>
     <label>日付 <input id="sd-date" type="date"></label>
-    <label><input id="sd-closed" type="checkbox" checked> 休みにする</label>
+    <label><input id="sd-closed" type="checkbox"> 休みにする</label>
     <label>営業時間（休みにしない場合） <input id="sd-open" type="time" value="10:00"> 〜 <input id="sd-close" type="time" value="19:00"></label>
     <button id="sd-save" type="button">保存</button>
     <button id="sd-clear" type="button">この日の設定を消す</button>
@@ -93,7 +93,7 @@
       else {
         const menus = (r.pricing?.items || []).map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name).join('、');
         const t = r.pricing?.total;
-        body.textContent = `${r.customer?.name || ''} 様　${r.customer?.phone || ''}${r.customer?.lineUserId ? '　LINE' : ''}${r.customer?.email ? '\nメール：' + r.customer.email : ''}\n${menus}　${t ? (t.minYen === t.maxYen ? t.minYen.toLocaleString() : t.minYen.toLocaleString() + '〜' + t.maxYen.toLocaleString()) + '円' : ''}${r.note ? '\nご要望：' + r.note : ''}`;
+        body.textContent = `${r.customer?.name || ''} 様　${r.customer?.phone || ''}${r.customer?.lineUserId ? '　LINE' : '　WEB'}${r.customer?.email ? '\nメール：' + r.customer.email : ''}\n${menus}　${t ? (t.minYen === t.maxYen ? t.minYen.toLocaleString() : t.minYen.toLocaleString() + '〜' + t.maxYen.toLocaleString()) + '円' : ''}${r.note ? '\nご要望：' + r.note : ''}`;
         body.style.whiteSpace = 'pre-line';
       }
       const actions = document.createElement('div'); actions.className = 'actions';
