@@ -17,6 +17,7 @@ const { createOwnerMailer } = require('./mail.cjs');
 const { createReception, RECEPTION_ACTOR, RECEPTION_VIA, MAIN_BUTTONS } = require('../../src/ai/reception.cjs');
 const { renderHomepage } = require('./homepage.cjs');
 const { browserConfigScript, customerAvailability } = require('./public-api.cjs');
+const { checkEnv } = require('./env-check.cjs');
 
 function loadEnv(file) {
   if (!fs.existsSync(file)) return;
@@ -27,6 +28,10 @@ function loadEnv(file) {
 }
 
 function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log = console, firestoreDb = null, anthropicClient = null, aiClient = null, mailTransport = null } = {}) {
+  // Brackets / spaces pasted around keys and ids (「（ここにLIFF_ID）」 templates) are removed; odd values are explained.
+  const checked = checkEnv(env);
+  env = checked.env;
+  for (const msg of [...checked.notices, ...checked.warnings]) (log.warn || log.error).call(log, msg);
   const config = JSON.parse(fs.readFileSync(path.resolve(__dirname, env.SALON_CONFIG || '../sample-salon/config.json'), 'utf8'));
   // FIRESTORE_ROOT set: save to Firestore (Cloud Run etc.). Otherwise: memory, optionally saved to DATA_FILE.
   const useFirestore = !!env.FIRESTORE_ROOT;
