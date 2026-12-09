@@ -87,7 +87,8 @@ body.booking { --accent: #234f43; --accent-soft: color-mix(in srgb, var(--accent
 .booking .schedule td button.gap-start { font-size: 12px; font-weight: 600; }
 .booking .schedule .unavailable { background: #292929; }
 .booking .schedule .unknown { background: #f0eee7; color: #666; }
-.booking .schedule td.closed-day { padding: 8px 2px; vertical-align: top; color: #d0d0d0; font-size: 15px; font-weight: 600; line-height: 1.25; writing-mode: vertical-rl; text-orientation: upright; }
+.booking .schedule td.closed-day { padding: 10px 2px; vertical-align: top; color: #d0d0d0; font-size: 15px; font-weight: 600; }
+.booking .schedule .closed-label { display: inline-block; line-height: 1.3; }
 .booking .calendar-loading { position: absolute; inset: 40px 0 0; display: flex; align-items: center; justify-content: center; gap: 10px; background: rgba(255,255,255,.85); font-weight: 600; color: var(--accent); }
 .booking .spinner { width: 20px; height: 20px; border: 3px solid var(--accent-soft); border-top-color: var(--accent); border-radius: 50%; animation: bk-spin .8s linear infinite; }
 @keyframes bk-spin { to { transform: rotate(360deg); } }

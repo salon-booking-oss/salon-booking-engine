@@ -222,10 +222,14 @@
     rows.forEach((m, ri) => {
       const tr = el('tr'), th = el('th', null, m === null ? '—' : toTime(m)); th.scope = 'row'; tr.append(th);
       for (const { date, e } of days) {
-        if (e && e.closed && date >= today) {
+        if (e && e.closed) {
           if (ri === 0) {
             const word = e.closedReason === 'regular_holiday' ? '定休日' : '休業日';
-            const td = el('td', 'unavailable closed-day' + (date === today ? ' today' : ''), word);
+            const td = el('td', 'unavailable closed-day' + (date === today ? ' today' : ''));
+            // One character per line (vertical text without writing-mode, which some phones draw overlapped).
+            const lab = el('span', 'closed-label');
+            [...word].forEach((ch, i) => { if (i) lab.append(document.createElement('br')); lab.append(ch); });
+            td.append(lab);
             td.rowSpan = rows.length; td.setAttribute('aria-label', `${label(date)} ${word}のため予約不可`); tr.append(td);
           }
           continue;
