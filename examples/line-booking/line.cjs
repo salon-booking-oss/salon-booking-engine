@@ -42,12 +42,15 @@ function createLine({ loginChannelId = '', channelAccessToken = '', fetchImpl = 
   }
 
   // Answers a webhook event (free, unlike push). The reply token is valid for a short time only.
-  async function reply(replyToken, text) {
+  // buttons: quick-reply labels shown under the message (tapping one sends that text). At most 13, 20 characters each.
+  async function reply(replyToken, text, buttons = []) {
     if (!channelAccessToken || !replyToken) return false;
+    const message = { type: 'text', text: text.slice(0, 5000) };
+    if (buttons.length) message.quickReply = { items: buttons.slice(0, 13).map(b => ({ type: 'action', action: { type: 'message', label: b.slice(0, 20), text: b } })) };
     const res = await fetchImpl(REPLY_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + channelAccessToken },
-      body: JSON.stringify({ replyToken, messages: [{ type: 'text', text: text.slice(0, 5000) }] })
+      body: JSON.stringify({ replyToken, messages: [message] })
     });
     if (!res.ok) { log.error('LINE reply failed', res.status); return false; }
     return true;

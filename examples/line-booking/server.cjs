@@ -13,7 +13,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { createBookingService, createMemoryStore, createFirestoreStore, BookingError } = require('../../src/index.cjs');
 const { createLine, messageFor, ownerMessageFor, verifySignature } = require('./line.cjs');
-const { createReception, RECEPTION_ACTOR } = require('../../src/ai/reception.cjs');
+const { createReception, RECEPTION_ACTOR, MAIN_BUTTONS } = require('../../src/ai/reception.cjs');
 const { renderHomepage } = require('./homepage.cjs');
 
 function loadEnv(file) {
@@ -95,9 +95,9 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
   async function onLineEvent(ev) {
     if (ev.type !== 'message' || ev.message?.type !== 'text' || ev.source?.type !== 'user' || !ev.source.userId) return;
     if (ev.deliveryContext?.isRedelivery && !ev.webhookEventId) return;
-    const text = await reception.handle({ userId: ev.source.userId, text: ev.message.text, eventId: ev.webhookEventId || null });
+    const out = await reception.respond({ userId: ev.source.userId, text: ev.message.text, eventId: ev.webhookEventId || null });
     save();
-    if (text) await line.reply(ev.replyToken, text);
+    if (out) await line.reply(ev.replyToken, out.text, out.quickReply);
   }
 
   const PUBLIC = path.join(__dirname, 'public');
@@ -139,7 +139,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         try { await onLineEvent(ev); }
         catch (err) {
           log.error('AI受付でエラー:', err.status || '', err.message);
-          if (ev.replyToken) await line.reply(ev.replyToken, '申し訳ありません、ただいま自動受付が混み合っています。少し時間をおいてお送りいただくか、お店に直接ご連絡ください。').catch(() => {});
+          if (ev.replyToken) await line.reply(ev.replyToken, '申し訳ありません、ただいま自動受付が混み合っています。少し時間をおいてお送りいただくか、お店に直接ご連絡ください。', MAIN_BUTTONS).catch(() => {});
         }
       }
       return send(res, 200, { ok: true });
