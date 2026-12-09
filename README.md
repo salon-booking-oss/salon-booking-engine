@@ -11,6 +11,7 @@ ChatGPTやClaudeに指示文を貼ると、AIが「ホームページを作る�
 - お店用の管理画面：予約一覧・承認・キャンセル・臨時休業
 
 - 必要なもの：Node.js 20以上（予約の中心部分は依存パッケージなし。Firestore保存とAI受付を使うときだけ `npm install`）
+- デモ：架空の店「テストヘア」の入口ページと予約画面を、サーバーなしで試せます（GitHub Pages、実際には予約されません）。手元では `node scripts/build-demo.cjs` で `demo-dist/` に出力
 - テスト：`npm test`
 - サンプルの店の設定：`examples/sample-salon/config.json`
 - 設定ファイルの確認：`npm run check-config -- <設定ファイル.json>`（エラーが出たら、その文をそのままAIに貼れば直してもらえます）

@@ -15,6 +15,7 @@ const { createBookingService, createMemoryStore, createFirestoreStore, BookingEr
 const { createLine, messageFor, ownerMessageFor, verifySignature } = require('./line.cjs');
 const { createReception, RECEPTION_ACTOR, MAIN_BUTTONS } = require('../../src/ai/reception.cjs');
 const { renderHomepage } = require('./homepage.cjs');
+const { browserConfigScript, customerAvailability } = require('./public-api.cjs');
 
 function loadEnv(file) {
   if (!fs.existsSync(file)) return;
@@ -126,8 +127,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     const p = url.pathname;
     if (req.method === 'GET' && p === '/config.js') {
       // Values the browser may know. Never put tokens or secrets here.
-      return send(res, 200, `window.SALON=${JSON.stringify({ name: config.salon.name, timeZone: config.salon.timeZone, liffId: env.LIFF_ID || null, themeColor: svc.config.site?.themeColor || null, homepage: svc.config.features.homepage,
-        cancelMinutesBefore: svc.config.booking.customerCancelMinutesBefore, phone: svc.config.site?.phone || '', lineUrl: svc.config.site?.lineUrl || '' }).replace(/</g, '\\u003c')};`, { 'Content-Type': 'text/javascript; charset=utf-8' });
+      return send(res, 200, browserConfigScript(svc.config, { liffId: env.LIFF_ID }), { 'Content-Type': 'text/javascript; charset=utf-8' });
     }
     if (req.method === 'POST' && p === '/api/line/webhook') {
       // LINE Messaging API webhook (AI受付). Only requests signed with the channel secret are accepted.
@@ -149,13 +149,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       const menuIds = (url.searchParams.get('menuIds') || '').split(',').filter(Boolean);
       const variants = Object.fromEntries((url.searchParams.get('variants') || '').split(',').filter(Boolean).map(kv => kv.split(':')));
       const days = await svc.availability({ menuIds, variants, startDate: url.searchParams.get('startDate'), days: Number(url.searchParams.get('days') || 7) }, CUSTOMER);
-      // Customers see only what they need for choosing a time.
-      return send(res, 200, Object.fromEntries(Object.entries(days).map(([d, e]) => [d, {
-        state: e.state, reasons: e.reasons, missingInformation: e.missingInformation, effectiveMenuIds: e.effectiveMenuIds,
-        pricing: e.pricing, durationMinutes: e.durationMinutes, closed: e.scheduling?.closed ?? null, closedReason: e.scheduling?.closedReason ?? null,
-        open: e.scheduling?.open ?? null, close: e.scheduling?.close ?? null, startIntervalMinutes: e.scheduling?.startIntervalMinutes ?? null,
-        availableStartTimes: e.scheduling?.availableStartTimes ?? []
-      }])));
+      return send(res, 200, customerAvailability(days));
     }
     if (req.method === 'POST' && p === '/api/reservations') {
       const body = await readBody(req);
