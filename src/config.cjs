@@ -167,16 +167,6 @@ function normalizeSite(input, required) {
     if (typeof input.lineUrl !== 'string' || !/^https:\/\/[^\s"'<>]+$/.test(input.lineUrl) || input.lineUrl.length > 300) fail('invalid_config', 'site.lineUrl は https:// で始まるURL（LINEの友だち追加URL）');
     out.lineUrl = input.lineUrl;
   }
-  // Photos: an https:// URL, or a file put in examples/line-booking/public/ written as "/images/hero.jpg".
-  const IMG = /^(https:\/\/[^\s"'<>()\\]+|\/[A-Za-z0-9._\/-]+\.(?:jpe?g|png|webp|avif))$/i;
-  const img = (v, name) => {
-    if (typeof v !== 'string' || !IMG.test(v) || v.length > 300 || v.includes('..')) fail('invalid_config', `${name} は https:// で始まる画像URLか、"/images/hero.jpg" のような public フォルダ内の画像`);
-    return v;
-  };
-  out.heroImage = input.heroImage === undefined || input.heroImage === null || input.heroImage === '' ? '' : img(input.heroImage, 'site.heroImage');
-  const gallery = input.gallery ?? [];
-  if (!Array.isArray(gallery) || gallery.length > 9) fail('invalid_config', 'site.gallery は9枚までの画像の配列');
-  out.gallery = Object.freeze(gallery.map((g, i) => img(g, `site.gallery[${i}]`)));
   const color = input.themeColor ?? '#06c755';
   if (typeof color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(color)) fail('invalid_config', 'site.themeColor は "#06c755" のような6桁の色コード');
   out.themeColor = color;

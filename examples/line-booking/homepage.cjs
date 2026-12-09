@@ -59,6 +59,8 @@ const durationText = m => {
 };
 const isPlaceholder = s => !s || /^（.*）$/.test(s.trim());
 
+// The entry page: the salon's name, today's hours and two ways to book (LINE / WEB). Plain on purpose;
+// it looks like the booking page so customers feel they are in the same place.
 function renderHomepage(config, { specialDays = {}, now = new Date(), bookingPath = '/booking.html' } = {}) {
   const s = config.site, name = config.salon.name;
   const today = T.clockIn(config.salon.timeZone, now).date;
@@ -68,132 +70,77 @@ function renderHomepage(config, { specialDays = {}, now = new Date(), bookingPat
     if (!byCat.has(k)) byCat.set(k, []);
     byCat.get(k).push(m);
   }
-  const menuHtml = [...byCat].map(([cat, ms]) => `<div class="menu-cat"><h3>${esc(cat)}</h3><ul class="menu-list">${ms.map(m => {
-    const price = m.variants
-      ? `<span class="price">${Object.values(m.variants).map(v => `<span class="vline">${esc(v.label)}<b>${yen(v.priceYen, v.priceMaxYen ?? v.priceYen)}</b></span>`).join('')}</span>`
-      : `<span class="price"><b>${yen(m.priceYen, m.priceMaxYen ?? m.priceYen)}</b></span>`;
-    return `<li><div class="mrow"><span class="mname">${esc(m.name)}</span>${price}</div><div class="mmeta">${durationText(m)}${m.online ? '' : '・お電話/店頭で受付'}${m.description ? '・' + esc(m.description) : ''}</div></li>`;
-  }).join('')}</ul></div>`).join('');
+  const menuHtml = [...byCat].map(([cat, ms]) => `<h3>${esc(cat)}</h3><ul class="menu">${ms.map(m => {
+    const price = m.variants ? Object.values(m.variants).map(v => `${esc(v.label)} ${yen(v.priceYen, v.priceMaxYen ?? v.priceYen)}`).join('／') : yen(m.priceYen, m.priceMaxYen ?? m.priceYen);
+    return `<li><span>${esc(m.name)}<small>${durationText(m)}${m.online ? '' : '・店頭で受付'}</small></span><span class="p">${price}</span></li>`;
+  }).join('')}</ul>`).join('');
   const sets = setDiscounts(config);
-  const setsHtml = sets.length ? `<div class="coupons"><h3>セット割</h3>${sets.map(c => `<div class="coupon"><div><p class="clabel">${esc(c.label)}</p><p class="cdetail">${esc(c.detail)}</p></div><p class="coff">${esc(c.off)}</p></div>`).join('')}<p class="note">対象のメニューを一緒にご予約いただくと、自動で割引されます。</p></div>` : '';
+  const setsHtml = sets.length ? `<h3>セット割</h3><ul class="menu">${sets.map(c => `<li><span>${esc(c.label)}<small>${esc(c.detail)}</small></span><span class="p">${esc(c.off)}</span></li>`).join('')}</ul>` : '';
   const closures = upcomingClosures(config, specialDays, today);
   const tel = s.phone ? s.phone.replace(/[^\d+]/g, '') : '';
-  const book = (cls = 'btn') => `<a class="${cls}" href="${esc(bookingPath)}">空き時間を見て予約する</a>`;
   const addr = isPlaceholder(s.address) ? '' : s.address;
   const mapLink = s.mapUrl || (addr ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(addr) : '');
-  const mapEmbed = addr ? `<div class="map"><iframe title="地図" loading="lazy" referrerpolicy="no-referrer-when-downgrade" src="https://maps.google.com/maps?q=${esc(encodeURIComponent(addr))}&amp;z=16&amp;output=embed"></iframe></div>` : '';
-  // Sections are numbered like a portfolio: "01 — CONCEPT".
-  const parts = [];
-  if (s.concept) parts.push(['concept', 'Concept', 'コンセプト', `<div class="prose">${paragraphs(s.concept)}</div>`]);
-  s.sections.forEach((x, i) => parts.push(['about-' + (i + 1), 'About', esc(x.title), `<div class="prose">${paragraphs(x.body)}</div>`]));
-  if (s.gallery.length) parts.push(['gallery', 'Gallery', 'ギャラリー', `<div class="gallery">${s.gallery.map((g, i) => `<figure><img src="${esc(g)}" alt="" loading="lazy"><figcaption>Fig. ${String(i + 2).padStart(2, '0')}</figcaption></figure>`).join('')}</div>`]);
-  parts.push(['menu', 'Menu', 'メニュー・料金', `${menuHtml}${setsHtml}<p class="note">料金は税込です。髪の長さや状態により変わる場合があります。</p><p class="cta-in">${book()}</p>`]);
-  parts.push(['hours', 'Hours', '営業時間', `<table class="hours">${hoursRows(config)}</table>${closures.length ? `<p class="notice">お知らせ：${closures.map(esc).join('、')}</p>` : ''}<p class="note">完全予約制。WEB予約は24時間受け付けています。</p>`]);
-  parts.push(['access', 'Access', 'アクセス', `<dl class="access">${addr ? `<dt>住所</dt><dd>${esc(addr)}</dd>` : ''}${s.access && !isPlaceholder(s.access) ? `<dt>道順</dt><dd>${paragraphs(s.access)}</dd>` : ''}${s.phone ? `<dt>電話</dt><dd><a href="tel:${esc(tel)}">${esc(s.phone)}</a></dd>` : ''}</dl>${mapEmbed}<p class="links">${mapLink ? `<a href="${esc(mapLink)}" rel="noopener">地図アプリで開く ↗</a>` : ''}${s.instagramUrl ? `<a href="${esc(s.instagramUrl)}" rel="noopener">Instagram ↗</a>` : ''}${s.lineUrl ? `<a href="${esc(s.lineUrl)}" rel="noopener">LINE ↗</a>` : ''}</p>`]);
-  if (s.notes) parts.push(['notes', 'Information', 'ご来店の前に', `<div class="prose">${paragraphs(s.notes)}</div>`]);
-  const secHtml = parts.map(([id, en, ja, inner], i) => `<section id="${id}"><p class="label">${String(i + 1).padStart(2, '0')} — ${en}</p><h2>${ja}</h2>${inner}</section>`).join('\n');
-  const visual = s.heroImage
-    ? `<img class="photo" src="${esc(s.heroImage)}" alt="${esc(name)}">`
-    : `<div class="plate" role="img" aria-label="${esc(name)}"><span class="plate-name">${esc(name)}</span></div>`;
+  const intro = s.catchcopy || (s.concept ? s.concept.split(/\n{2,}/)[0] : '');
+  const info = [
+    addr ? `<dt>住所</dt><dd>${esc(addr)}${mapLink ? ` <a href="${esc(mapLink)}" rel="noopener">地図</a>` : ''}</dd>` : '',
+    s.access && !isPlaceholder(s.access) ? `<dt>アクセス</dt><dd>${esc(s.access)}</dd>` : '',
+    s.phone ? `<dt>電話</dt><dd><a href="tel:${esc(tel)}">${esc(s.phone)}</a></dd>` : '',
+    s.instagramUrl ? `<dt>Instagram</dt><dd><a href="${esc(s.instagramUrl)}" rel="noopener">見る</a></dd>` : '',
+    s.notes ? `<dt>ご来店の前に</dt><dd>${paragraphs(s.notes)}</dd>` : ''
+  ].join('');
   return `<!doctype html>
 <html lang="ja">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>${esc(name)}${s.catchcopy ? ' | ' + esc(s.catchcopy) : ''}</title>
-<meta name="description" content="${esc((s.catchcopy + ' ' + s.concept).trim().slice(0, 120))}">
-<meta property="og:title" content="${esc(name)}">
-${s.heroImage && /^https:/.test(s.heroImage) ? `<meta property="og:image" content="${esc(s.heroImage)}">` : ''}
-<meta name="theme-color" content="#ffffff">
+<title>${esc(name)} ご予約</title>
+<meta name="description" content="${esc((name + ' のご予約ページ。' + intro).slice(0, 120))}">
 <style>
-  /* White canvas, one large picture, tiny type. --accent is site.themeColor. */
-  :root { --accent: ${s.themeColor}; --ink: #111; --muted: #8a8a8a; --rule: #e6e6e6;
-    --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Courier New", monospace;
-    --serif: "Hiragino Mincho ProN", "Yu Mincho", "YuMincho", "Noto Serif JP", serif; }
+  :root { --accent: ${s.themeColor}; --base: #f7f6f2; --rule: #dedbd4; --muted: #666; }
   * { box-sizing: border-box; }
-  html { scroll-behavior: smooth; scroll-padding-top: 56px; }
-  body { margin: 0; background: #fff; color: var(--ink); font: 14px/1.9 -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Hiragino Sans", "Noto Sans JP", sans-serif; -webkit-font-smoothing: antialiased; }
-  a { color: inherit; }
-  .top { position: sticky; top: 0; z-index: 20; display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 14px 18px; background: rgba(255,255,255,.96); font-size: 13px; }
-  .top .logo { font-weight: 600; text-decoration: none; letter-spacing: .02em; }
-  .top nav { display: flex; gap: 14px; }
-  .top nav a { text-decoration: none; color: var(--muted); }
-  .top nav a.on { color: var(--ink); font-weight: 600; }
-  .hero { position: relative; min-height: calc(100svh - 52px); display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px 20px 72px; }
-  .hero figure { margin: 0; width: min(82vw, 520px); }
-  .photo { display: block; width: 100%; max-height: 66svh; object-fit: cover; }
-  .plate { width: 100%; aspect-ratio: 1; background: var(--accent); color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 10%; }
-  .plate-name { font-family: var(--serif); font-size: clamp(26px, 8vw, 46px); letter-spacing: .14em; line-height: 1.4; }
-  .plate-name::after { content: ""; display: block; width: 48%; height: 3px; background: currentColor; opacity: .55; margin: 22px auto 0; }
-  .hero figcaption { margin-top: 12px; text-align: center; font-size: 11.5px; color: #555; line-height: 1.7; }
-  .hero figcaption .fig { font-family: var(--mono); color: var(--muted); margin-right: 6px; }
-  .hero figcaption a { font-weight: 600; text-decoration: none; border-bottom: 1px solid currentColor; }
-  .corner { position: absolute; font-family: var(--mono); font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; text-decoration: none; font-weight: 600; }
-  .c-l { left: 18px; top: 50%; } .c-r { right: 18px; top: 50%; } .c-bl { left: 18px; bottom: 20px; } .c-br { right: 18px; bottom: 20px; }
-  .today { font-family: var(--mono); font-size: 10.5px; color: var(--muted); margin-top: 6px; text-align: center; }
-  main { padding: 0 20px; }
-  section { max-width: 560px; margin: 0 auto; padding: 88px 0 24px; }
-  .label { font-family: var(--mono); font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 0 0 4px; }
-  h2 { font-size: 17px; font-weight: 600; margin: 0 0 28px; letter-spacing: .04em; }
-  .prose p { margin: 0 0 1.1em; }
-  .gallery { display: grid; grid-template-columns: repeat(2, 1fr); gap: 28px 16px; }
-  .gallery figure { margin: 0; } .gallery img { width: 100%; aspect-ratio: 4/5; object-fit: cover; display: block; }
-  .gallery figcaption { font-family: var(--mono); font-size: 10px; color: var(--muted); margin-top: 6px; text-align: center; }
-  .menu-cat h3, .coupons h3 { font-family: var(--mono); font-size: 10.5px; letter-spacing: .08em; color: var(--muted); font-weight: 600; margin: 28px 0 0; }
-  .menu-list { list-style: none; margin: 0; padding: 0; }
-  .menu-list li { padding: 12px 0; border-bottom: 1px solid var(--rule); }
-  .mrow { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
-  .mname { font-weight: 600; }
-  .price { text-align: right; white-space: nowrap; font-feature-settings: "tnum"; } .price b { font-weight: 500; }
-  .vline { display: block; font-size: 12px; color: var(--muted); } .vline b { color: var(--ink); margin-left: 10px; font-size: 14px; }
-  .mmeta { font-size: 11.5px; color: var(--muted); }
-  .coupon { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--rule); }
-  .coupon p { margin: 0; } .clabel { font-weight: 600; } .cdetail { font-size: 11.5px; color: var(--muted); }
-  .coff { font-weight: 700; color: var(--accent); white-space: nowrap; font-feature-settings: "tnum"; }
-  .note { font-size: 11.5px; color: var(--muted); margin-top: 14px; }
-  .btn { display: block; text-align: center; padding: 14px 20px; background: var(--accent); color: #fff; text-decoration: none; font-weight: 600; letter-spacing: .04em; }
-  .cta-in { margin: 32px 0 0; }
-  table.hours { width: 100%; border-collapse: collapse; }
-  .hours th, .hours td { padding: 10px 0; border-bottom: 1px solid var(--rule); text-align: left; font-weight: 400; }
-  .hours th { width: 34%; font-family: var(--mono); font-size: 12px; color: var(--muted); }
-  .notice { margin: 16px 0 0; padding-left: 10px; border-left: 2px solid var(--accent); font-size: 12.5px; }
-  .access { margin: 0 0 20px; } .access dt { font-family: var(--mono); font-size: 10.5px; color: var(--muted); text-transform: uppercase; }
-  .access dd { margin: 0 0 12px; } .access dd p { margin: 0; }
-  .map iframe { display: block; width: 100%; height: 280px; border: 0; filter: grayscale(1) contrast(1.05); }
-  .links { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; }
-  .links a { text-decoration: none; border-bottom: 1px solid currentColor; }
-  .final { max-width: 560px; margin: 0 auto; padding: 96px 0 40px; text-align: center; }
-  .final p { font-size: 12.5px; color: #555; }
-  footer { display: flex; justify-content: space-between; padding: 24px 18px 96px; font-family: var(--mono); font-size: 10.5px; color: var(--muted); text-transform: uppercase; }
-  .bar { position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; display: flex; background: #fff; border-top: 1px solid var(--ink); padding-bottom: env(safe-area-inset-bottom); }
-  .bar a { flex: 1; text-align: center; padding: 15px 8px; text-decoration: none; font-weight: 600; font-size: 14px; }
-  .bar .b { background: var(--accent); color: #fff; } .bar .t { flex: 0 0 30%; }
-  @media (max-width: 599px) { .c-l, .c-r { display: none; } .hero { min-height: 0; padding: 40px 20px 72px; } }
-  @media (min-width: 768px) {
-    .top { padding: 16px 24px; } .c-l, .c-bl { left: 24px; } .c-r, .c-br { right: 24px; }
-    .bar { display: none; } footer { padding-bottom: 28px; }
-    section { padding-top: 120px; } .gallery { grid-template-columns: repeat(3, 1fr); }
-  }
+  body { margin: 0; padding: 24px 16px 40px; background: var(--base); color: #222; font: 15px/1.8 -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  .wrap { max-width: 520px; margin: auto; }
+  header { text-align: center; padding: 16px 0 8px; }
+  h1 { font-size: 26px; font-weight: 400; letter-spacing: .15em; margin: 0; }
+  .sub { font-size: 11px; letter-spacing: .12em; color: var(--muted); margin: 2px 0 0; }
+  .intro { text-align: center; margin: 14px 0 0; }
+  .today { text-align: center; font-size: 13px; color: var(--muted); margin: 8px 0 0; }
+  .book { display: grid; gap: 10px; margin: 24px 0 6px; }
+  .book a { display: block; text-align: center; padding: 15px 12px; border-radius: 8px; text-decoration: none; font-weight: 700; font-size: 16px; }
+  .book .web { background: var(--accent); color: #fff; }
+  .book .line { background: #06c755; color: #fff; }
+  .hint { font-size: 12px; color: var(--muted); margin: 0 0 20px; text-align: center; }
+  .panel { background: #fff; border: 1px solid var(--rule); border-radius: 8px; padding: 14px 16px; margin: 0 0 12px; }
+  .panel h2 { font-size: 15px; font-weight: 600; margin: 0 0 6px; }
+  summary { cursor: pointer; font-size: 15px; font-weight: 600; }
+  h3 { font-size: 12px; color: var(--muted); font-weight: 600; margin: 14px 0 2px; }
+  ul.menu { list-style: none; margin: 0; padding: 0; }
+  ul.menu li { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid #f0eee8; }
+  ul.menu small { display: block; font-size: 11.5px; color: var(--muted); }
+  .p { white-space: nowrap; text-align: right; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; font-weight: 400; padding: 5px 0; border-bottom: 1px solid #f0eee8; }
+  th { width: 34%; color: var(--muted); }
+  dl { margin: 0; } dt { font-size: 12px; color: var(--muted); margin-top: 8px; } dd { margin: 0; } dd p { margin: 0 0 .5em; }
+  .note { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+  footer { text-align: center; color: var(--muted); font-size: 11px; margin-top: 24px; }
 </style>
 </head>
 <body>
-<header class="top"><a class="logo" href="#">${esc(name)}</a><nav><a href="#menu">メニュー</a><a class="on" href="${esc(bookingPath)}">予約</a><a href="#access">アクセス</a></nav></header>
-<div class="hero">
-  <figure>${visual}
-    <figcaption><span class="fig">Fig. 01</span>${s.catchcopy ? esc(s.catchcopy) : esc(name)}　<a href="${esc(bookingPath)}">[空き時間を見て予約する]</a></figcaption>
-  </figure>
-  <p class="today">${esc(todayLine(config, specialDays, today))}${closures.length ? ' / お知らせ：' + esc(closures[0]) + (closures.length > 1 ? ' ほか' : '') : ''}</p>
-  <span class="corner c-l">Hair Salon</span>
-  <a class="corner c-r" href="${esc(bookingPath)}">Reservation →</a>
-  <a class="corner c-bl" href="#menu">Menu ↓</a>
-  <a class="corner c-br" href="#access">Access ↓</a>
+<div class="wrap">
+<header><h1>${esc(name)}</h1><p class="sub">RESERVATION / ご予約</p></header>
+${intro ? `<p class="intro">${esc(intro)}</p>` : ''}
+<p class="today">${esc(todayLine(config, specialDays, today))}</p>
+<div class="book">
+  ${s.lineUrl ? `<a class="line" href="${esc(s.lineUrl)}" rel="noopener">LINEで予約する</a>` : ''}
+  <a class="web" href="${esc(bookingPath)}">WEBで予約する</a>
 </div>
-<main>
-${secHtml}
-<div class="final"><p class="label">Reservation</p><p>空いている日時がその場でわかります。LINEからもご予約いただけます。</p>${book()}</div>
-</main>
-<footer><span>&copy; ${esc(name)}</span><a href="#">Top ↑</a></footer>
-<div class="bar">${tel ? `<a class="t" href="tel:${esc(tel)}">電話</a>` : ''}<a class="b" href="${esc(bookingPath)}">空き時間を見て予約する</a></div>
+<p class="hint">${s.lineUrl ? 'LINEは友だち追加すると、予約の確認やお知らせがLINEに届きます。' : '空いている日時がその場でわかります。'}WEB予約は24時間受け付けています。</p>
+<section class="panel"><h2>営業時間</h2><table>${hoursRows(config)}</table>${closures.length ? `<p class="note">お知らせ：${closures.map(esc).join('、')}</p>` : ''}</section>
+<section class="panel"><details><summary>メニュー・料金</summary>${menuHtml}${setsHtml}<p class="note">料金は税込の目安です。髪の長さや状態により変わる場合があります。</p></details></section>
+${info ? `<section class="panel"><h2>お店の情報</h2><dl>${info}</dl></section>` : ''}
+<footer>&copy; ${esc(name)}</footer>
+</div>
 </body>
 </html>`;
 }
