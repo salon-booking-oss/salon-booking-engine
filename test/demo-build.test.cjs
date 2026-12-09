@@ -11,12 +11,14 @@ const { build } = require('../scripts/build-demo.cjs');
 const out = build(fs.mkdtempSync(path.join(os.tmpdir(), 'demo-')));
 const file = f => fs.readFileSync(path.join(out, f), 'utf8');
 
-test('demo: entry page shows LINE (not pressable), WEB and phone, and the made-up shop', () => {
+test('demo: entry page shows LINE (green, opens nothing), WEB and phone, and the made-up shop', () => {
   const html = file('index.html');
   assert.match(html, /テストヘア/);
   assert.match(html, /架空県架空町1234番地/);
   assert.match(html, /000-0000-0001/);
-  assert.match(html, /LINE予約（デモでは押せません）/);
+  assert.match(html, /ご予約は、下のLINE・WEB・お電話からお願いいたします。/);
+  assert.match(html, /class="btn line" href="#" id="demoLine"/);
+  assert.doesNotMatch(html, /準備中\）/);
   assert.match(html, /href="booking\.html"/);
   assert.ok(html.indexOf('LINEからのご予約') < html.indexOf('WEBからのご予約') && html.indexOf('WEBからのご予約') < html.indexOf('お電話でのご予約'));
   assert.match(html, /AI受付（LINEのトーク）の様子/);
