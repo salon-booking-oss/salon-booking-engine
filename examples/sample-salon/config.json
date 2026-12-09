@@ -17,6 +17,7 @@
     "address": "（住所）",
     "access": "（最寄り駅からの道順）",
     "phone": "",
+    "phoneBooking": false,
     "instagramUrl": "",
     "mapUrl": "",
     "lineUrl": "",

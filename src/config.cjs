@@ -162,6 +162,9 @@ function normalizeSite(input, required) {
     if (typeof v !== 'string' || !/^https:\/\/[^\s"'<>]+$/.test(v) || v.length > 300) fail('invalid_config', `site.${k} は https:// で始まるURL`);
     out[k] = v;
   }
+  // Phone bookings: false (default) shows "お電話でのご予約は承っておりません"; true shows the number as a way to book.
+  if (input.phoneBooking !== undefined && typeof input.phoneBooking !== 'boolean') fail('invalid_config', 'site.phoneBooking は true か false');
+  out.phoneBooking = input.phoneBooking === true;
   out.lineUrl = '';
   if (input.lineUrl !== undefined && input.lineUrl !== null && input.lineUrl !== '') {
     if (typeof input.lineUrl !== 'string' || !/^https:\/\/[^\s"'<>]+$/.test(input.lineUrl) || input.lineUrl.length > 300) fail('invalid_config', 'site.lineUrl は https:// で始まるURL（LINEの友だち追加URL）');

@@ -225,7 +225,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       const custom = path.join(PUBLIC, 'home.html');
       if (fs.existsSync(custom)) { res.writeHead(200, { 'Content-Type': TYPES['.html'], 'X-Content-Type-Options': 'nosniff' }); return fs.createReadStream(custom).pipe(res); }
       const sd = await store.get('settings/specialDays');
-      const html = renderHomepage(svc.config, { specialDays: sd.exists ? sd.data.days : {}, ...(now ? { now: now() } : {}) });
+      const html = renderHomepage(svc.config, { specialDays: sd.exists ? sd.data.days : {}, liffId: env.LIFF_ID || '', ...(now ? { now: now() } : {}) });
       res.writeHead(200, { 'Content-Type': TYPES['.html'], 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=300' });
       return res.end(html);
     }
