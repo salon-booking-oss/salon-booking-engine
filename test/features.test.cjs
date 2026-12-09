@@ -145,8 +145,8 @@ test('server: homepage, LINE webhook signature, カルテ API', async t => {
   const base = 'http://127.0.0.1:' + app.server.address().port;
 
   const home = await (await fetch(base + '/')).text();
-  assert.match(home, /ひとりで、ていねいに。/);
-  assert.match(home, /カット/);
+  assert.doesNotMatch(home, /ひとりで、ていねいに。/, 'no catch copy on the entry page');
+  assert.match(home, /お電話でのご予約は、基本的に承っておりません/);
   assert.match(home, /href="\/booking\.html"/);
   assert.doesNotMatch(home, /<script>alert/, 'config text is escaped');
   assert.match(home, /--accent: #aa5500/);
@@ -184,12 +184,8 @@ test('server: AI受付 stays off when keys are missing, and the booking page sta
   assert.match(await (await fetch('http://127.0.0.1:' + app.server.address().port + '/')).text(), /id="menus"/);
 });
 
-test('homepage: photos, LINE link, menu with set discounts, hours, map; booking week answer has hours', async t => {
-  const site = { ...SITE, heroImage: '/images/hero.jpg', gallery: ['https://example.com/a.jpg'], lineUrl: 'https://lin.ee/abc' };
-  assert.throws(() => normalizeConfig(withFeatures({ homepage: true }, { site: { ...SITE, heroImage: 'javascript:alert(1)' } })), /heroImage/);
-  assert.throws(() => normalizeConfig(withFeatures({ homepage: true }, { site: { ...SITE, heroImage: 'https://x.example/a.jpg)' } })), /heroImage/);
-  assert.throws(() => normalizeConfig(withFeatures({ homepage: true }, { site: { ...SITE, gallery: ['/../secret.jpg'] } })), /gallery/);
-  assert.throws(() => normalizeConfig(withFeatures({ homepage: true }, { site: { ...SITE, gallery: Array(10).fill('/a.jpg') } })), /gallery/);
+test('entry page: LINE and WEB booking buttons, phone policy, hours, address; booking week answer has hours', async t => {
+  const site = { ...SITE, lineUrl: 'https://lin.ee/abc' };
   assert.throws(() => normalizeConfig(withFeatures({ homepage: true }, { site: { ...SITE, lineUrl: 'line://x' } })), /lineUrl/);
   const env = { CANCEL_SECRET: 'c'.repeat(40), ADMIN_TOKEN: 'admin-token-0123456789',
     SALON_CONFIG: tmpConfig(withFeatures({ homepage: true }, { site, salon: { ...sample.salon, name: '店</script>' } })) };
@@ -197,14 +193,11 @@ test('homepage: photos, LINE link, menu with set discounts, hours, map; booking 
   await new Promise(r => app.server.listen(0, '127.0.0.1', r)); t.after(() => new Promise(r => app.server.close(r)));
   const base = 'http://127.0.0.1:' + app.server.address().port;
   const home = await (await fetch(base + '/')).text();
-  assert.match(home, /src="\/images\/hero\.jpg"/);
-  assert.match(home, /src="https:\/\/example\.com\/a\.jpg"/);
-  assert.match(home, /href="https:\/\/lin\.ee\/abc"/);
-  assert.match(home, /セット割/);
-  assert.match(home, /−1,000円/);
-  assert.match(home, /id="hours"/);
-  assert.match(home, /maps\.google\.com\/maps\?q=/);
-  assert.match(home, /本日はお休みです/, '2026-11-30 is a Monday, the sample salon is closed on Mondays');
+  assert.match(home, /<a class="btn line" href="https:\/\/lin\.ee\/abc"/, 'without a LIFF id, LINE予約 goes to the official account');
+  assert.match(home, /<a class="btn web" href="\/booking\.html">WEB予約/);
+  assert.match(home, /google\.com\/maps\/search/);
+  assert.throws(() => normalizeConfig(withFeatures({ homepage: true }, { site: { ...SITE, phoneBooking: 'yes' } })), /phoneBooking/);
+  assert.match(home, /本日：お休みです/, '2026-11-30 is a Monday, the sample salon is closed on Mondays');
   const cfg = await (await fetch(base + '/config.js')).text();
   assert.doesNotMatch(cfg, /<\/script>/, 'config.js cannot close a script tag');
   assert.match(cfg, /"timeZone":"Asia\/Tokyo"/);
@@ -214,4 +207,17 @@ test('homepage: photos, LINE link, menu with set discounts, hours, map; booking 
   assert.equal(week['2026-12-01'].open, '10:30');
   assert.equal(week['2026-12-01'].close, '19:00');
   assert.equal(week['2026-12-01'].startIntervalMinutes, 30);
+});
+
+test('entry page: LIFF link for LINE予約, phone bookings shown when accepted', async t => {
+  const env = { CANCEL_SECRET: 'c'.repeat(40), ADMIN_TOKEN: 'admin-token-0123456789', LIFF_ID: '1234567890-AbCdEfGh',
+    SALON_CONFIG: tmpConfig(withFeatures({ homepage: true }, { site: { ...SITE, phoneBooking: true, lineUrl: 'https://lin.ee/abc' } })) };
+  const app = createApp({ env, now: () => new Date('2026-11-30T00:00:00Z'), log: { error() {} } });
+  await new Promise(r => app.server.listen(0, '127.0.0.1', r)); t.after(() => new Promise(r => app.server.close(r)));
+  const home = await (await fetch('http://127.0.0.1:' + app.server.address().port + '/')).text();
+  assert.match(home, /href="https:\/\/liff\.line\.me\/1234567890-AbCdEfGh"/);
+  assert.match(home, /<h2>お電話でのご予約<\/h2><p class="tel">03-0000-0000<\/p><a class="btn tel" href="tel:0300000000">電話する/);
+  assert.match(home, /下のLINE・WEB・お電話から/);
+  assert.doesNotMatch(home, /承っておりません/);
+  assert.match(home, /公式LINE ↗/);
 });

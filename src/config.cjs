@@ -144,7 +144,7 @@ function normalizeConfig(input) {
 // Homepage text (features.homepage). Plain text only: the page escapes everything, so no HTML here.
 function normalizeSite(input, required) {
   if (input === undefined || input === null) {
-    if (required) fail('invalid_config', 'features.homepage が true のときは site（キャッチコピー・コンセプト・住所など）を書いてください');
+    if (required) fail('invalid_config', 'features.homepage が true のときは site（住所・電話予約を受けるかなど）を書いてください');
     return null;
   }
   if (!isObj(input)) fail('invalid_config', 'site はオブジェクトで書いてください');
@@ -162,21 +162,14 @@ function normalizeSite(input, required) {
     if (typeof v !== 'string' || !/^https:\/\/[^\s"'<>]+$/.test(v) || v.length > 300) fail('invalid_config', `site.${k} は https:// で始まるURL`);
     out[k] = v;
   }
+  // Phone bookings: false (default) shows "お電話でのご予約は承っておりません"; true shows the number as a way to book.
+  if (input.phoneBooking !== undefined && typeof input.phoneBooking !== 'boolean') fail('invalid_config', 'site.phoneBooking は true か false');
+  out.phoneBooking = input.phoneBooking === true;
   out.lineUrl = '';
   if (input.lineUrl !== undefined && input.lineUrl !== null && input.lineUrl !== '') {
     if (typeof input.lineUrl !== 'string' || !/^https:\/\/[^\s"'<>]+$/.test(input.lineUrl) || input.lineUrl.length > 300) fail('invalid_config', 'site.lineUrl は https:// で始まるURL（LINEの友だち追加URL）');
     out.lineUrl = input.lineUrl;
   }
-  // Photos: an https:// URL, or a file put in examples/line-booking/public/ written as "/images/hero.jpg".
-  const IMG = /^(https:\/\/[^\s"'<>()\\]+|\/[A-Za-z0-9._\/-]+\.(?:jpe?g|png|webp|avif))$/i;
-  const img = (v, name) => {
-    if (typeof v !== 'string' || !IMG.test(v) || v.length > 300 || v.includes('..')) fail('invalid_config', `${name} は https:// で始まる画像URLか、"/images/hero.jpg" のような public フォルダ内の画像`);
-    return v;
-  };
-  out.heroImage = input.heroImage === undefined || input.heroImage === null || input.heroImage === '' ? '' : img(input.heroImage, 'site.heroImage');
-  const gallery = input.gallery ?? [];
-  if (!Array.isArray(gallery) || gallery.length > 9) fail('invalid_config', 'site.gallery は9枚までの画像の配列');
-  out.gallery = Object.freeze(gallery.map((g, i) => img(g, `site.gallery[${i}]`)));
   const color = input.themeColor ?? '#06c755';
   if (typeof color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(color)) fail('invalid_config', 'site.themeColor は "#06c755" のような6桁の色コード');
   out.themeColor = color;
@@ -188,7 +181,6 @@ function normalizeSite(input, required) {
     }
     return { title: x.title, body: x.body };
   });
-  if (required && !out.catchcopy && !out.concept) fail('invalid_config', 'site.catchcopy か site.concept のどちらかは書いてください');
   return Object.freeze(out);
 }
 

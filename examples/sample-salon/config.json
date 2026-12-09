@@ -12,24 +12,14 @@
     "model": "claude-sonnet-5-5"
   },
   "site": {
-    "catchcopy": "ひとりで、ていねいに。",
-    "concept": "美容師ひとりの小さなサロンです。\n\nカウンセリングから仕上げまで、同じ美容師が担当します。",
     "address": "（住所）",
     "access": "（最寄り駅からの道順）",
     "phone": "",
+    "phoneBooking": false,
     "instagramUrl": "",
     "mapUrl": "",
     "lineUrl": "",
-    "themeColor": "#06c755",
-    "heroImage": "",
-    "gallery": [],
-    "sections": [
-      {
-        "title": "はじめての方へ",
-        "body": "完全予約制です。ご予約は24時間WEBとLINEから受け付けています。"
-      }
-    ],
-    "notes": "駐車場はありません。近くのコインパーキングをご利用ください。"
+    "themeColor": "#06c755"
   },
   "booking": {
     "slotMinutes": 10,
