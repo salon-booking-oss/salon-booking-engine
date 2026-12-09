@@ -1,0 +1,14 @@
+{
+  "salon": { "name": "テストヘア" },
+  "features": { "homepage": true, "aiReception": false, "karte": false },
+  "site": {
+    "address": "架空県架空町1234番地",
+    "access": "架空駅から徒歩5分（架空の店です）",
+    "phone": "000-0000-0001",
+    "phoneBooking": true,
+    "instagramUrl": "",
+    "mapUrl": "",
+    "lineUrl": "",
+    "themeColor": "#234f43"
+  }
+}

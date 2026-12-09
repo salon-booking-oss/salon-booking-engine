@@ -1,0 +1,180 @@
+'use strict';
+// Builds the static demo for GitHub Pages (no server, no database, no AI):
+//
+//   node scripts/build-demo.cjs [outDir]     # default: demo-dist/
+//
+// Everything comes from the real code, so the demo never drifts from it:
+//   index.html    the entry page, rendered by examples/line-booking/homepage.cjs
+//   booking.html  examples/line-booking/public/index.html + app.js + style.css, unchanged
+//   demo-engine.js  src/ (the booking engine) bundled for the browser + examples/demo/demo-runtime.js
+// The salon is examples/sample-salon/config.json with examples/demo/overrides.json on top (a made-up shop).
+// 「予約を確定する」 never books: the demo says so instead. LINE予約 is shown but cannot be pressed.
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ROOT = path.resolve(__dirname, '..');
+const rel = (...p) => path.join(ROOT, ...p);
+const read = (...p) => fs.readFileSync(rel(...p), 'utf8');
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function merge(base, over) {
+  if (!over || typeof over !== 'object' || Array.isArray(over)) return over;
+  const out = { ...base };
+  for (const [k, v] of Object.entries(over)) out[k] = base && typeof base[k] === 'object' && !Array.isArray(base[k]) ? merge(base[k], v) : v;
+  return out;
+}
+
+function demoConfig() {
+  return merge(JSON.parse(read('examples/sample-salon/config.json')), JSON.parse(read('examples/demo/overrides.json')));
+}
+
+// Tiny CommonJS bundler for the engine's own files (they only use relative requires and node:crypto).
+function bundle(entries) {
+  const mods = new Map();
+  const visit = id => {
+    if (mods.has(id)) return;
+    const src = read(id);
+    mods.set(id, src);
+    for (const m of src.matchAll(/require\('(\.[^']+)'\)/g)) visit(path.posix.normalize(path.posix.join(path.posix.dirname(id), m[1])));
+  };
+  entries.forEach(visit);
+  const defs = [...mods].map(([id, src]) => `${JSON.stringify(id)}: function (module, exports, require) {\n${src}\n}`).join(',\n');
+  return `/* Bundled by scripts/build-demo.cjs from the files named below. Do not edit: edit those and rebuild. */
+(function () {
+'use strict';
+${CRYPTO_SHIM}
+var defs = {
+${defs}
+};
+var cache = {};
+function load(id) {
+  if (id === 'node:crypto') return nodeCrypto;
+  if (cache[id]) return cache[id].exports;
+  if (!defs[id]) throw new Error('demo bundle: missing ' + id);
+  var module = cache[id] = { exports: {} };
+  var dir = id.split('/').slice(0, -1);
+  defs[id](module, module.exports, function (r) {
+    if (r.charAt(0) !== '.') return load(r);
+    var parts = dir.slice();
+    r.split('/').forEach(function (s) { if (s === '..') parts.pop(); else if (s !== '.') parts.push(s); });
+    return load(parts.join('/'));
+  });
+  return module.exports;
+}
+window.__demoRequire = load;
+})();
+`;
+}
+
+// node:crypto as the engine uses it in the demo: sha256 hex digests (idempotency hashes, customer keys) and
+// randomUUID. No HMAC: the demo runs without a cancel secret and never makes cancel links.
+const CRYPTO_SHIM = String.raw`
+function sha256hex(str) {
+  var bytes = new TextEncoder().encode(str), K = [], H = [], i, j;
+  var prime = function (n) { for (var d = 2; d * d <= n; d++) if (n % d === 0) return false; return true; };
+  for (var n = 2, c = 0; c < 64; n++) if (prime(n)) { if (c < 8) H[c] = (Math.pow(n, 1 / 2) % 1) * 4294967296 | 0; K[c++] = (Math.pow(n, 1 / 3) % 1) * 4294967296 | 0; }
+  var len = bytes.length, total = ((len + 9 + 63) >> 6) << 6, m = new Uint8Array(total);
+  m.set(bytes); m[len] = 0x80;
+  var bits = len * 8; for (i = 0; i < 8; i++) m[total - 1 - i] = i < 4 ? (bits >>> (8 * i)) & 255 : Math.floor(bits / 4294967296 / Math.pow(256, i - 4)) & 255;
+  var w = new Int32Array(64), r = function (x, s) { return (x >>> s) | (x << (32 - s)); };
+  for (i = 0; i < total; i += 64) {
+    for (j = 0; j < 16; j++) w[j] = (m[i + 4 * j] << 24) | (m[i + 4 * j + 1] << 16) | (m[i + 4 * j + 2] << 8) | m[i + 4 * j + 3];
+    for (j = 16; j < 64; j++) {
+      var s0 = r(w[j - 15], 7) ^ r(w[j - 15], 18) ^ (w[j - 15] >>> 3), s1 = r(w[j - 2], 17) ^ r(w[j - 2], 19) ^ (w[j - 2] >>> 10);
+      w[j] = (w[j - 16] + s0 + w[j - 7] + s1) | 0;
+    }
+    var a = H[0], b = H[1], cc = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+    for (j = 0; j < 64; j++) {
+      var t1 = (h + (r(e, 6) ^ r(e, 11) ^ r(e, 25)) + ((e & f) ^ (~e & g)) + K[j] + w[j]) | 0;
+      var t2 = ((r(a, 2) ^ r(a, 13) ^ r(a, 22)) + ((a & b) ^ (a & cc) ^ (b & cc))) | 0;
+      h = g; g = f; f = e; e = (d + t1) | 0; d = cc; cc = b; b = a; a = (t1 + t2) | 0;
+    }
+    H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + cc) | 0; H[3] = (H[3] + d) | 0;
+    H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+  }
+  return H.map(function (x) { return ('00000000' + (x >>> 0).toString(16)).slice(-8); }).join('');
+}
+var nodeCrypto = {
+  createHash: function () { var s = ''; var o = { update: function (v) { s += v; return o; }, digest: function () { return sha256hex(s); } }; return o; },
+  randomUUID: function () {
+    if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID();
+    return 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, function () { return (Math.random() * 16 | 0).toString(16); });
+  },
+  createHmac: function () { throw new Error('not available in the demo'); },
+  timingSafeEqual: function () { return false; }
+};
+`;
+
+const BANNER = '<div class="demo-banner" role="note">デモ（架空の店です）　実際には予約されません</div>';
+const BANNER_CSS = `.demo-banner { background: #222; color: #fff; text-align: center; font-size: 12.5px; letter-spacing: .08em; padding: 6px 8px; margin: -24px -16px 16px; }
+body.booking .demo-banner { margin: -32px -16px 20px; }
+.demo-shots { display: grid; gap: 14px; margin: 8px 0 0; }
+.demo-shots figure { margin: 0; }
+.demo-shots img { display: block; width: 100%; max-width: 360px; margin: auto; border: 1px solid #dedbd4; border-radius: 8px; }
+.demo-shots .shot-todo { border: 1px dashed #bbb; border-radius: 8px; padding: 28px 12px; text-align: center; color: #888; font-size: 13px; background: #fafaf8; }
+.demo-links { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.demo-links a { color: inherit; }
+.demo-links .demo-again { background: var(--accent); color: #fff; text-decoration: none; font-weight: 700; padding: 12px 20px; border-radius: 8px; }
+.demo-shots figcaption { font-size: 13px; color: #555; margin-top: 4px; }`;
+
+function replaceOnce(html, from, to) {
+  if (!html.includes(from)) throw new Error('build-demo: the page changed, cannot find: ' + from.slice(0, 60));
+  return html.replace(from, () => to);
+}
+
+function aiSection(outDir) {
+  const dir = rel('examples/demo/ai-reception');
+  const shots = JSON.parse(fs.readFileSync(path.join(dir, 'shots.json'), 'utf8'));
+  const items = shots.map(s => {
+    const have = fs.existsSync(path.join(dir, s.file));
+    if (have) { fs.mkdirSync(path.join(outDir, 'ai-reception'), { recursive: true }); fs.copyFileSync(path.join(dir, s.file), path.join(outDir, 'ai-reception', s.file)); }
+    return `<figure>${have ? `<img src="ai-reception/${esc(s.file)}" alt="${esc(s.caption)}" loading="lazy">` : '<div class="shot-todo">スクショ準備中</div>'}<figcaption>${esc(s.caption)}</figcaption></figure>`;
+  }).join('');
+  return `<section class="panel"><h2>AI受付（LINEのトーク）の様子</h2><p>お客様がお店の公式LINEに普通の言葉で話しかけると、AIが空き時間を調べて予約・変更・キャンセルを受け付けます。このデモでは動かさず、実際の画面をスクショでお見せします。</p><div class="demo-shots">${items}</div></section>`;
+}
+
+function build(outDir = rel('demo-dist')) {
+  const { renderHomepage } = require(rel('examples/line-booking/homepage.cjs'));
+  const { browserConfigScript } = require(rel('examples/line-booking/public-api.cjs'));
+  const { normalizeConfig } = require(rel('src/index.cjs'));
+  const raw = demoConfig();
+  const config = normalizeConfig(raw);
+  fs.rmSync(outDir, { recursive: true, force: true });
+  fs.mkdirSync(outDir, { recursive: true });
+
+  // Entry page. LINE予約 stays greyed out (no LIFF id in the demo), with words that say why.
+  let home = renderHomepage(config, { bookingPath: 'booking.html', liffId: '' });
+  home = replaceOnce(home, 'LINE予約は現在準備中です。準備が整うまでは、WEB予約をご利用ください。', 'デモではLINE予約は押せません。本物では、ここからLINEアプリの中の予約画面が開きます。');
+  home = replaceOnce(home, 'LINE予約（準備中）', 'LINE予約（デモでは押せません）');
+  // The address is made up: no map link.
+  home = home.replace(/ <a href="https:\/\/www\.google\.com\/maps[^"]*" rel="noopener">地図 ↗<\/a>/, '');
+  home = replaceOnce(home, '</style>', BANNER_CSS + '\n</style>');
+  home = replaceOnce(home, '<div class="wrap">', '<div class="wrap">\n' + BANNER);
+  home = replaceOnce(home, '<footer>', aiSection(outDir) + '\n<footer>');
+  fs.writeFileSync(path.join(outDir, 'index.html'), home);
+
+  // Booking page: the real page, with the config and the in-browser engine in place of the server.
+  let page = read('examples/line-booking/public/index.html');
+  page = replaceOnce(page, '<script src="/config.js"></script>', `<script>${browserConfigScript(config)}\nwindow.__DEMO_CONFIG=${JSON.stringify(raw).replace(/</g, '\\u003c')};</script>\n<script src="demo-engine.js"></script>\n<style>${BANNER_CSS}</style>`);
+  page = replaceOnce(page, 'href="/" hidden>', 'href="index.html" hidden>');
+  page = replaceOnce(page, '<div class="container">', '<div class="container">\n' + BANNER);
+  page = replaceOnce(page, '  <p id="error" class="error" role="alert"></p>', `  <section id="demoDone" class="panel" aria-labelledby="demoDoneHeading" hidden>
+    <h2 id="demoDoneHeading" tabindex="-1">デモなので、実際には予約されません</h2>
+    <dl id="demoDetails" class="review"></dl>
+    <p>本物では、ここで予約が保存され、空き状況からこの時間が消えます。LINEから予約したお客様にはLINEで予約内容が届き、お店にも通知が届きます。</p>
+    <p class="demo-links"><a class="demo-again" href="booking.html">最初からやり直す</a><a href="index.html">入口ページへ</a></p>
+  </section>
+  <p id="error" class="error" role="alert"></p>`);
+  fs.writeFileSync(path.join(outDir, 'booking.html'), page);
+  for (const f of ['app.js', 'style.css']) fs.copyFileSync(rel('examples/line-booking/public', f), path.join(outDir, f));
+
+  const engine = bundle(['src/index.cjs', 'examples/line-booking/public-api.cjs']) + '\n' + read('examples/demo/demo-runtime.js');
+  fs.writeFileSync(path.join(outDir, 'demo-engine.js'), engine);
+  fs.writeFileSync(path.join(outDir, '.nojekyll'), '');
+  return outDir;
+}
+
+if (require.main === module) console.log('demo built:', build(process.argv[2] ? path.resolve(process.argv[2]) : undefined));
+
+module.exports = { build, demoConfig };
