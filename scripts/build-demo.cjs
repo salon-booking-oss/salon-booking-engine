@@ -8,7 +8,8 @@
 //   booking.html  examples/line-booking/public/index.html + app.js + style.css, unchanged
 //   demo-engine.js  src/ (the booking engine) bundled for the browser + examples/demo/demo-runtime.js
 // The salon is examples/sample-salon/config.json with examples/demo/overrides.json on top (a made-up shop).
-// 「予約を確定する」 never books: the demo says so instead. LINE予約 is shown but cannot be pressed.
+// 「予約を確定する」 never books: the demo says so instead. LINE予約 looks exactly like a live shop's (green),
+// but pressing it only says that the demo does not open LINE.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -143,12 +144,13 @@ function build(outDir = rel('demo-dist')) {
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
 
-  // Entry page. LINE予約 stays greyed out (no LIFF id in the demo), with words that say why.
-  let home = renderHomepage(config, { bookingPath: 'booking.html', liffId: '' });
-  home = replaceOnce(home, 'LINE予約は現在準備中です。準備が整うまでは、WEB予約をご利用ください。', 'デモではLINE予約は押せません。本物では、ここからLINEアプリの中の予約画面が開きます。');
-  home = replaceOnce(home, 'LINE予約（準備中）', 'LINE予約（デモでは押せません）');
-  // The address is made up: no map link.
-  home = home.replace(/ <a href="https:\/\/www\.google\.com\/maps[^"]*" rel="noopener">地図 ↗<\/a>/, '');
+  // Entry page, as a shop with LINE set up sees it. A made-up LIFF id gives the real green LINE予約 button;
+  // its link is swapped for an in-page note, so it never opens LINE.
+  const FAKE_LIFF = '0000000000-demo';
+  let home = renderHomepage(config, { bookingPath: 'booking.html', liffId: FAKE_LIFF });
+  home = replaceOnce(home, `href="https://liff.line.me/${FAKE_LIFF}" rel="noopener">LINE予約 ↗</a>`,
+    `href="#" id="demoLine">LINE予約 ↗</a><p id="demoLineNote" class="note" role="status" hidden>デモなのでLINEは開きません。本物では、ここからLINEアプリの中の予約画面が開きます。</p>`);
+  home = replaceOnce(home, '</body>', `<script>document.getElementById('demoLine').addEventListener('click', function (e) { e.preventDefault(); document.getElementById('demoLineNote').hidden = false; });</script>\n</body>`);
   home = replaceOnce(home, '</style>', BANNER_CSS + '\n</style>');
   home = replaceOnce(home, '<div class="wrap">', '<div class="wrap">\n' + BANNER);
   home = replaceOnce(home, '<footer>', aiSection(outDir) + '\n<footer>');
