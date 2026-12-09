@@ -219,6 +219,10 @@ test('server: homepage, LINE webhook signature, カルテ API', async t => {
   assert.doesNotMatch(home, /ひとりで、ていねいに。/, 'no catch copy on the entry page');
   assert.match(home, /お電話でのご予約は、基本的に承っておりません/);
   assert.match(home, /href="\/booking\.html"/);
+  assert.match(home, /<h2>LINEからのご予約<\/h2>.*<span class="btn line off" aria-disabled="true">LINE予約（準備中）<\/span>/, 'without LIFF id or lineUrl, LINE予約 shows as coming soon');
+  assert.doesNotMatch(home, /<a class="btn line"/, 'the coming-soon button is not a link');
+  assert.ok(home.indexOf('LINEからのご予約') < home.indexOf('WEBからのご予約'), 'LINE comes before WEB');
+  assert.match(home, /下のWEBから/, 'the lead names only the ways that work now');
   assert.doesNotMatch(home, /<script>alert/, 'config text is escaped');
   assert.match(home, /--accent: #aa5500/);
   assert.match(await (await fetch(base + '/booking.html')).text(), /id="menus"/);
@@ -267,6 +271,7 @@ test('entry page: LINE and WEB booking buttons, phone policy, hours, address; bo
   const base = 'http://127.0.0.1:' + app.server.address().port;
   const home = await (await fetch(base + '/')).text();
   assert.match(home, /<a class="btn line" href="https:\/\/lin\.ee\/abc"/, 'without a LIFF id, LINE予約 goes to the official account');
+  assert.doesNotMatch(home, /準備中/);
   assert.match(home, /<a class="btn web" href="\/booking\.html">WEB予約/);
   assert.match(home, /google\.com\/maps\/search/);
   assert.throws(() => normalizeConfig(withFeatures({ homepage: true }, { site: { ...SITE, phoneBooking: 'yes' } })), /phoneBooking/);
@@ -291,6 +296,7 @@ test('entry page: LIFF link for LINE予約, phone bookings shown when accepted',
   assert.match(home, /href="https:\/\/liff\.line\.me\/1234567890-AbCdEfGh"/);
   assert.match(home, /<h2>お電話でのご予約<\/h2><p class="tel">03-0000-0000<\/p><a class="btn tel" href="tel:0300000000">電話する/);
   assert.match(home, /下のLINE・WEB・お電話から/);
+  assert.ok(home.indexOf('LINEからのご予約') < home.indexOf('WEBからのご予約') && home.indexOf('WEBからのご予約') < home.indexOf('お電話でのご予約'), 'LINE → WEB → phone');
   assert.doesNotMatch(home, /承っておりません/);
   assert.match(home, /公式LINE ↗/);
 });
