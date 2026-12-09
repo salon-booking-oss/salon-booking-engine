@@ -175,6 +175,49 @@ test('AI受付: buttons — 予約の確認・キャンセル without the AI, �
   assert.match((await ai.respond({ userId: U, text: '予約の確認' })).text, /1件/, 'buttons work past the AI limit');
 });
 
+test('AI受付: a main button drops a waiting change and the old talk; after a cancel, 予約する starts a clean new booking', async () => {
+  const { svc, store } = setup({ aiReception: true });
+  const U = 'U' + '4'.repeat(32);
+  const r = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-03', time: '14:00', customer: { name: '佐藤 一郎', phone: '080-1111-2222', lineUserId: U } }, CUSTOMER);
+  const fresh = (req, what) => {
+    assert.equal(req.messages.length, 1, `${what}: the AI starts from a clean conversation`);
+    assert.doesNotMatch(req.messages[0].content, /変更したい予約/, `${what}: no longer the change`);
+  };
+  const client = fakeClaude([
+    req => { fresh(req, '予約する'); assert.match(req.messages[0].content, /カット$/); return say('12/10（木）13:00から空いています。'); },
+    req => { fresh(req, '予約の確認'); return say('はい。'); },
+    req => { fresh(req, 'after the cancel'); return say('ご希望の日時をお知らせください。'); }
+  ]);
+  const ai = createReception({ service: svc, store, client, now: () => new Date('2026-11-30T00:00:00Z') });
+  const MAIN = ['予約する', '予約の確認', '予約の変更', '予約のキャンセル'];
+
+  // 変更 → 予約する: a new booking, answered without the AI.
+  assert.match((await ai.respond({ userId: U, text: '予約の変更' })).text, /のご予約を変更します/);
+  const book = await ai.respond({ userId: U, text: '予約する' });
+  assert.match(book.text, /ご希望のメニューと日時を送ってください/);
+  assert.match(book.text, /メニュー：.*カット/);
+  assert.deepEqual(book.quickReply, ['やめる']);
+  assert.equal(client.requests.length, 0, '予約する is answered without the AI');
+  await ai.respond({ userId: U, text: 'カット' });
+
+  // 変更 → 予約の確認.
+  assert.match((await ai.respond({ userId: U, text: '予約の変更' })).text, /のご予約を変更します/);
+  assert.match((await ai.respond({ userId: U, text: '予約の確認' })).text, /1件/);
+  await ai.respond({ userId: U, text: '来週の土曜' });
+
+  // 変更 → キャンセル → 取り消す → 予約する: nothing of the change is left.
+  assert.match((await ai.respond({ userId: U, text: '予約の変更' })).text, /のご予約を変更します/);
+  assert.match((await ai.respond({ userId: U, text: '予約のキャンセル' })).text, /キャンセルしますか/);
+  assert.match((await ai.respond({ userId: U, text: '取り消す' })).text, /キャンセルしました/);
+  assert.equal((await store.get('reservations/' + r.reservation.id)).data.status, 'cancelled');
+  assert.match((await ai.respond({ userId: U, text: '予約する' })).text, /ご希望のメニューと日時/);
+  await ai.respond({ userId: U, text: '13時で予約したい' });
+  const conv = (await store.list('conversations/')).map(x => x.data);
+  assert.equal(conv[0].changeTarget, null);
+  assert.equal(client.requests.length, 3);
+  assert.deepEqual((await ai.respond({ userId: U, text: '予約の変更' })), { text: '変更できるご予約はありません。', quickReply: MAIN });
+});
+
 test('AI受付: change and cancel stop at the cancel deadline', async () => {
   const { svc, store } = setup({ aiReception: true });
   const U = 'U' + '3'.repeat(32);

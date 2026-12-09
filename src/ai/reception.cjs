@@ -302,8 +302,16 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
     const pick = state.pick; state.pick = null;
     const pendingCancel = state.pendingCancel; state.pendingCancel = null;
     if (t === STOP) {
-      state.changeTarget = null; state.proposals = {};
+      startOver(state);
       return { text: '中止しました。ほかにご用件があれば、下のボタンを押すか、メッセージを送ってください。', quickReply: MAIN_BUTTONS };
+    }
+    // A main button always starts that button's job. Whatever was going on (a change waiting for its new date,
+    // a proposal waiting for an answer, the AI's earlier talk about it) is dropped, so it cannot leak into the new job.
+    if (MAIN_BUTTONS.includes(t)) startOver(state);
+    if (t === BUTTONS.book) {
+      const names = service.listMenus().map(m => m.name);
+      const menus = names.length && names.length <= 12 ? `\nメニュー：${names.join('、')}` : '';
+      return { text: `ご予約ですね。ご希望のメニューと日時を送ってください（例：カット 来週の土曜の午後）。${menus}`, quickReply: [STOP] };
     }
     if (t === BUTTONS.list) {
       const list = await upcomingOf(userId);
@@ -324,12 +332,14 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
     }
     if (pendingCancel && t === CANCEL_YES) {
       const out = await cancelOwn(userId, pendingCancel.reservationId, pendingCancel.revision);
+      if (out.ok) startOver(state);
       return { text: out.ok ? 'ご予約をキャンセルしました。またのご利用をお待ちしております。'
         : out.reason === 'cancel_deadline_passed' ? 'キャンセルの受付時間を過ぎているため、ここではキャンセルできません。お店に直接ご連絡ください。'
           : 'キャンセルできませんでした。もう一度「予約の確認」で状態をご確認ください。', quickReply: MAIN_BUTTONS };
     }
     return null;
   }
+  function startOver(state) { state.changeTarget = null; state.proposals = {}; state.messages = []; }
   function target(state, mode, r) {
     if (tooLate(r)) return { text: `${label(r)}\nこのご予約は、変更・キャンセルの受付時間を過ぎています。お店に直接ご連絡ください。`, quickReply: MAIN_BUTTONS };
     if (mode === 'cancel') {
@@ -364,10 +374,11 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
     const markSeen = () => { if (eventId) state.seenEvents = [...state.seenEvents, eventId].slice(-20); };
     const fixed = await quick(userId, String(text), state);
     if (fixed) { markSeen(); await saveState(userId, state); return fixed; }
-    const limited = { text: limitReply, quickReply: MAIN_BUTTONS };
+    // Past the limit the AI does not answer, but a button's reset (e.g. a change dropped) still sticks.
+    const limited = async () => { await saveState(userId, state); return { text: limitReply, quickReply: MAIN_BUTTONS }; };
     const c = T.clockIn(tz, now());
     const daily = state.daily && state.daily.date === c.date ? state.daily : { date: c.date, count: 0 };
-    if (dailyLimitPerUser > 0 && daily.count >= dailyLimitPerUser) return limited;
+    if (dailyLimitPerUser > 0 && daily.count >= dailyLimitPerUser) return limited();
     if (dailyLimitTotal > 0) {
       const ok = await store.runTransaction(async tx => {
         const u = await tx.get('aiUsage/' + c.date);
@@ -376,7 +387,7 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
         tx.set('aiUsage/' + c.date, { date: c.date, count: n + 1 });
         return true;
       });
-      if (!ok) return limited;
+      if (!ok) return limited();
     }
     state.daily = { date: c.date, count: daily.count + 1 };
     state.turn += 1;
