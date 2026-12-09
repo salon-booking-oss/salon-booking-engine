@@ -72,7 +72,9 @@ function createBookingService({
   function actorOf(actor) {
     if (!actor || !['customer', 'store'].includes(actor.kind)) fail('invalid_actor');
     if (actor.kind === 'store' && (typeof actor.staffId !== 'string' || !actor.staffId)) fail('invalid_actor');
-    return actor.kind === 'store' ? { kind: 'store', staffId: actor.staffId } : { kind: 'customer' };
+    // `via` only labels where a customer action came from (e.g. "ai-reception"); it grants nothing.
+    if (actor.kind === 'store') return { kind: 'store', staffId: actor.staffId };
+    return typeof actor.via === 'string' && /^[\w-]{1,40}$/.test(actor.via) ? { kind: 'customer', via: actor.via } : { kind: 'customer' };
   }
   function requestIdOf(value) {
     if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{8,80}$/.test(value)) fail('invalid_request_id');

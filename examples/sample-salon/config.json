@@ -11,6 +11,9 @@
   "ai": {
     "model": "claude-sonnet-5-5"
   },
+  "notify": {
+    "owner": "email"
+  },
   "site": {
     "address": "（住所）",
     "access": "（最寄り駅からの道順）",

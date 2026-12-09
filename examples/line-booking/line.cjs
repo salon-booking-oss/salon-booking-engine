@@ -78,15 +78,29 @@ function messageFor(event, salonName) {
   }
 }
 
-// Text sent to the owner (OWNER_LINE_USER_ID) when a customer books or cancels.
-function ownerMessageFor(event) {
+// Notice sent to the owner (by e-mail or LINE, config "notify": {"owner"}) when a customer books, changes or cancels.
+// Returns { subject, text } or null.
+function ownerNoticeFor(event) {
   const r = event.reservation, c = r.customer || {};
+  const md = d => `${Number(d.slice(5, 7))}/${Number(d.slice(8))}`;
   const when = `${r.start.date} ${r.start.time}〜${r.end.time}`;
   const menus = (r.pricing?.items || []).map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name).join('、');
-  const who = `${c.name || ''} 様 ${c.phone || ''}${c.lineUserId ? '（LINE）' : '（WEB）'}`;
-  if (event.type === 'created') return `【新しい予約${r.status === 'pending' ? '・承認待ち' : ''}】\n${when}\n${menus}\n${who}${r.note ? '\nご要望：' + r.note : ''}`;
-  if (event.type === 'cancelled') return `【キャンセル】\n${when}\n${menus}\n${who}`;
+  const how = c.lineUserId ? (event.actor?.via === 'ai-reception' || event.actor?.staffId === 'ai-reception' ? 'LINE・AI受付' : 'LINE') : 'WEB';
+  const who = `${c.name || ''} 様 ${c.phone || ''}（${how}）`;
+  const head = `${md(r.start.date)} ${r.start.time} ${c.name || ''}様`;
+  if (event.type === 'created') {
+    const title = `新しい予約${r.status === 'pending' ? '・承認待ち' : ''}`;
+    return { subject: `【${title}】${head}`, text: `【${title}】\n${when}\n${menus}\n${who}${r.note ? '\nご要望：' + r.note : ''}` };
+  }
+  if (event.type === 'rescheduled') {
+    const p = event.previous;
+    const before = p ? `変更前：${p.start.date} ${p.start.time}〜${p.end.time}\n` : '';
+    return { subject: `【予約の変更】${head}`, text: `【予約の変更】\n${before}変更後：${when}\n${menus}\n${who}` };
+  }
+  if (event.type === 'cancelled') return { subject: `【キャンセル】${head}`, text: `【キャンセル】\n${when}\n${menus}\n${who}` };
   return null;
 }
+// Text only (LINE).
+const ownerMessageFor = event => ownerNoticeFor(event)?.text || null;
 
-module.exports = { verifySignature, createLine, messageFor, ownerMessageFor };
+module.exports = { verifySignature, createLine, messageFor, ownerMessageFor, ownerNoticeFor };

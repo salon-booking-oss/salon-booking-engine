@@ -138,7 +138,16 @@ function normalizeConfig(input) {
   for (const k of ['dailyLimitPerUser', 'dailyLimitTotal']) if (aiIn[k] !== undefined && !isInt(aiIn[k], 0)) fail('invalid_config', `ai.${k} は0以上の整数（0は上限なし）`);
   const ai = Object.freeze({ provider, model: aiIn.model || { anthropic: 'claude-sonnet-5-5', gemini: 'gemini-3.1-flash-lite', openai: 'gpt-5.6-luna' }[provider],
     dailyLimitPerUser: aiIn.dailyLimitPerUser || 0, dailyLimitTotal: aiIn.dailyLimitTotal || 0 });
-  return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, specialDays }, menus, rules, features, site, ai });
+  // Where the owner hears about customer bookings, changes and cancellations.
+  // "email" (default): to the owner's own Gmail (OWNER_EMAIL + GMAIL_APP_PASSWORD). Uses no LINE messages.
+  // "line": LINE push to OWNER_LINE_USER_ID (counts toward the LINE plan's monthly message limit). "none": no notice.
+  const notifyIn = input.notify === undefined ? {} : input.notify;
+  if (!isObj(notifyIn)) fail('invalid_config', 'notify は {"owner": "email"} の形で書いてください');
+  for (const k of Object.keys(notifyIn)) if (k !== 'owner') fail('invalid_config', `notify.${k} は使えません（owner だけ）`);
+  const ownerNotify = notifyIn.owner ?? 'email';
+  if (!['email', 'line', 'none'].includes(ownerNotify)) fail('invalid_config', 'notify.owner は email / line / none のどれか');
+  const notify = Object.freeze({ owner: ownerNotify });
+  return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, specialDays }, menus, rules, features, site, ai, notify });
 }
 
 // Homepage text (features.homepage). Plain text only: the page escapes everything, so no HTML here.

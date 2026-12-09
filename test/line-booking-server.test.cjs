@@ -2,6 +2,9 @@
 // End-to-end test of examples/line-booking over HTTP, with LINE's API replaced by a fake fetch.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { createApp } = require('../examples/line-booking/server.cjs');
 
 const env = { CANCEL_SECRET: 'c'.repeat(40), ADMIN_TOKEN: 'admin-token-0123456789', PUBLIC_URL: 'https://booking.example',
@@ -94,8 +97,11 @@ test('FIRESTORE_ROOT switches the server to the Firestore store', async () => {
   assert.ok(calls.some(p => p.startsWith('salons/test/days/')));
 });
 
-test('owner gets customer bookings on LINE, not their own staff actions', async t => {
-  const s = await start({ OWNER_LINE_USER_ID: 'U' + 'b'.repeat(32) }); t.after(s.close);
+test('owner gets customer bookings on LINE (notify.owner "line"), not their own staff actions', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'salon-'));
+  const cfg = path.join(dir, 'config.json');
+  fs.writeFileSync(cfg, JSON.stringify({ ...require('../examples/sample-salon/config.json'), notify: { owner: 'line' } }));
+  const s = await start({ OWNER_LINE_USER_ID: 'U' + 'b'.repeat(32), SALON_CONFIG: cfg }); t.after(s.close);
   const made = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'own-req-000001', menuIds: ['cut'], date: '2026-12-01', time: '12:30', customer: { name: '山田', phone: '09000000000' }, note: '短めで' } });
   assert.equal(made.status, 200);
   const toOwner = s.line.calls.filter(c => c.url.endsWith('/push') && JSON.parse(c.opts.body).to === 'U' + 'b'.repeat(32));
