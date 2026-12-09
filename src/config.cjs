@@ -165,7 +165,18 @@ function normalizeConfig(input) {
   const reminderNotify = Object.freeze({ enabled: remIn.enabled !== false, daysBefore, time: remTime });
 
   const notify = Object.freeze({ owner: ownerNotify, customer: customerNotify, reminder: reminderNotify });
-  return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, specialDays }, menus, rules, features, site, ai, notify });
+  // Admin calendar display range (optional). Defaults to 06:00-24:00.
+  const adminIn = input.admin === undefined ? {} : input.admin;
+  if (!isObj(adminIn)) fail('invalid_config', 'admin は {"calendarStart": "06:00", "calendarEnd": "24:00"} の形で書いてください');
+  for (const k of Object.keys(adminIn)) if (!['calendarStart', 'calendarEnd'].includes(k)) fail('invalid_config', `admin.${k} は使えません（calendarStart / calendarEnd）`);
+  const calStart = adminIn.calendarStart ?? '06:00';
+  const calEnd = adminIn.calendarEnd ?? '24:00';
+  if (!T.isTime(calStart)) fail('invalid_config', 'admin.calendarStart は "00:00"〜"23:59" の "HH:MM" 形式で書いてください');
+  if (calEnd !== '24:00' && !T.isTime(calEnd)) fail('invalid_config', 'admin.calendarEnd は "00:01"〜"24:00" の "HH:MM" 形式で書いてください');
+  const calEndMin = calEnd === '24:00' ? 1440 : T.toMinutes(calEnd);
+  if (calEndMin <= T.toMinutes(calStart)) fail('invalid_config', 'admin.calendarEnd は admin.calendarStart より後の時刻にしてください');
+  const admin = Object.freeze({ calendarStart: calStart, calendarEnd: calEnd });
+  return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, specialDays }, menus, rules, features, site, ai, notify, admin });
 }
 
 // Homepage text (features.homepage). Plain text only: the page escapes everything, so no HTML here.

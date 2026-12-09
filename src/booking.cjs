@@ -18,7 +18,7 @@
 const crypto = require('node:crypto');
 const { fail } = require('./errors.cjs');
 const T = require('./time.cjs');
-const { normalizeConfig, normalizeSpecialDays } = require('./config.cjs');
+const { normalizeConfig, normalizeSpecialDays, dayHours } = require('./config.cjs');
 const { createEvaluator } = require('./evaluate.cjs');
 
 const order = v => Array.isArray(v) ? v.map(order) : v && typeof v === 'object' ?
@@ -414,6 +414,18 @@ function createBookingService({
       .sort((a, b) => (a.start.date + a.start.time < b.start.date + b.start.time ? -1 : 1));
   }
 
+  // Business hours for a date range (store only): merges weekly hours, closedRules, config specialDays and saved specialDays.
+  async function listBusinessDays({ from, to }, actorInput) {
+    const actor = actorOf(actorInput);
+    if (actor.kind !== 'store') fail('unauthorized_store_operation');
+    if (!T.isDate(from) || !T.isDate(to) || to < from || T.dayNumber(to) - T.dayNumber(from) > 90) fail('invalid_range');
+    const settings = await store.get(SETTINGS);
+    const specialDays = settings.exists ? settings.data.days : {};
+    const out = {};
+    for (let d = from; d <= to; d = T.addDays(d, 1)) out[d] = dayHours(config, d, specialDays);
+    return out;
+  }
+
   // 臨時休業・臨時営業. value: {closed:true} | {open, close} | null (remove).
   async function setSpecialDay({ date, value }, actorInput) {
     const actor = actorOf(actorInput);
@@ -494,7 +506,7 @@ function createBookingService({
 
   return Object.freeze({ config, evaluator, listMenus: evaluator.listMenus, create, reschedule, cancel, approve, reject,
     autoConfirmDue, claimDueReminders, recordReminderResult, cancelTokenFor: tokenFor,
-    availability, getReservation, listReservations, setSpecialDay,
+    availability, getReservation, listReservations, listBusinessDays, setSpecialDay,
     searchCustomers, getCustomer, addCustomerNote, setCustomerProfileNote });
 }
 
