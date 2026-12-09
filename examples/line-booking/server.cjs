@@ -180,12 +180,15 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch (_) { reject(new BookingError('invalid_json')); } });
     req.on('error', reject);
   });
-  const isAdmin = req => {
-    const token = env.ADMIN_TOKEN, got = (req.headers.authorization || '').replace(/^Bearer /, '');
-    if (!token || token.length < 16) return false;
+  const bearerMatches = (req, token, minLen) => {
+    const auth = req.headers.authorization || '';
+    if (!token || token.length < minLen || !auth.startsWith('Bearer ')) return false;
+    const got = auth.slice(7);
     const a = Buffer.from(crypto.createHash('sha256').update(token).digest()), b = Buffer.from(crypto.createHash('sha256').update(got).digest());
     return crypto.timingSafeEqual(a, b);
   };
+  const isAdmin = req => bearerMatches(req, env.ADMIN_TOKEN, 16);
+  const isScheduler = req => bearerMatches(req, env.SCHEDULER_TOKEN, 32);
   const STATUS = { forbidden: 403, karte_disabled: 404, customer_not_found: 404, reservation_not_found: 404, request_id_reused: 409, payload_too_large: 413, transaction_contention: 503 };
   const CUSTOMER = { kind: 'customer' };
 
@@ -248,6 +251,11 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       const out = await svc.cancel({ requestId: body.requestId, reservationId: m[1], cancelToken: body.cancelToken }, CUSTOMER);
       save();
       return send(res, out.ok ? 200 : 409, out);
+    }
+    if (req.method === 'POST' && p === '/api/cron/run-scheduled') {
+      if (!isScheduler(req)) return send(res, 401, { code: 'unauthorized' });
+      const r = await runScheduled();
+      return send(res, 200, { autoConfirmed: r.confirmed.length, remindersSent: r.reminded.length, remindersFailed: r.failed.length });
     }
     if (p.startsWith('/api/admin/')) {
       if (!isAdmin(req)) return send(res, 401, { code: 'unauthorized' });
@@ -321,7 +329,7 @@ if (require.main === module) {
   const { server, runScheduled } = createApp();
   const port = Number(process.env.PORT || 8080);
   const rawInterval = process.env.SCHEDULER_INTERVAL_MINUTES;
-  const intervalMin = rawInterval === undefined || rawInterval === '' ? 5 : Number(rawInterval);
+  const intervalMin = rawInterval === undefined || rawInterval === '' ? 0 : Number(rawInterval);
   if (Number.isFinite(intervalMin) && intervalMin > 0) {
     const timer = setInterval(() => {
       runScheduled().catch(err => console.error('定期処理でエラー:', err.message));

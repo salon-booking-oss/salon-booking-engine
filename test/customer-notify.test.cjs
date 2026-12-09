@@ -518,3 +518,122 @@ test('reminders: skips pending bookings, supports daysBefore != 1 subject, and r
   assert.deepEqual(run2.body.reminded, []);
   assert.deepEqual(run2.body.failed, []);
 });
+
+test('POST /api/cron/run-scheduled: requires SCHEDULER_TOKEN (32+ chars, separate from ADMIN_TOKEN) and returns counts', async t => {
+  // 1. Unset SCHEDULER_TOKEN -> always 401
+  const sUnset = await start({ env: MAIL_ENV, mail: fakeMail() }); t.after(sUnset.close);
+  assert.equal((await sUnset.call('/api/cron/run-scheduled', { method: 'POST' })).status, 401);
+  assert.equal((await sUnset.call('/api/cron/run-scheduled', { method: 'POST', headers: ADMIN_HDR })).status, 401);
+  assert.equal((await sUnset.call('/api/cron/run-scheduled', { method: 'POST', headers: { Authorization: 'Bearer ' + 's'.repeat(40) } })).status, 401);
+
+  // 2. Too short SCHEDULER_TOKEN (< 32 chars) -> 401 even if matched
+  const shortTok = 'short-token-12345';
+  const sShort = await start({ env: { ...MAIL_ENV, SCHEDULER_TOKEN: shortTok }, mail: fakeMail() }); t.after(sShort.close);
+  assert.equal((await sShort.call('/api/cron/run-scheduled', { method: 'POST', headers: { Authorization: 'Bearer ' + shortTok } })).status, 401);
+
+  // 3. Valid SCHEDULER_TOKEN (32+ chars)
+  const schedTok = 'sched-' + 'x'.repeat(34);
+  const schedHdr = { Authorization: 'Bearer ' + schedTok };
+  let failTarget = null;
+  const mail = fakeMail({ failOn: m => failTarget && m.to === failTarget });
+  const s = await start({
+    env: { ...MAIL_ENV, SCHEDULER_TOKEN: schedTok },
+    mail,
+    config: { booking: { approval: { enabled: true, autoConfirmMinutesBefore: 60 } } },
+    nowIso: '2026-12-08T01:00:00Z'
+  }); t.after(s.close);
+
+  // Wrong / missing / ADMIN_TOKEN -> 401
+  assert.equal((await s.call('/api/cron/run-scheduled', { method: 'POST' })).status, 401);
+  assert.equal((await s.call('/api/cron/run-scheduled', { method: 'POST', headers: { Authorization: 'Bearer wrong-token' } })).status, 401);
+  assert.equal((await s.call('/api/cron/run-scheduled', { method: 'POST', headers: ADMIN_HDR })).status, 401);
+  assert.equal((await s.call('/api/cron/run-scheduled', { method: 'POST', headers: { Authorization: schedTok } })).status, 401);
+
+  // Prepare: 1 pending booking for 2026-12-09 19:30 JST (auto-confirms at 18:30 JST),
+  // plus 2 confirmed bookings for 2026-12-10 (one succeeds, one fails reminder).
+  const bAuto = await s.call('/api/reservations', {
+    method: 'POST',
+    body: { requestId: 'cron-auto-0001', menuIds: ['cut'], date: '2026-12-09', time: '18:00', customer: { name: '自動客', phone: '09050000001', email: 'auto@example.invalid' } }
+  });
+  assert.equal(bAuto.body.reservation.status, 'pending');
+
+  const bOk = await s.call('/api/reservations', {
+    method: 'POST',
+    body: { requestId: 'cron-rem-00001', menuIds: ['cut'], date: '2026-12-10', time: '10:30', customer: { name: '成功客', phone: '09050000002', email: 'ok@example.invalid' } }
+  });
+  await s.call(`/api/admin/reservations/${bOk.body.reservation.id}/approve`, { method: 'POST', headers: ADMIN_HDR, body: { requestId: 'cron-app-00001', expectedRevision: 1 } });
+
+  const bNg = await s.call('/api/reservations', {
+    method: 'POST',
+    body: { requestId: 'cron-rem-00002', menuIds: ['cut'], date: '2026-12-10', time: '12:00', customer: { name: '失敗客', phone: '09050000003', email: 'ng@example.invalid' } }
+  });
+  await s.call(`/api/admin/reservations/${bNg.body.reservation.id}/approve`, { method: 'POST', headers: ADMIN_HDR, body: { requestId: 'cron-app-00002', expectedRevision: 1 } });
+
+  mail.sent.length = 0;
+  failTarget = 'ng@example.invalid';
+  // 2026-12-09 19:00 JST (2026-12-09T10:00:00Z): bAuto's deadline (17:00) passed, and 2026-12-10 reminders are due
+  s.setNow('2026-12-09T10:00:00Z');
+  const res = await s.call('/api/cron/run-scheduled', { method: 'POST', headers: schedHdr });
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body, { autoConfirmed: 1, remindersSent: 1, remindersFailed: 1 });
+
+  // Successful booking received reminder; failed booking has reminder.error stored
+  assert.ok(mail.sent.some(m => m.to === 'ok@example.invalid' && m.subject.includes('明日のご予約のお知らせ')));
+  const list = await s.call('/api/admin/reservations?from=2026-12-10&to=2026-12-10', { headers: ADMIN_HDR });
+  const ngRec = list.body.find(r => r.id === bNg.body.reservation.id);
+  const okRec = list.body.find(r => r.id === bOk.body.reservation.id);
+  assert.equal(ngRec.reminder.error, 'SMTP failure');
+  assert.ok(okRec.reminder.sentAt);
+});
+
+test('concurrent runScheduled (Promise.all) sends each reminder strictly once', async t => {
+  const sent = [];
+  const slowMail = {
+    sent,
+    sendMail: async m => {
+      await new Promise(r => setTimeout(r, 15));
+      sent.push(m);
+      return { messageId: 'm-' + sent.length };
+    }
+  };
+  const schedTok = 'sched-' + 'y'.repeat(34);
+  const s = await start({ env: { ...MAIL_ENV, SCHEDULER_TOKEN: schedTok }, mail: slowMail, nowIso: '2026-12-08T01:00:00Z' });
+  t.after(s.close);
+
+  const b1 = await s.call('/api/reservations', {
+    method: 'POST',
+    body: { requestId: 'conc-rem-00001', menuIds: ['cut'], date: '2026-12-10', time: '10:30', customer: { name: '同時1', phone: '09060000001', email: 'c1@example.invalid' } }
+  });
+  const b2 = await s.call('/api/reservations', {
+    method: 'POST',
+    body: { requestId: 'conc-rem-00002', menuIds: ['cut'], date: '2026-12-10', time: '12:00', customer: { name: '同時2', phone: '09060000002', email: 'c2@example.invalid' } }
+  });
+  assert.equal(b1.status, 200);
+  assert.equal(b2.status, 200);
+  sent.length = 0;
+
+  // Trigger two concurrent runScheduled() calls at 2026-12-09 19:00 JST
+  s.setNow('2026-12-09T10:00:00Z');
+  const [r1, r2] = await Promise.all([s.runScheduled(), s.runScheduled()]);
+  assert.equal(r1.reminded.length + r2.reminded.length, 2, 'each of the 2 bookings is reminded once across both concurrent runs');
+  assert.equal(sent.filter(m => m.to === 'c1@example.invalid').length, 1);
+  assert.equal(sent.filter(m => m.to === 'c2@example.invalid').length, 1);
+
+  // Also test two concurrent HTTP POST /api/cron/run-scheduled calls for a third booking on 2026-12-11
+  const b3 = await s.call('/api/reservations', {
+    method: 'POST',
+    body: { requestId: 'conc-rem-00003', menuIds: ['cut'], date: '2026-12-11', time: '11:00', customer: { name: '同時3', phone: '09060000003', email: 'c3@example.invalid' } }
+  });
+  assert.equal(b3.status, 200);
+  sent.length = 0;
+  s.setNow('2026-12-10T10:00:00Z'); // 2026-12-10 19:00 JST
+  const hdr = { Authorization: 'Bearer ' + schedTok };
+  const [h1, h2] = await Promise.all([
+    s.call('/api/cron/run-scheduled', { method: 'POST', headers: hdr }),
+    s.call('/api/cron/run-scheduled', { method: 'POST', headers: hdr })
+  ]);
+  assert.equal(h1.status, 200);
+  assert.equal(h2.status, 200);
+  assert.equal(h1.body.remindersSent + h2.body.remindersSent, 1);
+  assert.equal(sent.filter(m => m.to === 'c3@example.invalid').length, 1);
+});
