@@ -175,6 +175,43 @@ test('AI受付: buttons — 予約の確認・キャンセル without the AI, �
   assert.match((await ai.respond({ userId: U, text: '予約の確認' })).text, /1件/, 'buttons work past the AI limit');
 });
 
+test('AI受付: a main button pressed while a change waits for its new date leaves the change (予約する starts a new booking)', async () => {
+  const { svc, store } = setup({ aiReception: true });
+  const U = 'U' + '4'.repeat(32);
+  const r = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-03', time: '14:00', customer: { name: '佐藤 一郎', phone: '080-1111-2222', lineUserId: U } }, CUSTOMER);
+  const client = fakeClaude([
+    req => {
+      const last = req.messages.at(-1).content;
+      assert.doesNotMatch(last, /変更したい予約/, 'no longer the change');
+      assert.match(last, /予約の変更をやめて「予約する」を押しました/);
+      assert.match(last, /予約する$/);
+      return say('ご予約ですね。ご希望のメニューと日時をお知らせください。');
+    },
+    req => { assert.doesNotMatch(req.messages.at(-1).content, /変更をやめて|変更したい予約/, 'the note is sent once'); return say('かしこまりました。'); },
+    req => { assert.doesNotMatch(req.messages.at(-1).content, /変更したい予約/, '予約の確認 also leaves the change'); return say('はい。'); }
+  ]);
+  const ai = createReception({ service: svc, store, client, now: () => new Date('2026-11-30T00:00:00Z') });
+  const MAIN = ['予約する', '予約の確認', '予約の変更', '予約のキャンセル'];
+
+  assert.match((await ai.respond({ userId: U, text: '予約の変更' })).text, /のご予約を変更します/);
+  const book = await ai.respond({ userId: U, text: '予約する' });
+  assert.match(book.text, /ご予約ですね/);
+  assert.deepEqual(book.quickReply, MAIN);
+  await ai.respond({ userId: U, text: '来週の土曜' });
+
+  assert.match((await ai.respond({ userId: U, text: '予約の変更' })).text, /のご予約を変更します/);
+  assert.match((await ai.respond({ userId: U, text: '予約の確認' })).text, /1件/);
+  await ai.respond({ userId: U, text: '来週の土曜' });
+
+  assert.match((await ai.respond({ userId: U, text: '予約の変更' })).text, /のご予約を変更します/);
+  assert.match((await ai.respond({ userId: U, text: '予約のキャンセル' })).text, /キャンセルしますか/);
+  const conv = (await store.list('conversations/')).map(x => x.data);
+  assert.equal(conv.length, 1);
+  assert.equal(conv[0].changeTarget, null, 'キャンセル also leaves the change');
+  assert.equal((await store.get('reservations/' + r.reservation.id)).data.start.time, '14:00');
+  assert.equal(client.requests.length, 3);
+});
+
 test('AI受付: change and cancel stop at the cancel deadline', async () => {
   const { svc, store } = setup({ aiReception: true });
   const U = 'U' + '3'.repeat(32);

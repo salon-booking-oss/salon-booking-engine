@@ -140,6 +140,8 @@ const BUTTONS = { book: '予約する', list: '予約の確認', change: '予約
 const MAIN_BUTTONS = Object.values(BUTTONS);
 const YES = 'はい、お願いします';
 const STOP = 'やめる';
+// Told to the AI (not shown to the customer) when 「予約する」 ends a change that was waiting for a new date.
+const SWITCH_TO_BOOK = '［システム］お客様は予約の変更をやめて「予約する」を押しました。変更の話は終わりです。新しいご予約として受け付けてください。この文はお客様には見えていません。';
 const CANCEL_YES = '取り消す';
 
 const RECEPTION_ACTOR = { kind: 'store', staffId: 'ai-reception' };
@@ -305,6 +307,13 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
       state.changeTarget = null; state.proposals = {};
       return { text: '中止しました。ほかにご用件があれば、下のボタンを押すか、メッセージを送ってください。', quickReply: MAIN_BUTTONS };
     }
+    // A main button always starts that button's job: a change (or any proposal) waiting for an answer is dropped,
+    // so 「予約する」 pressed while waiting for the new date of a change starts a new booking, not the change.
+    if (MAIN_BUTTONS.includes(t)) {
+      const wasChanging = !!state.changeTarget;
+      state.changeTarget = null; state.proposals = {};
+      if (t === BUTTONS.book) { if (wasChanging) state.switchNote = SWITCH_TO_BOOK; return null; }
+    }
     if (t === BUTTONS.list) {
       const list = await upcomingOf(userId);
       return { text: list.length ? `今後のご予約は${list.length}件です。\n${list.map(r => '・' + label(r)).join('\n')}` : '今後のご予約はありません。', quickReply: MAIN_BUTTONS };
@@ -342,7 +351,7 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
 
   async function loadState(userId) {
     const doc = await store.get(convPath(userId));
-    const fresh = () => ({ messages: [], proposals: {}, turn: 0, updatedAt: null, seenEvents: [], model, daily: null, pick: null, pendingCancel: null, changeTarget: null });
+    const fresh = () => ({ messages: [], proposals: {}, turn: 0, updatedAt: null, seenEvents: [], model, daily: null, pick: null, pendingCancel: null, changeTarget: null, switchNote: null });
     if (!doc.exists) return fresh();
     const s = doc.data;
     // A different model (or provider) cannot read the other one's history: start over.
@@ -365,9 +374,11 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
     const fixed = await quick(userId, String(text), state);
     if (fixed) { markSeen(); await saveState(userId, state); return fixed; }
     const limited = { text: limitReply, quickReply: MAIN_BUTTONS };
+    // Past the limit the AI does not answer, but a button's reset (a change dropped by 「予約する」) still sticks.
+    const saveLimited = async () => { state.switchNote = null; await saveState(userId, state); return limited; };
     const c = T.clockIn(tz, now());
     const daily = state.daily && state.daily.date === c.date ? state.daily : { date: c.date, count: 0 };
-    if (dailyLimitPerUser > 0 && daily.count >= dailyLimitPerUser) return limited;
+    if (dailyLimitPerUser > 0 && daily.count >= dailyLimitPerUser) return saveLimited();
     if (dailyLimitTotal > 0) {
       const ok = await store.runTransaction(async tx => {
         const u = await tx.get('aiUsage/' + c.date);
@@ -376,14 +387,15 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
         tx.set('aiUsage/' + c.date, { date: c.date, count: n + 1 });
         return true;
       });
-      if (!ok) return limited;
+      if (!ok) return saveLimited();
     }
     state.daily = { date: c.date, count: daily.count + 1 };
     state.turn += 1;
     const wd = '日月火水木金土'[T.WEEKDAYS.indexOf(T.weekday(c.date))];
     // The clock goes in the user turn (not the system prompt) so the system prompt stays cacheable.
     const changing = state.changeTarget ? `［変更したい予約 reservationId=${state.changeTarget.reservationId}：${state.changeTarget.label}］\n` : '';
-    state.messages.push({ role: 'user', content: `［現在 ${c.date}（${wd}）${c.time}］\n${changing}${String(text).slice(0, 1000)}` });
+    const switched = state.switchNote ? state.switchNote + '\n' : ''; state.switchNote = null;
+    state.messages.push({ role: 'user', content: `［現在 ${c.date}（${wd}）${c.time}］\n${switched}${changing}${String(text).slice(0, 1000)}` });
     const ctx = { userId, state, proposed: false };
     let reply = null;
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
