@@ -172,6 +172,14 @@ function build(outDir = rel('demo-dist')) {
   const engine = bundle(['src/index.cjs', 'examples/line-booking/public-api.cjs']) + '\n' + read('examples/demo/demo-runtime.js');
   fs.writeFileSync(path.join(outDir, 'demo-engine.js'), engine);
   fs.writeFileSync(path.join(outDir, '.nojekyll'), '');
+
+  // リッチメニュー画像メーカーと同梱画像（…/richmenu/ で開ける・保存できる）
+  const rm = rel('assets/richmenu');
+  fs.mkdirSync(path.join(outDir, 'richmenu'), { recursive: true });
+  for (const f of fs.readdirSync(rm)) {
+    if (f === 'maker.html') fs.copyFileSync(path.join(rm, f), path.join(outDir, 'richmenu', 'index.html'));
+    else if (f.endsWith('.png')) fs.copyFileSync(path.join(rm, f), path.join(outDir, 'richmenu', f));
+  }
   return outDir;
 }
 

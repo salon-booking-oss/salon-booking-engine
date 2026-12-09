@@ -56,3 +56,8 @@ test('demo: sha256 in the bundle matches node:crypto', () => {
     assert.strictEqual(ctx.window.h.createHash('sha256').update(s).digest('hex'), crypto.createHash('sha256').update(s).digest('hex'));
   }
 });
+
+test('demo: rich menu maker and the bundled images are published under richmenu/', () => {
+  assert.ok(fs.existsSync(path.join(out, 'richmenu', 'index.html')));
+  assert.ok(fs.existsSync(path.join(out, 'richmenu', 'richmenu-large-2buttons-green.png')));
+});
