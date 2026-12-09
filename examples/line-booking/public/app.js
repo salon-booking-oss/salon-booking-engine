@@ -35,20 +35,21 @@
 
   // ---- LINE (LIFF): only when opened with a LIFF id ----
   // Inside the LINE app (LINE予約 / リッチメニュー) the booking is tied to the customer's LINE: name filled in, LINE通知.
-  // In an ordinary browser (WEB予約 on the entry page, a search result, a bookmark) nobody is sent to the LINE login
-  // screen: the customer just books on the web. Someone already logged in to LINE in that browser still gets LINE通知.
+  // In an ordinary browser (WEB予約 on the entry page, a search result, a bookmark) it is a plain WEB booking: no LINE
+  // login screen and no LINE通知, even if a LINE login is left over in that browser (the customer chose WEB, not LINE).
   if (salon.liffId) {
     try {
       // The LIFF SDK is loaded only when a LIFF id is configured.
       await new Promise((ok, ng) => { const s = document.createElement('script'); s.src = 'https://static.line-scdn.net/liff/edge/2/sdk.js'; s.onload = ok; s.onerror = ng; document.head.append(s); });
       await liff.init({ liffId: salon.liffId });
-      if (liff.isLoggedIn()) {
+      if (liff.isInClient()) {
+        if (!liff.isLoggedIn()) { liff.login(); return; }
         state.lineIdToken = liff.getIDToken();
         const profile = await liff.getProfile().catch(() => null);
         if (profile && !$('name').value) $('name').value = profile.displayName.slice(0, 40);
         $('line-status').hidden = false;
         $('line-status').textContent = 'ご予約の内容はLINEにもお送りします。';
-      } else if (liff.isInClient()) { liff.login(); return; }
+      }
     } catch (e) { console.error(e); }
   }
 

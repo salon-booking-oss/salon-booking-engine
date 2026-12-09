@@ -70,10 +70,12 @@ test('inside the LINE app, logged in: name from LINE, LINE通知 notice, no extr
   assert.ok(p.fetched.includes('/api/menus'));
 });
 
-test('ordinary browser already logged in to LINE: keeps the LINE connection without asking again', async () => {
+test('ordinary browser with a LINE login left over: still a plain WEB booking (no LINE通知, no LINE name)', async () => {
   const p = await openPage({ inClient: false, loggedIn: true });
   assert.deepEqual(p.calls.filter(c => c[0] === 'login'), []);
-  assert.equal(p.$('line-status').hidden, false);
+  assert.equal(p.$('line-status').hidden, true);
+  assert.equal(p.$('name').value, '');
+  assert.ok(p.fetched.includes('/api/menus'));
 });
 
 test('no LIFF id (e.g. the GitHub Pages demo): the LINE SDK is not even loaded', async () => {
