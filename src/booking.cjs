@@ -401,7 +401,7 @@ function createBookingService({
       const r = cur.data;
       if (!r.reminder || (forKey && r.reminder.for !== forKey)) return null;
       const reminder = sent
-        ? { ...r.reminder, sentAt: isoNow() }
+        ? { for: r.reminder.for, claimedAt: r.reminder.claimedAt, sentAt: isoNow() }
         : { ...r.reminder, error: String(error || 'send_failed').slice(0, 500) };
       const next = { ...r, reminder };
       tx.set(resPath(r.id), next);

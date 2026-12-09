@@ -17,6 +17,13 @@
   .btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
   .btn-toggle[aria-pressed="true"] { background: #222; color: #fff; border-color: #222; }
   .pending-bar { width: 100%; text-align: left; background: #fff4e0; border: 1px solid #e6a23c; color: #8a4b00; font-weight: 700; margin-bottom: 10px; }
+  .notif-bar { width: 100%; text-align: left; background: #fff1f0; border: 1px solid #e89a9a; color: #9a1b1b; font-weight: 700; margin-bottom: 10px; }
+  .notif-item { padding: 10px 0; border-bottom: 1px solid #eee; }
+  .notif-item:last-child { border-bottom: 0; }
+  .notif-meta { font-weight: 700; font-size: .92rem; }
+  .notif-kind { font-size: .86rem; color: #444; margin-top: 2px; }
+  .notif-err { font-size: .84rem; color: #b00020; margin-top: 4px; }
+  .notif-warn { font-size: .84rem; color: #8a4b00; margin-top: 4px; }
   .danger { color: #c00; border-color: #e8b4b4; background: #fff; }
   .danger-solid { background: #c00; color: #fff; border-color: #c00; font-weight: 600; }
   .warn-box { margin: 10px 0; padding: 10px 12px; border: 1px solid #e6a23c; border-radius: 8px; background: #fff8eb; color: #7a4200; }
@@ -111,6 +118,7 @@
 
   <section id="calendarSection" hidden>
     <button id="pendingBar" type="button" class="pending-bar" hidden></button>
+    <button id="notifBar" type="button" class="notif-bar" hidden></button>
     <div class="toolbar">
       <div class="toolbar-group">
         <button id="prevBtn" type="button">‹ 前の週</button>
@@ -210,6 +218,7 @@
     days: {},
     reservations: [],
     pendingList: [],
+    openNotifications: [],
     focusedId: '',
     scrolledOnce: false,
     modalTargetId: null
@@ -326,12 +335,14 @@
 
     const needInactive = !!(openTargetId || state.focusedId);
     const today = salonToday();
-    const [weekList, futureList] = await Promise.all([
+    const [weekList, futureList, openNotifs] = await Promise.all([
       api(`/api/admin/reservations?from=${from}&to=${to}${needInactive ? '&includeInactive=1' : ''}`),
-      api(`/api/admin/reservations?from=${today}&to=${addDays(today, 90)}`)
+      api(`/api/admin/reservations?from=${today}&to=${addDays(today, 90)}`),
+      api('/api/admin/notifications?status=open')
     ]);
     state.reservations = weekList;
     state.pendingList = futureList.filter(r => r.status === 'pending');
+    state.openNotifications = Array.isArray(openNotifs) ? openNotifs : [];
 
     $('login').hidden = true;
     $('calendarSection').hidden = false;
@@ -339,6 +350,7 @@
     $('karte').hidden = !state.features.karte;
 
     renderPendingBar();
+    renderNotifBar();
     renderCalendar(dates, { autoScroll: autoScroll || !state.scrolledOnce });
     state.scrolledOnce = true;
 
@@ -354,6 +366,117 @@
     const n = state.pendingList.length;
     bar.hidden = n === 0;
     if (n > 0) bar.textContent = `承認待ち ${n}件（押すと確認画面へ移動します）`;
+  }
+
+  function renderNotifBar() {
+    const bar = $('notifBar');
+    const n = state.openNotifications.length;
+    bar.hidden = n === 0;
+    if (n > 0) bar.textContent = `未解決の通知 ${n}件（押すと一覧を開きます）`;
+  }
+
+  function notifKindLabel(n) {
+    const typeMap = {
+      created: '確定のお知らせ',
+      approved: '確定のお知らせ',
+      auto_confirmed: '自動確定のお知らせ',
+      rejected: 'お断りのお知らせ',
+      rescheduled: '変更のお知らせ',
+      cancelled: 'キャンセルのお知らせ',
+      reminder: '前日リマインド'
+    };
+    const chMap = { email: 'メール', line: 'LINE', none: '連絡先なし' };
+    const prefix = n.target === 'owner' ? '店主あて・' : '';
+    const base = typeMap[n.type] || n.type;
+    const ch = chMap[n.channel] || n.channel;
+    return `${prefix}${base}（${ch}）`;
+  }
+
+  function openNotificationsModal() {
+    const list = state.openNotifications;
+    openModal(`未解決の通知（${list.length}件）`, body => {
+      const feedback = el('div');
+      body.append(feedback);
+      if (!list.length) {
+        body.append(el('p', 'note', '未解決の通知はありません。'));
+        return;
+      }
+      for (const n of list) {
+        const item = el('div', 'notif-item');
+        const whenName = n.reservation
+          ? `${shortLabel(n.reservation.date)} ${n.reservation.startTime}〜${n.reservation.endTime}　${n.reservation.customerName || ''} 様`
+          : `予約ID: ${n.reservationId}`;
+        item.append(el('div', 'notif-meta', whenName));
+
+        const kindRow = el('div', 'notif-kind');
+        kindRow.textContent = notifKindLabel(n) + (n.status === 'retrying' ? '［自動再送待ち］' : '');
+        item.append(kindRow);
+
+        if (n.status === 'no_destination') {
+          item.append(el('div', 'notif-warn', '連絡先がありません。お電話などでご連絡ください'));
+        } else if (n.lastError) {
+          item.append(el('div', 'notif-err', 'エラー：' + n.lastError));
+        }
+
+        const actions = el('div', 'panel-actions');
+        if (n.status !== 'no_destination') {
+          const resendBtn = el('button', 'btn-primary', '再送');
+          resendBtn.type = 'button';
+          resendBtn.onclick = async () => {
+            resendBtn.disabled = true;
+            feedback.textContent = '';
+            try {
+              const out = await api(`/api/admin/notifications/${encodeURIComponent(n.id)}/resend`, {});
+              await loadCalendar();
+              if (out.ok) {
+                openNotificationsModal();
+              } else {
+                openNotificationsModal();
+                const msg = out.code === 'notification_obsolete'
+                  ? '予約がすでに変更・キャンセルされているため再送不要になりました。'
+                  : '再送に失敗しました（' + (out.error || out.code) + '）';
+                $('modalBody').prepend(el('p', 'error', msg));
+              }
+            } catch (err) {
+              feedback.append(el('p', 'error', err.message));
+              resendBtn.disabled = false;
+            }
+          };
+          actions.append(resendBtn);
+        }
+
+        const dismissBtn = el('button', null, '確認済みにする');
+        dismissBtn.type = 'button';
+        dismissBtn.onclick = async () => {
+          dismissBtn.disabled = true;
+          feedback.textContent = '';
+          try {
+            await api(`/api/admin/notifications/${encodeURIComponent(n.id)}/dismiss`, {});
+            await loadCalendar();
+            openNotificationsModal();
+          } catch (err) {
+            feedback.append(el('p', 'error', err.message));
+            dismissBtn.disabled = false;
+          }
+        };
+        actions.append(dismissBtn);
+
+        if (n.reservation) {
+          const openBtn = el('button', null, '予約を開く');
+          openBtn.type = 'button';
+          openBtn.onclick = () => {
+            state.anchorDate = n.reservation.date;
+            state.focusedId = n.reservationId;
+            closeModal();
+            loadCalendar({ openTargetId: n.reservationId }).catch(e => { $('error').textContent = e.message; });
+          };
+          actions.append(openBtn);
+        }
+
+        item.append(actions);
+        body.append(item);
+      }
+    });
   }
 
   // ---- Overlap layout inside a single day column ----
@@ -1356,6 +1479,7 @@
     state.focusedId = first.id;
     loadCalendar({ openTargetId: first.id }).catch(e => { $('error').textContent = e.message; });
   };
+  $('notifBar').onclick = () => openNotificationsModal();
   window.addEventListener('hashchange', () => {
     if (state.token) applyHashAndLoad().catch(e => { $('error').textContent = e.message; });
   });
