@@ -29,6 +29,9 @@ const supportsFallback = model => /^claude-/.test(model) && !/haiku/.test(model)
 const MAX_TOOL_ROUNDS = 8;
 const IDLE_RESET_MINUTES = 6 * 60;
 const MAX_STORED_MESSAGES = 60;
+// The reply asks the customer to confirm (「この内容で予約してよろしいですか？」 etc.).
+const ASKS_CONFIRM = /よろしい(です|でしょう)か|お間違い(ない|ありません|ございません)(です|でしょう)?か|(予約|確定|変更|キャンセル)して(も)?(よろしい|大丈夫|いい)/;
+const NUDGE = '［システム］お客様に確認を聞く前に、propose_booking（変更は propose_change、キャンセルは propose_cancel）を呼んで、その確認文を見せてください。この文はお客様には見えていません。';
 
 const SYSTEM_PROMPT = salon => `あなたは「${salon}」のLINE予約受付です。お客様と日本語で、短く丁寧にやりとりします。
 
@@ -38,7 +41,8 @@ const SYSTEM_PROMPT = salon => `あなたは「${salon}」のLINE予約受付で
 
 必ず守ること：
 - メニュー・料金・所要時間・空き時間は、必ず道具（tool）で調べた結果だけを伝える。推測で答えない。
-- 予約する前に、メニュー・日時・料金・お名前・電話番号を propose_booking で確定内容としてまとめ、その内容をお客様に見せて「この内容で予約してよろしいですか？」と聞く。
+- 予約する前に、メニュー・日時・料金・お名前・電話番号を propose_booking で確定内容としてまとめ、その内容をお客様に見せて「この内容で予約してよろしいですか？」と聞く。確認を聞くときは、必ず同じ返事の中で先に propose_booking（変更は propose_change、キャンセルは propose_cancel）を呼ぶ。自分で書いた要約だけで確認しない。
+- 予約・変更・キャンセルが済んだら、その返事が確定のお知らせになる（別のメッセージは届かない）。「ご予約が確定しました」などは1回だけ書く。
 - お客様が「はい」「お願いします」などと答えたら、そのとき初めて create_booking を呼ぶ。答えを待たずに予約しない。
 - お名前と電話番号は、お客様が書いたとおりに使う。分からなければ聞く。
 - 予約の変更（日時を変える）は、list_my_bookings で対象を確かめ、新しい日時を propose_change でまとめて確認文を見せ、お客様が同意したら change_booking を呼ぶ。メッセージに［変更したい予約］があれば、その予約の変更として扱う。メニューを変えたい場合は「一度キャンセルして予約し直す」よう案内する。
@@ -139,6 +143,9 @@ const STOP = 'やめる';
 const CANCEL_YES = '取り消す';
 
 const RECEPTION_ACTOR = { kind: 'store', staffId: 'ai-reception' };
+// Bookings made in the chat run with customer rules; `via` tells the server the AI already answered the customer.
+const RECEPTION_VIA = 'ai-reception';
+const AI_CUSTOMER = { kind: 'customer', via: RECEPTION_VIA };
 
 const LIMIT_REPLY = '本日のAI受付のご利用回数の上限に達しました。ご予約はメニューの「予約する」からお願いします。';
 
@@ -211,20 +218,25 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
         const id = 'p' + crypto.randomBytes(6).toString('hex');
         const end = T.toTime(T.toMinutes(input.time) + e.durationMinutes);
         const menus = e.pricing.items.map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name).join('、');
+        const confirmation = `${input.date}（${wdOf(input.date)}）${input.time}〜${end}\n${menus}\n${yen(e.pricing.total)}\n${input.name} 様／${input.phone}${input.note ? '\nご要望：' + input.note : ''}`;
         ctx.proposed = true;
         ctx.state.proposals[id] = { kind: 'booking', turn: ctx.state.turn, menuIds: input.menuIds, variants, date: input.date, time: input.time,
-          name: input.name, phone: input.phone, note: input.note || null };
-        return { ok: true, proposalId: id, confirmation: `${input.date}（${'日月火水木金土'[T.WEEKDAYS.indexOf(T.weekday(input.date))]}）${input.time}〜${end}\n${menus}\n${yen(e.pricing.total)}\n${input.name} 様／${input.phone}${input.note ? '\nご要望：' + input.note : ''}` };
+          name: input.name, phone: input.phone, note: input.note || null, summary: confirmation };
+        return { ok: true, proposalId: id, confirmation };
       }
       case 'create_booking': {
         // The customer must have answered after seeing the proposal.
         const { p, error } = proposalFor(ctx, input.proposalId, 'booking');
         if (error) return error;
         const out = await service.create({ requestId: 'ai-' + input.proposalId, menuIds: p.menuIds, variants: p.variants, date: p.date, time: p.time,
-          customer: { name: p.name, phone: p.phone, lineUserId: ctx.userId }, note: p.note }, { kind: 'customer' });
+          customer: { name: p.name, phone: p.phone, lineUserId: ctx.userId }, note: p.note }, AI_CUSTOMER);
         if (!out.ok) return { ok: false, reason: out.code === 'not_bookable' ? 'slot_taken_or_not_bookable' : out.code };
         delete ctx.state.proposals[input.proposalId];
-        return { ok: true, reservationId: out.reservation.id, status: out.reservation.status, note: out.reservation.status === 'pending' ? 'お店の承認後に確定します' : '確定しました。確定メッセージもLINEで届きます' };
+        // No separate LINE message is sent for this booking: this reply is the customer's confirmation.
+        return { ok: true, reservationId: out.reservation.id, status: out.reservation.status, booked: p.summary || null,
+          instruction: out.reservation.status === 'pending'
+            ? '「ご予約リクエストを受け付けました。お店の確認後に確定します」と booked の内容を1回だけ伝える。別の通知は届かない'
+            : '「ご予約が確定しました」と booked の内容を1回だけ伝える。別の確定メッセージは届かない' };
       }
       case 'list_my_bookings':
         return (await upcomingOf(ctx.userId)).map(r => ({ reservationId: r.id, date: r.start.date, time: r.start.time, status: r.status,
@@ -253,7 +265,7 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
         if (!out.ok) return { ok: false, reason: out.code };
         delete ctx.state.proposals[input.proposalId];
         ctx.state.changeTarget = null;
-        return { ok: true, note: '変更しました。変更のお知らせもLINEで届きます' };
+        return { ok: true, instruction: '「ご予約の日時を変更しました」と新しい日時を1回だけ伝える。別のお知らせは届かない' };
       }
       case 'propose_cancel': {
         const { r, error } = await ownBooking(ctx, input.reservationId);
@@ -268,7 +280,7 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
         if (error) return error;
         const out = await cancelOwn(ctx.userId, p.reservationId, p.revision);
         if (out.ok) delete ctx.state.proposals[input.proposalId];
-        return out;
+        return out.ok ? { ...out, instruction: '「ご予約をキャンセルしました」と1回だけ伝える。別のお知らせは届かない' } : out;
       }
       default:
         return { ok: false, reason: 'unknown_tool' };
@@ -312,7 +324,7 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
     }
     if (pendingCancel && t === CANCEL_YES) {
       const out = await cancelOwn(userId, pendingCancel.reservationId, pendingCancel.revision);
-      return { text: out.ok ? 'ご予約をキャンセルしました。キャンセルのお知らせもLINEで届きます。'
+      return { text: out.ok ? 'ご予約をキャンセルしました。またのご利用をお待ちしております。'
         : out.reason === 'cancel_deadline_passed' ? 'キャンセルの受付時間を過ぎているため、ここではキャンセルできません。お店に直接ご連絡ください。'
           : 'キャンセルできませんでした。もう一度「予約の確認」で状態をご確認ください。', quickReply: MAIN_BUTTONS };
     }
@@ -386,6 +398,14 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
       const uses = res.content.filter(b => b.type === 'tool_use');
       if (res.stop_reason !== 'tool_use' || !uses.length) {
         reply = res.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim() || null;
+        // Asked "よろしいですか？" from its own summary, with no proposal to accept: have it make one first,
+        // so that the customer's 「はい、お願いします」 can book right away.
+        if (reply && ASKS_CONFIRM.test(reply) && !ctx.proposed && !Object.keys(state.proposals).length && !ctx.nudged && round < MAX_TOOL_ROUNDS - 1) {
+          ctx.nudged = true;
+          state.messages.push({ role: 'user', content: NUDGE });
+          reply = null;
+          continue;
+        }
         break;
       }
       const results = [];
@@ -403,7 +423,9 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
     state.proposals = Object.fromEntries(Object.entries(state.proposals).filter(([, p]) => state.turn - p.turn <= 5));
     await saveState(userId, state);
     // A proposal waiting for an answer gets 「はい、お願いします」「やめる」; otherwise the four main buttons.
-    return { text: reply, quickReply: ctx.proposed ? [YES, STOP] : MAIN_BUTTONS };
+    // That includes asking again about a proposal from an earlier turn (e.g. after the customer fixed their name).
+    const waiting = ctx.proposed || (ASKS_CONFIRM.test(reply) && Object.keys(state.proposals).length > 0);
+    return { text: reply, quickReply: waiting ? [YES, STOP] : MAIN_BUTTONS };
   }
   // Text only (older callers and tests).
   async function handle(input) { const out = await respond(input); return out ? out.text : null; }
@@ -411,4 +433,4 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
   return { handle, respond, runTool, TOOLS, SYSTEM_PROMPT: system };
 }
 
-module.exports = { createReception, DEFAULT_MODEL, MODELS, RECEPTION_ACTOR, LIMIT_REPLY, BUTTONS, MAIN_BUTTONS };
+module.exports = { createReception, DEFAULT_MODEL, MODELS, RECEPTION_ACTOR, RECEPTION_VIA, LIMIT_REPLY, BUTTONS, MAIN_BUTTONS, YES };

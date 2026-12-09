@@ -12,8 +12,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { createBookingService, createMemoryStore, createFirestoreStore, BookingError } = require('../../src/index.cjs');
-const { createLine, messageFor, ownerMessageFor, verifySignature } = require('./line.cjs');
-const { createReception, RECEPTION_ACTOR, MAIN_BUTTONS } = require('../../src/ai/reception.cjs');
+const { createLine, messageFor, ownerNoticeFor, verifySignature } = require('./line.cjs');
+const { createOwnerMailer } = require('./mail.cjs');
+const { createReception, RECEPTION_ACTOR, RECEPTION_VIA, MAIN_BUTTONS } = require('../../src/ai/reception.cjs');
 const { renderHomepage } = require('./homepage.cjs');
 const { browserConfigScript, customerAvailability } = require('./public-api.cjs');
 
@@ -25,7 +26,7 @@ function loadEnv(file) {
   }
 }
 
-function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log = console, firestoreDb = null, anthropicClient = null, aiClient = null } = {}) {
+function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log = console, firestoreDb = null, anthropicClient = null, aiClient = null, mailTransport = null } = {}) {
   const config = JSON.parse(fs.readFileSync(path.resolve(__dirname, env.SALON_CONFIG || '../sample-salon/config.json'), 'utf8'));
   // FIRESTORE_ROOT set: save to Firestore (Cloud Run etc.). Otherwise: memory, optionally saved to DATA_FILE.
   const useFirestore = !!env.FIRESTORE_ROOT;
@@ -51,19 +52,35 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     hooks: {
       // Runs after the booking is saved. A failure here never cancels the booking.
       onCommitted: async event => {
+        // Made in the AI受付 chat: the AI's reply (free) already tells the customer, so no push (it would arrive twice).
+        const fromAi = event.actor?.via === RECEPTION_VIA || event.actor?.staffId === RECEPTION_ACTOR.staffId;
         const userId = event.reservation.customer?.lineUserId;
         const text = messageFor(event, config.salon.name);
-        if (userId && text) await line.push(userId, text);
-        // The owner gets every customer booking and cancellation on LINE (OWNER_LINE_USER_ID).
-        const byCustomer = event.actor?.kind === 'customer' || event.actor?.staffId === RECEPTION_ACTOR.staffId;
-        if (env.OWNER_LINE_USER_ID && byCustomer) {
-          const ownerText = ownerMessageFor(event);
-          if (ownerText) await line.push(env.OWNER_LINE_USER_ID, ownerText);
+        if (userId && text && !fromAi) await line.push(userId, text);
+        // The owner hears about every customer booking, change and cancellation (config "notify": {"owner"}).
+        if (event.actor?.kind === 'customer' || fromAi) {
+          const notice = ownerNoticeFor(event);
+          if (notice) await notifyOwner(notice).catch(err => log.error('店主への通知に失敗しました（予約はできています）:', err.message));
         }
       },
       onHookError: err => log.error('hook failed:', err.message)
     }
   });
+
+  // Owner notices: e-mail (default), LINE push, or none. Missing settings never stop bookings, they only turn the notice off.
+  let notifyOwner = async () => {};
+  const ownerWarnings = [];
+  const ownerMode = svc.config.notify.owner;
+  if (ownerMode === 'email') {
+    const { mailer, missing, noLibrary } = createOwnerMailer({ env, transport: mailTransport });
+    if (mailer) notifyOwner = n => mailer.send(n.subject, n.text);
+    else if (noLibrary) ownerWarnings.push('店主へのメール通知はオフです。nodemailer が入っていません（npm install を実行してください）。予約は通常どおり受け付けます');
+    else ownerWarnings.push(`店主へのメール通知はオフです。環境変数 ${missing.join(', ')} を設定してください（Gmailのアドレスとアプリパスワード）。予約は通常どおり受け付けます`);
+  } else if (ownerMode === 'line') {
+    const missing = ['OWNER_LINE_USER_ID', 'LINE_CHANNEL_ACCESS_TOKEN'].filter(k => !env[k]);
+    if (!missing.length) notifyOwner = async n => { await line.push(env.OWNER_LINE_USER_ID, n.text); };
+    else ownerWarnings.push(`店主へのLINE通知はオフです。環境変数 ${missing.join(', ')} を設定してください。予約は通常どおり受け付けます`);
+  }
 
   // AI受付 (features.aiReception in the salon config + ANTHROPIC_API_KEY + LINE_CHANNEL_SECRET).
   // The API key stays on the server: it is read here and never sent to the browser or the model.
@@ -87,6 +104,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         ...(now ? { now } : {}), log });
     }
   }
+  for (const w of ownerWarnings) (log.warn || log.error).call(log, w);
   const readRaw = req => new Promise((resolve, reject) => {
     let size = 0; const chunks = [];
     req.on('data', c => { size += c.length; if (size > 256 * 1024) { reject(new BookingError('payload_too_large')); req.destroy(); } else chunks.push(c); });
