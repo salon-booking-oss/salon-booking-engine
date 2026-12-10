@@ -45,8 +45,20 @@
 
   <fieldset>
     <legend>ボタンの数</legend>
-    <label><input type="radio" name="layout" value="two" checked> 2つ（予約する／予約の確認）…AI受付を使う店</label>
-    <label><input type="radio" name="layout" value="one"> 1つ（予約する）…AI受付を使わない店</label>
+    <label><input type="radio" name="layout" value="two" checked> 2つ（予約する／予約の確認・キャンセル）…マイページまたはAI受付を使う店</label>
+    <label><input type="radio" name="layout" value="one"> 1つ（予約する）…予約ボタンだけの店</label>
+  </fieldset>
+
+  <fieldset id="rightTargetBox">
+    <legend>右のボタン（予約の確認・キャンセル）の行き先</legend>
+    <div class="row">
+      <label><input type="radio" name="rightTarget" value="mypage" checked> マイページ（LIFFで予約の確認・キャンセル）</label>
+      <label><input type="radio" name="rightTarget" value="ai"> AI受付（トークで「予約の確認」を送る）</label>
+    </div>
+    <div class="row" id="liffRow">
+      <label>LIFF ID（任意・URL確認用） <input type="text" id="liffId" value="" placeholder="2000000000-AbCdEfGh"></label>
+    </div>
+    <p class="note" id="actionGuide"></p>
   </fieldset>
 
   <fieldset>
@@ -59,7 +71,7 @@
     <legend>文字（変えなくてOK）</legend>
     <div class="row"><label>左のボタン <input type="text" id="aLabel" value="予約する"></label><label>小さい文字 <input type="text" id="aSub" value="空き時間を見て予約"></label></div>
     <div class="row"><label>右のボタン <input type="text" id="bLabel" value="予約の確認"></label><label>小さい文字 <input type="text" id="bSub" value="変更・キャンセルもこちら"></label></div>
-    <p class="note">右のボタンの文字を変えても、LINEのアクション（送るテキスト）は「予約の確認」のままにしてください。</p>
+    <p class="note" id="labelNote">右のボタンの行き先は上の「行き先」で選んだ設定に合わせて、LINE Official Account Manager で設定してください。</p>
   </fieldset>
 
   <canvas id="cv"></canvas>
@@ -182,12 +194,24 @@ function current() {
   return {
     themeKey: key === 'custom' ? 'custom' : key,
     theme: key === 'custom' ? themeFromHex($('customColor').value) : THEMES[key],
-    layout: v('layout'), size: v('size'),
+    layout: v('layout'), size: v('size'), rightTarget: v('rightTarget'),
+    liffId: ($('liffId').value || '').trim(),
     aLabel: $('aLabel').value || DEFAULTS.aLabel, aSub: $('aSub').value,
     bLabel: $('bLabel').value || DEFAULTS.bLabel, bSub: $('bSub').value, oneSub: DEFAULTS.oneSub,
   };
 }
-const redraw = () => render($('cv'), current());
+function updateActionGuide(o) {
+  $('rightTargetBox').hidden = o.layout === 'one';
+  const isMypage = o.rightTarget === 'mypage';
+  $('liffRow').hidden = !isMypage;
+  if (isMypage) {
+    const id = o.liffId || '<LIFF_ID>';
+    $('actionGuide').textContent = `LINEのアクション：タイプ「リンク」／ URL「https://liff.line.me/${id}/mypage.html」を設定してください。`;
+  } else {
+    $('actionGuide').textContent = 'LINEのアクション：タイプ「テキスト」／ テキスト「予約の確認」を設定してください。';
+  }
+}
+const redraw = () => { const o = current(); updateActionGuide(o); render($('cv'), o); };
 document.querySelectorAll('input').forEach((el) => el.addEventListener('input', redraw));
 $('customColor').addEventListener('focus', () => { document.querySelector('input[name=theme][value=custom]').checked = true; redraw(); });
 $('save').addEventListener('click', () => {

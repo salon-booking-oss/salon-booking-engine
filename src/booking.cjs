@@ -35,6 +35,19 @@ function customerKeyOf(c) {
   return 'c' + crypto.createHash('sha256').update(basis).digest('hex').slice(0, 24);
 }
 
+function maskPhone(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (digits.length < 4) return '****';
+  const tail = digits.slice(-4);
+  if (digits.length === 11) return `${digits.slice(0, 3)}-****-${tail}`;
+  if (digits.length === 10) return `${digits.slice(0, 2)}-****-${tail}`;
+  return `****-${tail}`;
+}
+
+function lineLinkPathOf(lineUserId) {
+  return 'lineLinks/' + crypto.createHash('sha256').update(String(lineUserId), 'utf8').digest('hex').slice(0, 32);
+}
+
 function defaultValidateCustomer(c) {
   if (!c || typeof c !== 'object') fail('invalid_customer');
   const name = typeof c.name === 'string' ? c.name.normalize('NFKC').trim() : '';
@@ -88,6 +101,9 @@ function createBookingService({
   const hashKey = value => crypto.createHash('sha256').update(value).digest('hex').slice(0, 24);
   const SETTINGS = 'settings/specialDays';
   const customerPath = id => 'customers/' + id;
+  const lineLinkPath = lineLinkPathOf;
+  const normName = s => String(s || '').normalize('NFKC').replace(/\s+/g, '');
+  const normPhone = s => String(s || '').normalize('NFKC').replace(/[-\s()]/g, '');
 
   // Reads (inside tx) the occupancy around `date` and returns the evaluation snapshot.
   async function readDays(tx, date) {
@@ -149,8 +165,37 @@ function createBookingService({
   async function create(input, actorInput) {
     const actor = actorOf(actorInput);
     const requestId = requestIdOf(input.requestId);
-    const customer = input.kind === 'block' ? null : validateCustomer(input.customer);
+    let rawCustomer = input.customer;
+    if (input.kind !== 'block' && actor.kind === 'customer' && rawCustomer && typeof rawCustomer === 'object' && rawCustomer.lineUserId && !rawCustomer.name && !rawCustomer.phone) {
+      const linkDoc = await store.get(lineLinkPath(rawCustomer.lineUserId));
+      if (linkDoc.exists && linkDoc.data) {
+        rawCustomer = {
+          ...rawCustomer,
+          name: linkDoc.data.name,
+          phone: linkDoc.data.phone,
+          ...(rawCustomer.email ? {} : (linkDoc.data.email ? { email: linkDoc.data.email } : {}))
+        };
+      }
+    }
+    const customer = input.kind === 'block' ? null : validateCustomer(rawCustomer);
     if (input.kind === 'block' && actor.kind !== 'store') fail('unauthorized_store_operation');
+    // For features.karte + LINE booking: find an existing karte by lineUserId, or a unique unlinked karte with the same name+phone.
+    let karteCandidateId = null;
+    if (config.features.karte && customer) {
+      if (customer.lineUserId) {
+        const allCust = (await store.list('customers/')).map(x => x.data);
+        const byLine = allCust.find(c => c.lineUserId === customer.lineUserId);
+        if (byLine) {
+          karteCandidateId = byLine.id;
+        } else {
+          const tn = normName(customer.name), tp = normPhone(customer.phone);
+          const unlinked = allCust.filter(c => !c.lineUserId && normName(c.name) === tn && normPhone(c.phone) === tp);
+          karteCandidateId = unlinked.length === 1 ? unlinked[0].id : customerKeyOf(customer);
+        }
+      } else {
+        karteCandidateId = customerKeyOf(customer);
+      }
+    }
     const content = {
       kind: input.kind === 'block' ? 'block' : 'reservation', menuIds: input.menuIds || null, variants: input.variants || null,
       couponId: input.couponId || null,
@@ -190,8 +235,8 @@ function createBookingService({
         const phones = { ...(base.phones || {}) };
         const emails = { ...(base.emails || {}) };
         const total = base.total || 0;
-        const normPhone = String(customer.phone || '').normalize('NFKC').replace(/\D/g, '');
-        const phoneKey = hashKey('phone:' + normPhone);
+        const normP = String(customer.phone || '').normalize('NFKC').replace(/\D/g, '');
+        const phoneKey = hashKey('phone:' + normP);
         const normEmail = customer.email ? String(customer.email).trim().toLowerCase() : null;
         const emailKey = normEmail ? hashKey('email:' + normEmail) : null;
         if (dl.perPhone > 0 && (phones[phoneKey] || 0) >= dl.perPhone) return { ok: false, code: 'daily_limit_reached', limit: 'phone' };
@@ -214,17 +259,33 @@ function createBookingService({
         approvalDeadline: needsApproval ? { date: T.addDays(start.date, Math.floor((T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) / 1440)), time: T.toTime(T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) } : null,
         warnings: evaluation ? evaluation.warnings : [], scheduledAt: nowIso, createdAt: nowIso, updatedAt: nowIso, requestId
       };
+      let lineLinkWrite = null;
+      if (actor.kind === 'customer' && content.kind === 'reservation' && customer && customer.lineUserId) {
+        const lPath = lineLinkPath(customer.lineUserId);
+        const curLink = await tx.get(lPath);
+        const savedEmail = customer.email || (curLink.exists ? curLink.data?.email : null) || null;
+        lineLinkWrite = {
+          path: lPath,
+          data: {
+            name: customer.name,
+            phone: customer.phone,
+            ...(savedEmail ? { email: savedEmail } : {}),
+            linkedAt: curLink.exists && curLink.data?.linkedAt ? curLink.data.linkedAt : nowIso,
+            updatedAt: nowIso
+          }
+        };
+      }
       let karteWrite = null;
-      if (config.features.karte && customer) {
+      if (config.features.karte && customer && karteCandidateId) {
         // Same transaction as the booking: the カルテ never misses a booking and never gets a phantom one.
-        const customerId = customerKeyOf(customer);
-        const cur = await tx.get(customerPath(customerId));
-        const base = cur.exists ? cur.data : { id: customerId, revision: 0, createdAt: isoNow(), notes: [], reservationIds: [] };
-        reservation.customerId = customerId;
-        karteWrite = { path: customerPath(customerId), data: { ...base, name: customer.name, phone: customer.phone, email: customer.email || base.email || null,
+        const cur = await tx.get(customerPath(karteCandidateId));
+        const base = cur.exists ? cur.data : { id: karteCandidateId, revision: 0, createdAt: isoNow(), notes: [], reservationIds: [] };
+        reservation.customerId = karteCandidateId;
+        karteWrite = { path: customerPath(karteCandidateId), data: { ...base, name: customer.name, phone: customer.phone, email: customer.email || base.email || null,
           lineUserId: customer.lineUserId || base.lineUserId || null, revision: (base.revision || 0) + 1, reservationIds: [...base.reservationIds, id].slice(-500), updatedAt: isoNow() } };
       }
       if (nextLimits) tx.set(limitPath(todayDate), nextLimits);
+      if (lineLinkWrite) tx.set(lineLinkWrite.path, lineLinkWrite.data);
       if (karteWrite) tx.set(karteWrite.path, karteWrite.data);
       tx.set(resPath(id), reservation);
       writeDays(tx, days, id, null, occupancyItem(reservation));
@@ -306,7 +367,11 @@ function createBookingService({
       if (!cur.exists) fail(actor.kind === 'customer' ? 'forbidden' : 'reservation_not_found');
       const old = cur.data;
       if (actor.kind === 'customer') {
-        if (!tokenMatches(old.id, input.cancelToken)) fail('forbidden');
+        if (input.lineUserId) {
+          if (!old.customer?.lineUserId || old.customer.lineUserId !== String(input.lineUserId)) fail('forbidden');
+        } else if (!tokenMatches(old.id, input.cancelToken)) {
+          fail('forbidden');
+        }
       } else if (old.revision !== content.expectedRevision) {
         return { ok: false, code: 'revision_conflict', currentRevision: old.revision };
       }
@@ -475,6 +540,41 @@ function createBookingService({
     });
   }
 
+  // ------------------------------------------------------------------ LINE links & self-service
+  async function getLineLink(lineUserId) {
+    if (!lineUserId || typeof lineUserId !== 'string') return null;
+    const d = await store.get(lineLinkPath(lineUserId));
+    return d.exists && d.data ? { ...d.data } : null;
+  }
+
+  async function unlinkLine(lineUserId) {
+    if (!lineUserId || typeof lineUserId !== 'string') return { ok: true, unlinked: false };
+    const p = lineLinkPath(lineUserId);
+    const removed = await store.runTransaction(async tx => {
+      const cur = await tx.get(p);
+      if (!cur.exists) return false;
+      tx.delete(p);
+      return true;
+    });
+    return { ok: true, unlinked: removed };
+  }
+
+  async function listLineReservations(lineUserId) {
+    if (!lineUserId || typeof lineUserId !== 'string') return [];
+    const c = clock();
+    const nowKey = c.date + ' ' + c.time;
+    const limit = config.booking.customerCancelMinutesBefore ?? 0;
+    const nowAbs = T.absolute(c.date, c.time);
+    return (await store.list('reservations/'))
+      .map(x => x.data)
+      .filter(r => r && r.kind === 'reservation' && ACTIVE.includes(r.status) && r.customer?.lineUserId === lineUserId && (r.start.date + ' ' + r.start.time) >= nowKey)
+      .sort((a, b) => (a.start.date + a.start.time < b.start.date + b.start.time ? -1 : 1))
+      .map(r => ({
+        ...view(r, { kind: 'customer' }),
+        canCancel: T.absolute(r.start.date, r.start.time) - nowAbs >= limit
+      }));
+  }
+
   // ------------------------------------------------------------------ カルテ (store only, features.karte)
   function karteActor(actorInput) {
     const actor = actorOf(actorInput);
@@ -541,7 +641,8 @@ function createBookingService({
   return Object.freeze({ config, evaluator, listMenus: evaluator.listMenus, listCoupons: evaluator.listCoupons, create, reschedule, cancel, approve, reject,
     autoConfirmDue, claimDueReminders, recordReminderResult, cancelTokenFor: tokenFor,
     availability, getReservation, listReservations, listBusinessDays, setSpecialDay,
+    getLineLink, unlinkLine, listLineReservations,
     searchCustomers, getCustomer, addCustomerNote, setCustomerProfileNote });
 }
 
-module.exports = { createBookingService, defaultValidateCustomer, customerKeyOf, canonical, sha256 };
+module.exports = { createBookingService, defaultValidateCustomer, customerKeyOf, maskPhone, lineLinkPathOf, canonical, sha256 };

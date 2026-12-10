@@ -51,20 +51,27 @@
     <!-- 3. お客様情報 -->
     <section class="panel" id="customerPanel" aria-labelledby="customerHeading" hidden>
       <h2 id="customerHeading" tabindex="-1">お客様情報</h2>
-      <label for="name">お名前（フルネーム）</label>
-      <input type="text" id="name" name="name" autocomplete="name" maxlength="40" placeholder="山田 太郎" required>
-      <label for="phone">電話番号（必須）</label>
-      <input type="tel" id="phone" name="phone" inputmode="tel" autocomplete="tel" maxlength="40" placeholder="090-1234-5678" aria-describedby="phoneHint" required>
-      <p id="phoneHint" class="hint">ハイフンあり・なし、どちらでも入力できます。</p>
-      <div id="emailField" hidden>
-        <label for="email">メールアドレス（必須）</label>
-        <input type="email" id="email" name="email" inputmode="email" autocomplete="email" maxlength="254" placeholder="example@example.com" aria-describedby="emailHint">
-        <p id="emailHint" class="hint">ご予約の確認メールと前日のお知らせをお送りします。</p>
+      <div id="lineLinkedBox" class="line-linked-box" hidden>
+        <p id="lineLinkedInfo" class="line-linked-info"></p>
+        <button id="editLineCustomer" type="button" class="line-edit-btn">変更する</button>
+        <p class="hint">LINEで予約したことのある方は、次回から入力不要です</p>
       </div>
-      <div id="rememberField" class="remember-field" hidden>
-        <label class="policy-check" for="rememberCustomer"><input id="rememberCustomer" type="checkbox" aria-describedby="rememberHint"><span>次回のために、お名前・電話番号・メールアドレスをこの端末に記憶する</span></label>
-        <p id="rememberHint" class="hint remember-hint">共用のパソコン・タブレットではチェックしないでください</p>
-        <button id="clearRemembered" type="button" class="remember-clear" hidden>記憶した情報を消す</button>
+      <div id="customerInputs">
+        <label for="name">お名前（フルネーム）</label>
+        <input type="text" id="name" name="name" autocomplete="name" maxlength="40" placeholder="山田 太郎" required>
+        <label for="phone">電話番号（必須）</label>
+        <input type="tel" id="phone" name="phone" inputmode="tel" autocomplete="tel" maxlength="40" placeholder="090-1234-5678" aria-describedby="phoneHint" required>
+        <p id="phoneHint" class="hint">ハイフンあり・なし、どちらでも入力できます。</p>
+        <div id="emailField" hidden>
+          <label for="email">メールアドレス（必須）</label>
+          <input type="email" id="email" name="email" inputmode="email" autocomplete="email" maxlength="254" placeholder="example@example.com" aria-describedby="emailHint">
+          <p id="emailHint" class="hint">ご予約の確認メールと前日のお知らせをお送りします。</p>
+        </div>
+        <div id="rememberField" class="remember-field" hidden>
+          <label class="policy-check" for="rememberCustomer"><input id="rememberCustomer" type="checkbox" aria-describedby="rememberHint"><span>次回のために、お名前・電話番号・メールアドレスをこの端末に記憶する</span></label>
+          <p id="rememberHint" class="hint remember-hint">共用のパソコン・タブレットではチェックしないでください</p>
+          <button id="clearRemembered" type="button" class="remember-clear" hidden>記憶した情報を消す</button>
+        </div>
       </div>
       <label for="note">メッセージ・ご要望があればどうぞ（任意）</label>
       <textarea id="note" name="note" rows="2" maxlength="500"></textarea>
