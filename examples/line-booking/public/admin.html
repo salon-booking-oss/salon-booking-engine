@@ -2492,6 +2492,7 @@
         ['hours', '定休日・営業時間'],
         ['notify', '通知'],
         ['ai', 'AI受付'],
+        ['faq', 'よくある質問'],
         ['current', '現在の設定値']
       ];
       const tabBtns = {};
@@ -2886,6 +2887,128 @@
         contentBox.append(gAi, actions);
       }
 
+      function renderFaqTab() {
+        const list = Array.isArray(settingsData.effective.faq) ? settingsData.effective.faq : [];
+
+        const gList = el('div', 'settings-group');
+        gList.append(
+          el('h3', null, `よくある質問（${list.length} / 30件）`),
+          el('p', 'note', 'AI受付で登録済みの質問にそのまま回答します。一覧にない質問は「お店に直接お問い合わせください」と案内します。')
+        );
+
+        const parseKeywords = raw => String(raw || '')
+          .split(/[,、\n]+/)
+          .map(s => s.trim())
+          .filter(Boolean);
+
+        function openFaqForm(container, existingIndex) {
+          container.textContent = '';
+          const editing = existingIndex >= 0 ? list[existingIndex] : null;
+          const ed = el('div', 'k-visit-editor');
+          const idIn = document.createElement('input');
+          idIn.type = 'text'; idIn.maxLength = 40;
+          idIn.value = editing ? editing.id : ('faq-' + (list.length + 1));
+          idIn.placeholder = '例：parking（英数字・ハイフン・_）';
+          const qIn = document.createElement('input');
+          qIn.type = 'text'; qIn.maxLength = 100;
+          qIn.value = editing ? editing.question : '';
+          qIn.placeholder = '例：駐車場はありますか';
+          const aIn = document.createElement('textarea');
+          aIn.rows = 3; aIn.maxLength = 1000;
+          aIn.value = editing ? editing.answer : '';
+          aIn.placeholder = 'お客様へそのまま返す回答文（1,000文字以内）';
+          const kIn = document.createElement('input');
+          kIn.type = 'text'; kIn.maxLength = 200;
+          kIn.value = editing ? (editing.keywords || []).join('、') : '';
+          kIn.placeholder = '例：駐車場、車、パーキング（読点・カンマ区切り）';
+
+          const l0 = el('label', null, 'ID（英数字・ハイフン・_）'); l0.append(idIn);
+          const l1 = el('label', null, '質問文（100文字以内・必須）'); l1.append(qIn);
+          const l2 = el('label', null, '回答文（1,000文字以内・必須）'); l2.append(aIn);
+          const l3 = el('label', null, 'キーワード（任意・1件だけ一致するとAIを使わず即回答）'); l3.append(kIn);
+          const row = el('div', 'panel-actions');
+          const saveBtn = el('button', 'btn-primary', editing ? 'この質問を更新' : 'この質問を追加'); saveBtn.type = 'button';
+          const cancelBtn = el('button', null, 'やめる'); cancelBtn.type = 'button';
+          cancelBtn.onclick = () => { container.textContent = ''; };
+          saveBtn.onclick = async () => {
+            const item = {
+              id: idIn.value.trim(),
+              question: qIn.value.trim(),
+              answer: aIn.value.trim(),
+              keywords: parseKeywords(kIn.value)
+            };
+            const next = list.map(f => ({ id: f.id, question: f.question, answer: f.answer, keywords: [...(f.keywords || [])] }));
+            if (editing) next[existingIndex] = item;
+            else next.push(item);
+            saveBtn.disabled = true;
+            try {
+              await saveSettings({ patch: { faq: next } }, editing ? 'よくある質問を更新しました。' : 'よくある質問を追加しました。');
+            } finally {
+              saveBtn.disabled = false;
+            }
+          };
+          row.append(saveBtn, cancelBtn);
+          ed.append(l0, l1, l2, l3, row);
+          container.append(ed);
+        }
+
+        if (!list.length) {
+          gList.append(el('p', 'note', 'まだ登録されていません。'));
+        } else {
+          for (let idx = 0; idx < list.length; idx++) {
+            const f = list[idx];
+            const card = el('div', 'settings-sched-card');
+            card.append(el('strong', null, `${f.question}（${f.id}）`));
+            const ansEl = el('div', 'note', f.answer);
+            ansEl.style.whiteSpace = 'pre-line';
+            card.append(ansEl);
+            if (f.keywords && f.keywords.length) {
+              card.append(el('div', 'note', 'キーワード：' + f.keywords.join('、')));
+            }
+            const itemArea = el('div');
+            const btns = el('div', 'panel-actions');
+            const editBtn = el('button', null, '編集'); editBtn.type = 'button';
+            editBtn.onclick = () => openFaqForm(itemArea, idx);
+            const delBtn = el('button', 'danger', '削除'); delBtn.type = 'button';
+            delBtn.onclick = () => {
+              itemArea.textContent = '';
+              const cBox = el('div', 'inline-confirm');
+              cBox.append(el('p', null, `「${f.question}」を削除しますか？`));
+              const cRow = el('div', 'panel-actions');
+              const okBtn = el('button', 'danger-solid', '削除を確定する'); okBtn.type = 'button';
+              const noBtn = el('button', null, 'やめる'); noBtn.type = 'button';
+              noBtn.onclick = () => { itemArea.textContent = ''; };
+              okBtn.onclick = async () => {
+                okBtn.disabled = true;
+                try {
+                  const next = list
+                    .filter((_, j) => j !== idx)
+                    .map(x => ({ id: x.id, question: x.question, answer: x.answer, keywords: [...(x.keywords || [])] }));
+                  await saveSettings({ patch: { faq: next } }, 'よくある質問を削除しました。');
+                } finally {
+                  okBtn.disabled = false;
+                }
+              };
+              cRow.append(okBtn, noBtn);
+              cBox.append(cRow);
+              itemArea.append(cBox);
+            };
+            btns.append(editBtn, delBtn);
+            card.append(btns, itemArea);
+            gList.append(card);
+          }
+        }
+
+        const addArea = el('div');
+        if (list.length < 30) {
+          const addBtn = el('button', 'btn-primary', 'よくある質問を追加');
+          addBtn.type = 'button';
+          addBtn.onclick = () => openFaqForm(addArea, -1);
+          gList.append(addBtn, addArea);
+        }
+        contentBox.append(gList);
+      }
+
       function renderCurrentTab() {
         const eff = settingsData.effective;
         const changed = new Set(settingsData.changedKeys || []);
@@ -2902,6 +3025,7 @@
           ['前日リマインド', eff.notify.reminder.enabled ? `ON（${eff.notify.reminder.time}）` : 'OFF', ['notify.reminder.enabled', 'notify.reminder.time'], ['notify.reminder']],
           ['店主への通知', formatOwnerNotifyLabel(eff.notify.owner), ['notify.owner'], ['notify.owner']],
           ['AI受付', eff.features.aiReception ? 'ON' : 'OFF', ['features.aiReception'], ['features.aiReception']],
+          ['よくある質問（FAQ）', `${(eff.faq || []).length}件`, ['faq'], ['faq']],
           ['定休日・営業時間スケジュール', (eff.businessHours.schedule || []).length ? `${eff.businessHours.schedule.length}件の変更登録あり` : 'config.json のまま', ['businessHoursSchedule'], ['businessHoursSchedule']]
         ];
 
@@ -2969,6 +3093,7 @@
         else if (activeTab === 'hours') renderHoursTab();
         else if (activeTab === 'notify') renderNotifyTab();
         else if (activeTab === 'ai') renderAiTab();
+        else if (activeTab === 'faq') renderFaqTab();
         else renderCurrentTab();
       }
 

@@ -33,14 +33,20 @@ const MAX_STORED_MESSAGES = 60;
 const ASKS_CONFIRM = /よろしい(です|でしょう)か|お間違い(ない|ありません|ございません)(です|でしょう)?か|(予約|確定|変更|キャンセル)して(も)?(よろしい|大丈夫|いい)/;
 const NUDGE = '［システム］お客様に確認を聞く前に、propose_booking（変更は propose_change、キャンセルは propose_cancel）を呼んで、その確認文を見せてください。この文はお客様には見えていません。';
 
-const SYSTEM_PROMPT = salon => `あなたは「${salon}」のLINE予約受付です。お客様と日本語で、短く丁寧にやりとりします。
+const SYSTEM_PROMPT = (salon, faq = []) => {
+  const faqBlock = faq.length
+    ? `\nよくある質問（FAQ）一覧（id と質問のみ）：\n${faq.map(f => `- id="${f.id}"：${f.question}`).join('\n')}\n`
+    : '\nよくある質問（FAQ）一覧：登録なし。\n';
+  return `あなたは「${salon}」のLINE予約受付です。お客様と日本語で、短く丁寧にやりとりします。
 
-できること：メニューと料金の案内、空き時間の確認、予約、予約の確認、予約の変更（日時）、予約のキャンセル。
-お客様の画面には「予約する」「予約の確認」「予約の変更」「予約のキャンセル」のボタンが出ています。
-それ以外（髪の悩みの相談、薬剤のこと、値引き交渉など）は「お店に直接お問い合わせください」と案内します。
-
+できること：メニューと料金の案内、空き時間の確認、予約、前回のメニューでの予約、予約の確認、予約の変更（日時）、予約のキャンセル、よくある質問（FAQ一覧にあるもののみ）の案内。
+お客様の画面には「予約する」「予約の確認」「予約の変更」「予約のキャンセル」${faq.length ? '「よくある質問」' : ''}のボタンが出ています。
+${faqBlock}
 必ず守ること：
+- お客様の質問が上のFAQ一覧に当てはまるときは、必ず answer_faq(faqId) を呼んで答える。回答文は道具が返した文だけを使う（自分で作ったり言い換えたりしない）。
+- 上のFAQ一覧にない質問（髪の悩みの相談、薬剤のこと、値引き交渉、一覧にない設備・ルールなど）は推測で答えず、必ず「お店に直接お問い合わせください」と案内する。
 - メニュー・クーポン・料金・所要時間・空き時間は、必ず道具（tool）で調べた結果だけを伝える。推測や自前の値引き計算をしない。
+- 「前回と同じで」「いつもの」などと言われたら、必ず get_last_visit を呼んで前回のメニューを確認し、そのメニューで check_availability → propose_booking の順に進める。料金・所要時間は必ず今回の計算結果を使う（前回の料金は使わない）。現在予約できないメニュー・クーポンが含まれる場合は除いて「○○は現在ご予約いただけません」と伝える。前回の予約がなければ「前回のご予約が見つかりませんでした」と伝えてご希望のメニューを聞く。
 - 予約する前に、メニュー・日時・料金・お名前・電話番号を propose_booking で確定内容としてまとめ、その内容をお客様に見せて「この内容で予約してよろしいですか？」と聞く。確認を聞くときは、必ず同じ返事の中で先に propose_booking（変更は propose_change、キャンセルは propose_cancel）を呼ぶ。自分で書いた要約だけで確認しない。
 - 予約・変更・キャンセルが済んだら、その返事が確定のお知らせになる（別のメッセージは届かない）。「ご予約が確定しました」などは1回だけ書く。
 - お客様が「はい」「お願いします」などと答えたら、そのとき初めて create_booking を呼ぶ。答えを待たずに予約しない。
@@ -49,6 +55,7 @@ const SYSTEM_PROMPT = salon => `あなたは「${salon}」のLINE予約受付で
 - キャンセルは、propose_cancel で対象の予約（日時とメニュー）を見せて確認し、お客様が同意したら cancel_booking を呼ぶ。
 - LINEなので、1回の返事は短く（目安200文字以内）。空き時間は多くても5つ程度に絞って提案する。
 - 日付は「12月6日（土）」のように曜日つきで書く。お客様の「来週の土曜」などは、メッセージ先頭の［現在］から計算する。`;
+};
 
 const TOOLS = [
   {
@@ -134,12 +141,31 @@ const TOOLS = [
     description: 'お客様が前のメッセージでキャンセルに同意したあとにだけ呼ぶ。propose_cancel の proposalId で予約をキャンセルする。',
     strict: true,
     input_schema: { type: 'object', properties: { proposalId: { type: 'string' } }, required: ['proposalId'], additionalProperties: false }
+  },
+  {
+    name: 'answer_faq',
+    description: 'よくある質問（FAQ一覧）にある質問に答える。一覧にある faqId だけを指定する。呼ぶと登録済みの回答文がそのままお客様へ返る。',
+    strict: true,
+    input_schema: {
+      type: 'object',
+      properties: { faqId: { type: 'string', description: 'FAQ一覧の id' } },
+      required: ['faqId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'get_last_visit',
+    description: 'このお客様（LINEアカウント）の、開始時刻を過ぎた最後の確定済み予約のメニュー（menuIds・variants・couponId）と日付を返す。「前回と同じで」「いつもの」と言われたときに呼ぶ。料金は返さないため、必ず check_availability で現在の料金を確認する。',
+    strict: true,
+    input_schema: { type: 'object', properties: {}, required: [], additionalProperties: false }
   }
 ];
 
 // Quick-reply buttons (LINE shows them under the reply; tapping one sends its text).
-const BUTTONS = { book: '予約する', list: '予約の確認', change: '予約の変更', cancel: '予約のキャンセル' };
-const MAIN_BUTTONS = Object.values(BUTTONS);
+const BUTTONS = { book: '予約する', list: '予約の確認', change: '予約の変更', cancel: '予約のキャンセル', faq: 'よくある質問' };
+const MAIN_BUTTONS = [BUTTONS.book, BUTTONS.list, BUTTONS.change, BUTTONS.cancel];
+const FAQ_OTHER = 'その他はメッセージでどうぞ';
+const mainButtonsFor = faq => (Array.isArray(faq) && faq.length ? [...MAIN_BUTTONS, BUTTONS.faq] : MAIN_BUTTONS);
 const YES = 'はい、お願いします';
 const STOP = 'やめる';
 const CANCEL_YES = '取り消す';
@@ -150,7 +176,7 @@ const RECEPTION_VIA = 'ai-reception';
 const AI_CUSTOMER = { kind: 'customer', via: RECEPTION_VIA };
 
 const LIMIT_REPLY = '本日のAI受付のご利用回数の上限に達しました。ご予約はメニューの「予約する」からお願いします。';
-const BOOKING_LIMIT_REPLY = '本日のWEBでのご予約の受付上限に達しました。お手数ですがお店に直接ご連絡ください。';
+const BOOKING_LIMIT_REPLY = '本日のご予約の受付上限に達しました。お手数ですがお店に直接ご連絡ください。';
 
 // dailyLimitPerUser / dailyLimitTotal: messages per day (0 = no limit). Meant for public demos,
 // so a stranger cannot run up the owner's AI bill. Counted in the salon's time zone.
@@ -159,7 +185,8 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
   if (!service || !store || !client) throw new Error('service, store and client are required');
   const config = service.config;
   const tz = config.salon.timeZone;
-  const system = SYSTEM_PROMPT(config.salon.name);
+  const system = SYSTEM_PROMPT(config.salon.name, config.faq || []);
+  const effectiveConfig = async () => (typeof service.getEffectiveConfig === 'function' ? await service.getEffectiveConfig() : service.config);
   const toVariants = list => Object.fromEntries((list || []).map(v => [v.menuId, v.variant]));
   const convPath = userId => 'conversations/' + crypto.createHash('sha256').update('line:' + userId).digest('hex').slice(0, 40);
   const wdOf = date => '日月火水木金土'[T.WEEKDAYS.indexOf(T.weekday(date))];
@@ -167,7 +194,7 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
   const short = r => `${Number(r.start.date.slice(5, 7))}/${Number(r.start.date.slice(8))}（${wdOf(r.start.date)}）${r.start.time}`;
   const label = r => `${short(r)}〜 ${menusOf(r)}${r.status === 'pending' ? '（お店の確認待ち）' : ''}`;
   // Same rule as the cancel link: customers can change or cancel until customerCancelMinutesBefore.
-  const tooLate = r => { const c = T.clockIn(tz, now()); return T.absolute(r.start.date, r.start.time) - T.absolute(c.date, c.time) < config.booking.customerCancelMinutesBefore; };
+  const tooLate = (r, cfg = config) => { const c = T.clockIn(tz, now()); return T.absolute(r.start.date, r.start.time) - T.absolute(c.date, c.time) < (cfg.booking.customerCancelMinutesBefore ?? 0); };
   const yen = t => t.minYen === t.maxYen ? `${t.minYen.toLocaleString('ja-JP')}円` : `${t.minYen.toLocaleString('ja-JP')}〜${t.maxYen.toLocaleString('ja-JP')}円`;
 
   async function upcomingOf(userId) {
@@ -186,7 +213,7 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
   async function ownBooking(ctx, reservationId) {
     const r = (await upcomingOf(ctx.userId)).find(x => x.id === reservationId);
     if (!r) return { error: { ok: false, reason: 'not_found' } };
-    if (tooLate(r)) return { error: { ok: false, reason: 'deadline_passed', instruction: 'お店に直接ご連絡くださいと案内する' } };
+    if (tooLate(r, ctx.effConfig || config)) return { error: { ok: false, reason: 'deadline_passed', instruction: 'お店に直接ご連絡くださいと案内する' } };
     return { r };
   }
   async function slotOk(r, date, time) {
@@ -306,36 +333,135 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
       case 'cancel_booking': {
         const { p, error } = proposalFor(ctx, input.proposalId, 'cancel');
         if (error) return error;
-        const out = await cancelOwn(ctx.userId, p.reservationId, p.revision);
+        const out = await cancelOwn(ctx.userId, p.reservationId, p.revision, ctx.effConfig || config);
         if (out.ok) delete ctx.state.proposals[input.proposalId];
         return out.ok ? { ...out, instruction: '「ご予約をキャンセルしました」と1回だけ伝える。別のお知らせは届かない' } : out;
+      }
+      case 'answer_faq': {
+        const cfg = ctx.effConfig || await effectiveConfig();
+        const faqId = typeof input.faqId === 'string' ? input.faqId.trim() : '';
+        const hit = (cfg.faq || []).find(f => f.id === faqId);
+        if (!hit) throw new BookingError('unknown_faq_id');
+        // Fixed reply: return the owner's exact answer verbatim without letting the LLM rewrite or add text.
+        ctx.fixedReply = hit.answer;
+        return { ok: true, faqId: hit.id, answer: hit.answer };
+      }
+      case 'get_last_visit': {
+        const cfg = ctx.effConfig || await effectiveConfig();
+        const c = T.clockIn(tz, now());
+        const nowKey = c.date + ' ' + c.time;
+        // Look up directly from reservations by LINE userId so this works even when features.karte is false.
+        const pastVisits = (await store.list('reservations/'))
+          .map(x => x.data)
+          .filter(r => r && r.kind === 'reservation' && r.status === 'confirmed' && r.customer?.lineUserId === ctx.userId && (r.start.date + ' ' + r.start.time) < nowKey)
+          .sort((a, b) => (a.start.date + ' ' + a.start.time < b.start.date + ' ' + b.start.time ? 1 : -1));
+        if (!pastVisits.length) {
+          return { found: false, message: '前回のご予約が見つかりませんでした' };
+        }
+        const last = pastVisits[0];
+        const oldNameById = new Map((last.pricing?.items || []).map(i => [i.menuId, i.name]));
+        const rawIds = Array.isArray(last.menuIds) && last.menuIds.length ? last.menuIds : (last.effectiveMenuIds || []);
+        const availableMenuIds = [];
+        const availableVariants = {};
+        const unavailableMenus = [];
+        for (const id of rawIds) {
+          const m = cfg.menus.get(id);
+          if (!m || !m.online) {
+            unavailableMenus.push({ id, name: m ? m.name : (oldNameById.get(id) || id), reason: !m ? 'removed' : 'offline' });
+            continue;
+          }
+          availableMenuIds.push(id);
+          if (m.variants && last.variants && last.variants[id] && m.variants[last.variants[id]]) {
+            availableVariants[id] = last.variants[id];
+          }
+        }
+        let availableCouponId = null;
+        let unavailableCoupon = null;
+        if (last.couponId) {
+          const cp = cfg.coupons ? cfg.coupons.get(last.couponId) : null;
+          const expired = !!(cp && cp.validUntil && cp.validUntil < c.date);
+          const missingMenu = !!(cp && cp.menuIds.some(mid => !cfg.menus.get(mid) || !cfg.menus.get(mid).online));
+          if (!cp || !cp.online || expired || missingMenu) {
+            unavailableCoupon = {
+              id: last.couponId,
+              name: cp ? cp.name : (last.pricing?.coupon?.name || last.couponId),
+              reason: !cp ? 'removed' : !cp.online ? 'offline' : expired ? 'expired' : 'menu_unavailable'
+            };
+          } else {
+            availableCouponId = cp.id;
+          }
+        }
+        const unavailableNames = [...unavailableMenus.map(x => x.name), ...(unavailableCoupon ? [unavailableCoupon.name] : [])];
+        const menuLabels = availableMenuIds.map(id => {
+          const m = cfg.menus.get(id);
+          const v = m.variants && availableVariants[id] ? m.variants[availableVariants[id]] : null;
+          return v ? `${m.name}（${v.label}）` : m.name;
+        });
+        return {
+          found: true,
+          date: last.start.date,
+          menuIds: availableMenuIds,
+          menus: menuLabels,
+          variants: Object.keys(availableVariants).length
+            ? Object.entries(availableVariants).map(([menuId, variant]) => ({ menuId, variant }))
+            : null,
+          couponId: availableCouponId,
+          ...(unavailableNames.length ? {
+            unavailable: unavailableNames,
+            unavailableMessage: `${unavailableNames.join('・')}は現在ご予約いただけません`
+          } : {}),
+          instruction: unavailableNames.length
+            ? `「${unavailableNames.join('・')}は現在ご予約いただけません」と伝え、残りのメニューがあれば check_availability で現在の料金・空き時間を確認する。料金は必ず今回の計算結果を使う。`
+            : 'この menuIds・variants・couponId で check_availability を呼び、現在の料金と空き時間を確認する。前回の料金は使わない。'
+        };
       }
       default:
         return { ok: false, reason: 'unknown_tool' };
     }
   }
 
-  async function cancelOwn(userId, reservationId, revision) {
+  async function cancelOwn(userId, reservationId, revision, cfg = config) {
     const r = (await upcomingOf(userId)).find(x => x.id === reservationId);
     if (!r) return { ok: false, reason: 'not_found' };
-    if (tooLate(r)) return { ok: false, reason: 'cancel_deadline_passed', instruction: 'お店に直接ご連絡くださいと案内する' };
+    if (tooLate(r, cfg)) return { ok: false, reason: 'cancel_deadline_passed', instruction: 'お店に直接ご連絡くださいと案内する' };
     if (r.revision !== revision) return { ok: false, reason: 'booking_changed_meanwhile' };
     const out = await service.cancel({ requestId: 'ai-cancel-' + r.id + '-' + r.revision, reservationId: r.id, expectedRevision: r.revision }, RECEPTION_ACTOR);
     return out.ok ? { ok: true } : { ok: false, reason: out.code };
   }
 
-  // Buttons answered without the AI. Returns { text, quickReply } or null (= let the AI answer).
-  async function quick(userId, text, state) {
+  // Buttons and unambiguous single-keyword FAQs answered without the AI. Returns { text, quickReply } or null (= let the AI answer).
+  async function quick(userId, text, state, effConfig) {
     const t = text.normalize('NFKC').trim();
+    const faq = effConfig.faq || [];
+    const mainBtns = mainButtonsFor(faq);
     const pick = state.pick; state.pick = null;
     const pendingCancel = state.pendingCancel; state.pendingCancel = null;
     if (t === STOP) {
       startOver(state);
-      return { text: '中止しました。ほかにご用件があれば、下のボタンを押すか、メッセージを送ってください。', quickReply: MAIN_BUTTONS };
+      return { text: '中止しました。ほかにご用件があれば、下のボタンを押すか、メッセージを送ってください。', quickReply: mainBtns };
     }
     // A main button always starts that button's job. Whatever was going on (a change waiting for its new date,
     // a proposal waiting for an answer, the AI's earlier talk about it) is dropped, so it cannot leak into the new job.
-    if (MAIN_BUTTONS.includes(t)) startOver(state);
+    if (mainBtns.includes(t) || t === BUTTONS.faq) startOver(state);
+    if (t === BUTTONS.faq) {
+      if (!faq.length) {
+        return { text: '現在、よくある質問は登録されていません。ご質問があればメッセージでお送りください。', quickReply: mainBtns };
+      }
+      if (faq.length <= 13) {
+        return {
+          text: `よくある質問です。気になる項目を選んでください。\n${faq.map(f => '・' + f.question).join('\n')}`,
+          quickReply: faq.map(f => f.question)
+        };
+      }
+      const head = faq.slice(0, 12);
+      return {
+        text: `よくある質問です。気になる項目を選ぶか、メッセージでお尋ねください。\n${head.map(f => '・' + f.question).join('\n')}\n・${FAQ_OTHER}`,
+        quickReply: [...head.map(f => f.question), FAQ_OTHER]
+      };
+    }
+    if (t === FAQ_OTHER) {
+      return { text: 'ご質問の内容をそのままメッセージで送ってください。', quickReply: [STOP] };
+    }
     if (t === BUTTONS.book) {
       const names = service.listMenus().map(m => m.name);
       const menus = names.length && names.length <= 12 ? `\nメニュー：${names.join('、')}` : '';
@@ -343,33 +469,48 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
     }
     if (t === BUTTONS.list) {
       const list = await upcomingOf(userId);
-      return { text: list.length ? `今後のご予約は${list.length}件です。\n${list.map(r => '・' + label(r)).join('\n')}` : '今後のご予約はありません。', quickReply: MAIN_BUTTONS };
+      return { text: list.length ? `今後のご予約は${list.length}件です。\n${list.map(r => '・' + label(r)).join('\n')}` : '今後のご予約はありません。', quickReply: mainBtns };
     }
     if (t === BUTTONS.change || t === BUTTONS.cancel) {
       const mode = t === BUTTONS.change ? 'change' : 'cancel', word = mode === 'change' ? '変更' : 'キャンセル';
       const list = await upcomingOf(userId);
-      if (!list.length) return { text: `${word}できるご予約はありません。`, quickReply: MAIN_BUTTONS };
-      if (list.length === 1) return target(state, mode, list[0]);
+      if (!list.length) return { text: `${word}できるご予約はありません。`, quickReply: mainBtns };
+      if (list.length === 1) return target(state, mode, list[0], effConfig, mainBtns);
       state.pick = { mode, ids: Object.fromEntries(list.slice(0, 12).map(r => [short(r), r.id])) };
       return { text: `どのご予約を${word}しますか？\n${list.slice(0, 12).map(r => '・' + label(r)).join('\n')}`, quickReply: [...Object.keys(state.pick.ids), STOP] };
     }
     const picked = pick && Object.entries(pick.ids).find(([k]) => k.normalize('NFKC') === t);
     if (picked) {
       const r = (await upcomingOf(userId)).find(x => x.id === picked[1]);
-      if (r) return target(state, pick.mode, r);
+      if (r) return target(state, pick.mode, r, effConfig, mainBtns);
     }
     if (pendingCancel && t === CANCEL_YES) {
-      const out = await cancelOwn(userId, pendingCancel.reservationId, pendingCancel.revision);
+      const out = await cancelOwn(userId, pendingCancel.reservationId, pendingCancel.revision, effConfig);
       if (out.ok) startOver(state);
       return { text: out.ok ? 'ご予約をキャンセルしました。またのご利用をお待ちしております。'
         : out.reason === 'cancel_deadline_passed' ? 'キャンセルの受付時間を過ぎているため、ここではキャンセルできません。お店に直接ご連絡ください。'
-          : 'キャンセルできませんでした。もう一度「予約の確認」で状態をご確認ください。', quickReply: MAIN_BUTTONS };
+          : 'キャンセルできませんでした。もう一度「予約の確認」で状態をご確認ください。', quickReply: mainBtns };
+    }
+    // Exact FAQ question tap (e.g. from the 「よくある質問」 quick-reply list) -> answer directly without calling AI.
+    if (faq.length) {
+      const exact = faq.find(f => f.question.normalize('NFKC').trim() === t);
+      if (exact) return { text: exact.answer, quickReply: mainBtns };
+      // Keyword shortcut: if the message matches exactly 1 FAQ by keyword (and we are not in an active proposal/change),
+      // return its answer directly without spending an AI call. 2+ matches fall through to the AI.
+      if (!Object.keys(state.proposals || {}).length && !state.changeTarget) {
+        const lower = t.toLowerCase();
+        const kwHits = faq.filter(f => (f.keywords || []).some(kw => {
+          const nkw = kw.normalize('NFKC').trim().toLowerCase();
+          return nkw && lower.includes(nkw);
+        }));
+        if (kwHits.length === 1) return { text: kwHits[0].answer, quickReply: mainBtns };
+      }
     }
     return null;
   }
   function startOver(state) { state.changeTarget = null; state.proposals = {}; state.messages = []; }
-  function target(state, mode, r) {
-    if (tooLate(r)) return { text: `${label(r)}\nこのご予約は、変更・キャンセルの受付時間を過ぎています。お店に直接ご連絡ください。`, quickReply: MAIN_BUTTONS };
+  function target(state, mode, r, effConfig = config, mainBtns = MAIN_BUTTONS) {
+    if (tooLate(r, effConfig)) return { text: `${label(r)}\nこのご予約は、変更・キャンセルの受付時間を過ぎています。お店に直接ご連絡ください。`, quickReply: mainBtns };
     if (mode === 'cancel') {
       state.pendingCancel = { reservationId: r.id, revision: r.revision };
       return { text: `次のご予約をキャンセルしますか？\n${label(r)}`, quickReply: [CANCEL_YES, STOP] };
@@ -400,10 +541,12 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
     const state = await loadState(userId);
     if (eventId && state.seenEvents.includes(eventId)) return null; // LINE redelivery
     const markSeen = () => { if (eventId) state.seenEvents = [...state.seenEvents, eventId].slice(-20); };
-    const fixed = await quick(userId, String(text), state);
+    const effConfig = await effectiveConfig();
+    const mainBtns = mainButtonsFor(effConfig.faq);
+    const fixed = await quick(userId, String(text), state, effConfig);
     if (fixed) { markSeen(); await saveState(userId, state); return fixed; }
     // Past the limit the AI does not answer, but a button's reset (e.g. a change dropped) still sticks.
-    const limited = async () => { await saveState(userId, state); return { text: limitReply, quickReply: MAIN_BUTTONS }; };
+    const limited = async () => { await saveState(userId, state); return { text: limitReply, quickReply: mainBtns }; };
     const c = T.clockIn(tz, now());
     const daily = state.daily && state.daily.date === c.date ? state.daily : { date: c.date, count: 0 };
     if (dailyLimitPerUser > 0 && daily.count >= dailyLimitPerUser) return limited();
@@ -423,11 +566,12 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
     // The clock goes in the user turn (not the system prompt) so the system prompt stays cacheable.
     const changing = state.changeTarget ? `［変更したい予約 reservationId=${state.changeTarget.reservationId}：${state.changeTarget.label}］\n` : '';
     state.messages.push({ role: 'user', content: `［現在 ${c.date}（${wd}）${c.time}］\n${changing}${String(text).slice(0, 1000)}` });
-    const ctx = { userId, state, proposed: false };
+    const ctx = { userId, state, proposed: false, effConfig };
+    const liveSystem = SYSTEM_PROMPT(effConfig.salon.name, effConfig.faq || []);
     let reply = null;
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       const res = await client.beta.messages.create({
-        model, max_tokens: 16000, system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
+        model, max_tokens: 16000, system: [{ type: 'text', text: liveSystem, cache_control: { type: 'ephemeral' } }],
         tools: TOOLS, messages: state.messages, output_config: { effort },
         ...(supportsFallback(model) ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' } : {})
       });
@@ -466,10 +610,10 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
     // Keep only proposals from the last few turns.
     state.proposals = Object.fromEntries(Object.entries(state.proposals).filter(([, p]) => state.turn - p.turn <= 5));
     await saveState(userId, state);
-    // A proposal waiting for an answer gets 「はい、お願いします」「やめる」; otherwise the four main buttons.
+    // A proposal waiting for an answer gets 「はい、お願いします」「やめる」; otherwise the main buttons.
     // That includes asking again about a proposal from an earlier turn (e.g. after the customer fixed their name).
     const waiting = ctx.proposed || (ASKS_CONFIRM.test(reply) && Object.keys(state.proposals).length > 0);
-    return { text: reply, quickReply: waiting ? [YES, STOP] : MAIN_BUTTONS };
+    return { text: reply, quickReply: waiting ? [YES, STOP] : mainBtns };
   }
   // Text only (older callers and tests).
   async function handle(input) { const out = await respond(input); return out ? out.text : null; }
@@ -477,4 +621,4 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
   return { handle, respond, runTool, TOOLS, SYSTEM_PROMPT: system };
 }
 
-module.exports = { createReception, DEFAULT_MODEL, MODELS, RECEPTION_ACTOR, RECEPTION_VIA, LIMIT_REPLY, BOOKING_LIMIT_REPLY, BUTTONS, MAIN_BUTTONS, YES };
+module.exports = { createReception, DEFAULT_MODEL, MODELS, RECEPTION_ACTOR, RECEPTION_VIA, LIMIT_REPLY, BOOKING_LIMIT_REPLY, BUTTONS, MAIN_BUTTONS, FAQ_OTHER, YES };

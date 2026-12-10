@@ -231,6 +231,6 @@ test('AI受付 returns the fixed Japanese limit message without letting the AI g
   await ai.respond({ userId: U, text: '12/9 12時カット 佐藤 080-1111-2222' });
   const out = await ai.respond({ userId: U, text: 'はい、お願いします' });
   assert.equal(out.text, BOOKING_LIMIT_REPLY);
-  assert.equal(out.text, '本日のWEBでのご予約の受付上限に達しました。お手数ですがお店に直接ご連絡ください。');
+  assert.equal(out.text, '本日のご予約の受付上限に達しました。お手数ですがお店に直接ご連絡ください。');
   assert.equal(calls, 3, 'stopped immediately without an extra LLM turn');
 });
