@@ -96,7 +96,7 @@ test('FAQ config validation rejects 31 items, >100 char question, >1000 char ans
   }), /重複/);
 });
 
-test('FAQ in AI受付: answer_faq returns exact answer verbatim; 1 keyword match skips AI; 2+ keyword matches call AI; unknown id errors', async () => {
+test('FAQ in AI受付: exact-match keyword shortcut skips AI; partial/booking/wheelchair messages call AI; answer_faq prepends exact answer verbatim with optional continuation; unknown id errors', async () => {
   const store = createMemoryStore();
   const svc = createBookingService({
     config: { ...sample, features: { ...sample.features, aiReception: true }, faq: SAMPLE_FAQ },
@@ -105,30 +105,58 @@ test('FAQ in AI受付: answer_faq returns exact answer verbatim; 1 keyword match
     cancelSecret: SECRET
   });
 
-  // 1) Single keyword match -> answers directly with ZERO AI calls!
+  // 1) Exact keyword match (with allowed punctuation/trailing words stripped) -> answers directly with ZERO AI calls!
   const zeroClient = fakeClaude([]);
   const aiZero = createReception({ service: svc, store, client: zeroClient, now: () => new Date('2026-12-01T00:00:00Z') });
-  const rKw1 = await aiZero.respond({ userId: USER_A, text: '駐車場' });
-  assert.equal(rKw1.text, SAMPLE_FAQ[0].answer);
-  assert.equal(zeroClient.requests.length, 0, 'single keyword match must not call AI');
-  assert.ok(rKw1.quickReply.includes('よくある質問'));
+  for (const msg of ['駐車場', '駐車場はありますか？', '駐車場について教えてください']) {
+    const res = await aiZero.respond({ userId: USER_A, text: msg });
+    assert.equal(res.text, SAMPLE_FAQ[0].answer, `expected shortcut for "${msg}"`);
+    assert.ok(res.quickReply.includes('よくある質問'));
+  }
+  assert.equal(zeroClient.requests.length, 0, 'exact keyword queries must not call AI');
 
-  // 2) Two keyword matches (parking + payment) -> calls AI; AI calls answer_faq -> exact answer returned with NO extra AI turn
-  const multiClient = fakeClaude([
+  // 2) Booking + FAQ in one message ("車で行きます。明日の10時にカットを予約したいです") -> MUST call AI, not shortcut!
+  //    AI calls answer_faq + returns continuation -> reply starts with exact FAQ answer + \n\n + continuation.
+  const comboClient = fakeClaude([
     req => {
       const sys = req.system[0].text;
       assert.match(sys, /id="parking"：駐車場はありますか/);
       assert.doesNotMatch(sys, /店舗前に1台分の駐車スペース/, 'system prompt contains only id and question, not answer');
+      assert.match(sys, /あなたの返答にはFAQの内容を一切書かない/);
       assert.match(sys, /お店に直接お問い合わせください/);
-      return toolUse('answer_faq', { faqId: 'payment' });
-    }
+      return toolUse('answer_faq', { faqId: 'parking' });
+    },
+    () => say('ご予約のご希望も承ります。明日の10:30〜カット（4,000円）で空きがございます。')
   ]);
-  const aiMulti = createReception({ service: svc, store, client: multiClient, now: () => new Date('2026-12-01T00:00:00Z') });
-  const rKw2 = await aiMulti.respond({ userId: USER_A, text: '駐車場と支払い方法を教えて' });
-  assert.equal(multiClient.requests.length, 1, 'stopped immediately via fixedReply without a 2nd AI turn');
-  assert.equal(rKw2.text, SAMPLE_FAQ[1].answer, 'returned exact configured answer verbatim');
+  const aiCombo = createReception({ service: svc, store, client: comboClient, now: () => new Date('2026-12-01T00:00:00Z') });
+  const rCombo = await aiCombo.respond({ userId: USER_A, text: '車で行きます。明日の10時にカットを予約したいです' });
+  assert.ok(comboClient.requests.length >= 1, 'booking + keyword sentence must call AI');
+  assert.equal(
+    rCombo.text,
+    `${SAMPLE_FAQ[0].answer}\n\nご予約のご希望も承ります。明日の10:30〜カット（4,000円）で空きがございます。`
+  );
+  assert.ok(rCombo.text.startsWith(SAMPLE_FAQ[0].answer));
 
-  // 3) Unknown faqId -> tool returns is_error: true & unknown_faq_id (never fabricates answer)
+  // 3) Partial keyword substring ("車いすでも入れますか" contains "車") -> MUST call AI, not shortcut!
+  const wheelchairClient = fakeClaude([
+    () => say('車いすでのご来店については、お店に直接お問い合わせください。')
+  ]);
+  const aiWheelchair = createReception({ service: svc, store, client: wheelchairClient, now: () => new Date('2026-12-01T00:00:00Z') });
+  const rWheel = await aiWheelchair.respond({ userId: USER_B, text: '車いすでも入れますか' });
+  assert.equal(wheelchairClient.requests.length, 1, 'partial substring "車" in "車いす" must call AI');
+  assert.equal(rWheel.text, '車いすでのご来店については、お店に直接お問い合わせください。');
+
+  // 4) answer_faq ONLY script (AI returns empty continuation) -> reply is exact FAQ answer verbatim (no extra text)
+  const faqOnlyClient = fakeClaude([
+    () => toolUse('answer_faq', { faqId: 'payment' }),
+    () => say('')
+  ]);
+  const aiFaqOnly = createReception({ service: svc, store, client: faqOnlyClient, now: () => new Date('2026-12-01T00:00:00Z') });
+  const rFaqOnly = await aiFaqOnly.respond({ userId: USER_A, text: '駐車場と支払い方法を教えて' });
+  assert.equal(faqOnlyClient.requests.length, 2);
+  assert.equal(rFaqOnly.text, SAMPLE_FAQ[1].answer, 'answer_faq only must return exact configured answer verbatim');
+
+  // 5) Unknown faqId -> tool returns is_error: true & unknown_faq_id (never fabricates answer)
   const errClient = fakeClaude([
     () => toolUse('answer_faq', { faqId: 'no_such_faq' }),
     req => {
@@ -339,7 +367,7 @@ test('FAQ added via settings API (settings/overrides) takes effect live in AI re
 
   // Send LINE webhook matching the newly added FAQ keyword -> answered immediately without AI!
   const raw = JSON.stringify({
-    events: [{ type: 'message', webhookEventId: 'ev-faq-1', replyToken: 'rt-faq-1', source: { type: 'user', userId: USER_A }, message: { type: 'text', text: '予約なしで行けますか？' } }]
+    events: [{ type: 'message', webhookEventId: 'ev-faq-1', replyToken: 'rt-faq-1', source: { type: 'user', userId: USER_A }, message: { type: 'text', text: '予約なしですか？' } }]
   });
   const sig = crypto.createHmac('sha256', LINE_SECRET).update(raw).digest('base64');
   const wh = await fetch(base + '/api/line/webhook', {

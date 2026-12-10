@@ -33,6 +33,18 @@ const MAX_STORED_MESSAGES = 60;
 const ASKS_CONFIRM = /よろしい(です|でしょう)か|お間違い(ない|ありません|ございません)(です|でしょう)?か|(予約|確定|変更|キャンセル)して(も)?(よろしい|大丈夫|いい)/;
 const NUDGE = '［システム］お客様に確認を聞く前に、propose_booking（変更は propose_change、キャンセルは propose_cancel）を呼んで、その確認文を見せてください。この文はお客様には見えていません。';
 
+const FAQ_TRAILING_WORDS = ['教えてください', 'ありますか', 'できますか', 'について', '教えて', 'ですか', 'ますか', 'って', 'は'];
+function normalizeFaqShortcutQuery(text) {
+  let s = String(text || '').normalize('NFKC').replace(/[\s？?！!。、]+/g, '').toLowerCase();
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const w of FAQ_TRAILING_WORDS) {
+      if (s.endsWith(w)) { s = s.slice(0, -w.length); changed = true; break; }
+    }
+  }
+  return s;
+}
+
 const SYSTEM_PROMPT = (salon, faq = []) => {
   const faqBlock = faq.length
     ? `\nよくある質問（FAQ）一覧（id と質問のみ）：\n${faq.map(f => `- id="${f.id}"：${f.question}`).join('\n')}\n`
@@ -43,7 +55,7 @@ const SYSTEM_PROMPT = (salon, faq = []) => {
 お客様の画面には「予約する」「予約の確認」「予約の変更」「予約のキャンセル」${faq.length ? '「よくある質問」' : ''}のボタンが出ています。
 ${faqBlock}
 必ず守ること：
-- お客様の質問が上のFAQ一覧に当てはまるときは、必ず answer_faq(faqId) を呼んで答える。回答文は道具が返した文だけを使う（自分で作ったり言い換えたりしない）。
+- お客様の質問が上のFAQ一覧に当てはまるときは、必ず answer_faq(faqId) を呼ぶ。FAQの回答文はシステムがそのまま先頭に出すため、あなたの返答にはFAQの内容を一切書かない（言い換えや要約も禁止）。予約の相談など他に伝えることがあるときだけ続きの文を書き、FAQだけで終わるときは空の返答にする。
 - 上のFAQ一覧にない質問（髪の悩みの相談、薬剤のこと、値引き交渉、一覧にない設備・ルールなど）は推測で答えず、必ず「お店に直接お問い合わせください」と案内する。
 - メニュー・クーポン・料金・所要時間・空き時間は、必ず道具（tool）で調べた結果だけを伝える。推測や自前の値引き計算をしない。
 - 「前回と同じで」「いつもの」などと言われたら、必ず get_last_visit を呼んで前回のメニューを確認し、そのメニューで check_availability → propose_booking の順に進める。料金・所要時間は必ず今回の計算結果を使う（前回の料金は使わない）。現在予約できないメニュー・クーポンが含まれる場合は除いて「○○は現在ご予約いただけません」と伝える。前回の予約がなければ「前回のご予約が見つかりませんでした」と伝えてご希望のメニューを聞く。
@@ -144,7 +156,7 @@ const TOOLS = [
   },
   {
     name: 'answer_faq',
-    description: 'よくある質問（FAQ一覧）にある質問に答える。一覧にある faqId だけを指定する。呼ぶと登録済みの回答文がそのままお客様へ返る。',
+    description: 'よくある質問（FAQ一覧）にある質問に答える。一覧にある faqId だけを指定する。登録済みの回答文はシステムがそのまま返答の先頭に出すため、AIの続きの文にはFAQの内容を書かない。',
     strict: true,
     input_schema: {
       type: 'object',
@@ -342,9 +354,15 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
         const faqId = typeof input.faqId === 'string' ? input.faqId.trim() : '';
         const hit = (cfg.faq || []).find(f => f.id === faqId);
         if (!hit) throw new BookingError('unknown_faq_id');
-        // Fixed reply: return the owner's exact answer verbatim without letting the LLM rewrite or add text.
-        ctx.fixedReply = hit.answer;
-        return { ok: true, faqId: hit.id, answer: hit.answer };
+        // System prepends the exact owner-authored answer verbatim; AI may add continuation (e.g. booking) after \n\n.
+        if (!Array.isArray(ctx.faqAnswers)) ctx.faqAnswers = [];
+        if (!ctx.faqAnswers.includes(hit.answer)) ctx.faqAnswers.push(hit.answer);
+        return {
+          ok: true,
+          faqId: hit.id,
+          deliveredVerbatim: true,
+          instruction: 'このFAQの回答文はシステムがそのまま先頭に出します。あなたの返答にはFAQの内容を一切書かないでください。予約など他に伝えることがなければ空文字だけを返し、続きがあるときだけその文を書いてください。'
+        };
       }
       case 'get_last_visit': {
         const cfg = ctx.effConfig || await effectiveConfig();
@@ -495,15 +513,17 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
     if (faq.length) {
       const exact = faq.find(f => f.question.normalize('NFKC').trim() === t);
       if (exact) return { text: exact.answer, quickReply: mainBtns };
-      // Keyword shortcut: if the message matches exactly 1 FAQ by keyword (and we are not in an active proposal/change),
-      // return its answer directly without spending an AI call. 2+ matches fall through to the AI.
+      // Keyword shortcut: only when the entire message (after stripping whitespace, punctuation, and common trailing
+      // question words) exactly equals one keyword of a single FAQ, and no booking proposal/change is in progress.
       if (!Object.keys(state.proposals || {}).length && !state.changeTarget) {
-        const lower = t.toLowerCase();
-        const kwHits = faq.filter(f => (f.keywords || []).some(kw => {
-          const nkw = kw.normalize('NFKC').trim().toLowerCase();
-          return nkw && lower.includes(nkw);
-        }));
-        if (kwHits.length === 1) return { text: kwHits[0].answer, quickReply: mainBtns };
+        const core = normalizeFaqShortcutQuery(t);
+        if (core) {
+          const kwHits = faq.filter(f => (f.keywords || []).some(kw => {
+            const nkw = kw.normalize('NFKC').trim().toLowerCase();
+            return nkw && core === nkw;
+          }));
+          if (kwHits.length === 1) return { text: kwHits[0].answer, quickReply: mainBtns };
+        }
       }
     }
     return null;
@@ -566,7 +586,7 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
     // The clock goes in the user turn (not the system prompt) so the system prompt stays cacheable.
     const changing = state.changeTarget ? `［変更したい予約 reservationId=${state.changeTarget.reservationId}：${state.changeTarget.label}］\n` : '';
     state.messages.push({ role: 'user', content: `［現在 ${c.date}（${wd}）${c.time}］\n${changing}${String(text).slice(0, 1000)}` });
-    const ctx = { userId, state, proposed: false, effConfig };
+    const ctx = { userId, state, proposed: false, effConfig, faqAnswers: [] };
     const liveSystem = SYSTEM_PROMPT(effConfig.salon.name, effConfig.faq || []);
     let reply = null;
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
@@ -589,6 +609,10 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
           reply = null;
           continue;
         }
+        // Keep history non-empty for future turns when AI returned empty text after answer_faq.
+        if (!reply && ctx.faqAnswers.length) {
+          state.messages[state.messages.length - 1] = { role: 'assistant', content: [{ type: 'text', text: ctx.faqAnswers.join('\n\n') }] };
+        }
         break;
       }
       const results = [];
@@ -604,6 +628,11 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
         state.messages.push({ role: 'assistant', content: [{ type: 'text', text: reply }] });
         break;
       }
+    }
+    if (ctx.faqAnswers.length) {
+      const faqText = ctx.faqAnswers.join('\n\n');
+      const cont = (reply || '').trim();
+      reply = (!cont || cont === faqText) ? faqText : `${faqText}\n\n${cont}`;
     }
     if (!reply) reply = '申し訳ありません、うまく受け付けられませんでした。もう一度お送りいただくか、お店に直接ご連絡ください。';
     markSeen();
