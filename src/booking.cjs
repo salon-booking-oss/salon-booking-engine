@@ -402,12 +402,22 @@ function createBookingService({
     const actor = actorOf(actorInput);
     if (kind !== 'cancel' && actor.kind !== 'store') fail('unauthorized_store_operation');
     const requestId = requestIdOf(input.requestId);
-    let cancelReason = null;
+    let requestedReason = null;
     if (kind === 'cancel' && actor.kind === 'store') {
-      cancelReason = input.reason === undefined || input.reason === null || input.reason === '' ? 'customer_request' : input.reason;
-      if (!['store', 'customer_request'].includes(cancelReason)) fail('invalid_cancel_reason');
+      requestedReason = input.reason === undefined || input.reason === null || input.reason === '' ? 'customer_request' : String(input.reason);
     }
-    const content = { reservationId: input.reservationId, expectedRevision: input.expectedRevision ?? null, by: actor.kind, ...(cancelReason ? { reason: cancelReason } : {}) };
+    let expectedStatus = null;
+    if (kind === 'cancel' && actor.kind === 'customer' && input.expectedStatus !== undefined && input.expectedStatus !== null && input.expectedStatus !== '') {
+      if (!ACTIVE.includes(input.expectedStatus)) fail('invalid_expected_status');
+      expectedStatus = input.expectedStatus;
+    }
+    const content = {
+      reservationId: input.reservationId,
+      expectedRevision: input.expectedRevision ?? null,
+      by: actor.kind,
+      ...(requestedReason ? { reason: requestedReason } : {}),
+      ...(expectedStatus ? { expectedStatus } : {})
+    };
     const events = [];
     const out = await store.runTransaction(async tx => {
       events.length = 0;
@@ -416,6 +426,13 @@ function createBookingService({
       const [cur, ovDoc] = await tx.getAll([resPath(String(content.reservationId)), OVERRIDES]);
       if (!cur.exists) fail(actor.kind === 'customer' ? 'forbidden' : 'reservation_not_found');
       const old = cur.data;
+      const { effConfig } = resolveEffective(ovDoc);
+      let cancelReason = null;
+      if (kind === 'cancel' && actor.kind === 'store') {
+        const validIds = (effConfig.booking.cancelReasons || []).map(x => x.id);
+        if (!validIds.includes(requestedReason)) fail('invalid_cancel_reason');
+        cancelReason = requestedReason;
+      }
       if (actor.kind === 'customer') {
         if (input.lineUserId) {
           if (!old.customer?.lineUserId || old.customer.lineUserId !== String(input.lineUserId)) fail('forbidden');
@@ -423,14 +440,40 @@ function createBookingService({
           fail('forbidden');
         }
       } else if (old.revision !== content.expectedRevision) {
-        return { ok: false, code: 'revision_conflict', currentRevision: old.revision };
+        return {
+          ok: false,
+          code: 'revision_conflict',
+          currentRevision: old.revision,
+          status: old.status,
+          ...(old.cancelReason ? { cancelReason: old.cancelReason } : {})
+        };
       }
       const allowed = { cancel: ACTIVE, approve: ['pending'], reject: ['pending'] }[kind];
-      if (!allowed.includes(old.status)) return { ok: false, code: 'invalid_status', status: old.status };
-      if (actor.kind === 'customer') {
-        const { effConfig } = resolveEffective(ovDoc);
-        const limit = effConfig.booking.customerCancelMinutesBefore ?? 0, c = clock();
-        if (T.absolute(old.start.date, old.start.time) - T.absolute(c.date, c.time) < limit) return { ok: false, code: 'cancel_deadline_passed' };
+      if (!allowed.includes(old.status)) {
+        return {
+          ok: false,
+          code: 'invalid_status',
+          status: old.status,
+          ...(old.cancelReason ? { cancelReason: old.cancelReason } : {})
+        };
+      }
+      if (kind === 'cancel' && actor.kind === 'customer') {
+        if (expectedStatus === 'pending' && old.status === 'confirmed') {
+          return {
+            ok: false,
+            code: 'already_confirmed',
+            status: old.status,
+            message: 'すでに確定しています。キャンセルの場合は通常のキャンセルになります。'
+          };
+        }
+        const isWithdraw = old.status === 'pending';
+        cancelReason = isWithdraw ? 'customer_withdrawn' : 'customer_request';
+        if (!isWithdraw) {
+          const limit = effConfig.booking.customerCancelMinutesBefore ?? 0, c = clock();
+          if (T.absolute(old.start.date, old.start.time) - T.absolute(c.date, c.time) < limit) {
+            return { ok: false, code: 'cancel_deadline_passed' };
+          }
+        }
       }
       const status = { cancel: 'cancelled', approve: 'confirmed', reject: 'rejected' }[kind];
       const frees = status !== 'confirmed';
@@ -443,7 +486,11 @@ function createBookingService({
       const next = { ...old, revision: old.revision + 1, status, approvalDeadline: null, ...(cancelReason ? { cancelReason } : {}), updatedAt: isoNow() };
       tx.set(resPath(old.id), next);
       if (frees) writeDays(tx, days, old.id, occupancyItem(old), null);
-      const result = { ok: true, reservation: view(next, actor) };
+      const result = {
+        ok: true,
+        reservation: view(next, actor),
+        ...(kind === 'cancel' && cancelReason === 'customer_withdrawn' ? { withdrawn: true } : {})
+      };
       tx.set(opPath(requestId), { requestId, kind, contentHash: r.hash, result, at: isoNow() });
       events.push({ type: { cancel: 'cancelled', approve: 'approved', reject: 'rejected' }[kind], reservation: next, actor, ...(cancelReason ? { cancelReason } : {}) });
       return { ...result, replayed: false };
@@ -629,7 +676,7 @@ function createBookingService({
       .sort((a, b) => (a.start.date + a.start.time < b.start.date + b.start.time ? -1 : 1))
       .map(r => ({
         ...view(r, { kind: 'customer' }),
-        canCancel: T.absolute(r.start.date, r.start.time) - nowAbs >= limit
+        canCancel: r.status === 'pending' ? true : (T.absolute(r.start.date, r.start.time) - nowAbs >= limit)
       }));
   }
 
@@ -1619,7 +1666,8 @@ function createBookingService({
           perPhone: cfg.booking.dailyLimits.perPhone,
           perEmail: cfg.booking.dailyLimits.perEmail,
           total: cfg.booking.dailyLimits.total
-        }
+        },
+        cancelReasons: JSON.parse(JSON.stringify(cfg.booking.cancelReasons || []))
       },
       notify: {
         owner: cfg.notify.owner,
@@ -1654,6 +1702,7 @@ function createBookingService({
           if (k in ov.booking.dailyLimits) keys.push('booking.dailyLimits.' + k);
         }
       }
+      if ('cancelReasons' in ov.booking) keys.push('booking.cancelReasons');
     }
     if (ov.notify) {
       if ('owner' in ov.notify) keys.push('notify.owner');
@@ -1692,6 +1741,9 @@ function createBookingService({
           if (out.booking.dailyLimits[k] === config.booking.dailyLimits[k]) delete out.booking.dailyLimits[k];
         }
         if (!pruneObj(out.booking.dailyLimits)) delete out.booking.dailyLimits;
+      }
+      if ('cancelReasons' in out.booking && canonical(out.booking.cancelReasons) === canonical(config.booking.cancelReasons || [])) {
+        delete out.booking.cancelReasons;
       }
       if (!pruneObj(out.booking)) delete out.booking;
     }
@@ -1827,6 +1879,7 @@ function createBookingService({
           else if (key === 'booking.dailyLimits.perPhone' && nextValues.booking?.dailyLimits) delete nextValues.booking.dailyLimits.perPhone;
           else if (key === 'booking.dailyLimits.perEmail' && nextValues.booking?.dailyLimits) delete nextValues.booking.dailyLimits.perEmail;
           else if (key === 'booking.dailyLimits.total' && nextValues.booking?.dailyLimits) delete nextValues.booking.dailyLimits.total;
+          else if (key === 'booking.cancelReasons' && nextValues.booking) delete nextValues.booking.cancelReasons;
         }
       }
 
@@ -1882,6 +1935,7 @@ function createBookingService({
           if (validatedPatch.booking.maxDaysAhead !== undefined) nextValues.booking.maxDaysAhead = validatedPatch.booking.maxDaysAhead;
           if (validatedPatch.booking.approval) nextValues.booking.approval = { ...(nextValues.booking.approval || {}), ...validatedPatch.booking.approval };
           if (validatedPatch.booking.dailyLimits) nextValues.booking.dailyLimits = { ...(nextValues.booking.dailyLimits || {}), ...validatedPatch.booking.dailyLimits };
+          if (validatedPatch.booking.cancelReasons !== undefined) nextValues.booking.cancelReasons = validatedPatch.booking.cancelReasons;
         }
         if (validatedPatch.notify) {
           nextValues.notify = nextValues.notify || {};

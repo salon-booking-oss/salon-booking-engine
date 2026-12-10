@@ -109,7 +109,16 @@ function ownerNoticeFor(event, { publicUrl = '' } = {}) {
     const before = p ? `変更前：${p.start.date} ${p.start.time}〜${p.end.time}\n` : '';
     return { subject: `【予約の変更】${head}`, text: `【予約の変更】\n${before}変更後：${when}\n${menuLine}${couponLine}\n${who}${adminLink}` };
   }
-  if (event.type === 'cancelled') return { subject: `【キャンセル】${head}`, text: `【キャンセル】\n${when}\n${menuLine}${couponLine}\n${who}${adminLink}` };
+  if (event.type === 'cancelled') {
+    const reason = event.cancelReason || r.cancelReason;
+    if (reason === 'customer_withdrawn') {
+      return {
+        subject: `【リクエスト取り下げ】${head}`,
+        text: `【リクエストが取り下げられました】\n${when}\n${menuLine}${couponLine}\n${who}${adminLink}`
+      };
+    }
+    return { subject: `【キャンセル】${head}`, text: `【キャンセル】\n${when}\n${menuLine}${couponLine}\n${who}${adminLink}` };
+  }
   return null;
 }
 // Text only (LINE).

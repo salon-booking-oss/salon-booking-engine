@@ -506,6 +506,10 @@
     state.salonName = biz.salonName || '';
     state.menus = biz.menus || [];
     state.coupons = biz.coupons || [];
+    state.cancelReasons = Array.isArray(biz.cancelReasons) && biz.cancelReasons.length ? biz.cancelReasons : [
+      { id: 'customer_request', label: 'お客様のご都合', customerMessage: 'ご予約のキャンセルを承りました。', notifyCustomer: true },
+      { id: 'store', label: '店舗都合', customerMessage: '店舗都合により、ご予約を取り消しました。ご迷惑をおかけし申し訳ありません。', notifyCustomer: true }
+    ];
     state.features = features || { karte: false };
 
     if (state.salonName) {
@@ -1227,7 +1231,7 @@
       addRow('料金', formatPrice(r.pricing));
       addRow('ご要望', r.note || '');
       if (r.status === 'cancelled' && r.cancelReason) {
-        addRow('キャンセル理由', r.cancelReason === 'store' ? '店舗都合' : 'お客様からのご依頼');
+        addRow('キャンセル理由', formatCancelReasonName(r.cancelReason));
       }
       body.append(dl);
 
@@ -1277,26 +1281,37 @@
           const box = el('div', 'inline-confirm');
           box.append(el('p', null, 'キャンセル理由を選んでください'));
           const radioName = 'cancel-reason-' + r.id;
-          const makeOpt = (val, text, checked) => {
+          const reasons = (state.cancelReasons && state.cancelReasons.length) ? state.cancelReasons : [
+            { id: 'customer_request', label: 'お客様のご都合', notifyCustomer: true },
+            { id: 'store', label: '店舗都合', notifyCustomer: true }
+          ];
+          const opts = [];
+          const hasDefault = reasons.some(x => x.id === 'customer_request');
+          for (let i = 0; i < reasons.length; i++) {
+            const item = reasons[i];
             const lb = document.createElement('label');
             const inp = document.createElement('input');
-            inp.type = 'radio'; inp.name = radioName; inp.value = val; inp.checked = checked;
-            lb.append(inp, document.createTextNode(text));
-            return { lb, inp };
-          };
-          const optCust = makeOpt('customer_request', 'お客様からのご依頼', true);
-          const optStore = makeOpt('store', '店舗都合', false);
+            inp.type = 'radio';
+            inp.name = radioName;
+            inp.value = item.id;
+            inp.checked = hasDefault ? item.id === 'customer_request' : i === 0;
+            const suffix = item.notifyCustomer ? '' : '（お客様に通知しない）';
+            lb.append(inp, document.createTextNode(item.label + suffix));
+            box.append(lb);
+            opts.push(inp);
+          }
           const row = el('div', 'panel-actions');
           const ok = el('button', 'danger-solid', 'キャンセルを確定する'); ok.type = 'button';
           const no = el('button', null, 'やめる'); no.type = 'button';
           no.onclick = () => { feedback.textContent = ''; };
           ok.onclick = async () => {
             ok.disabled = true;
-            const reason = optStore.inp.checked ? 'store' : 'customer_request';
+            const picked = opts.find(x => x.checked);
+            const reason = picked ? picked.value : 'customer_request';
             await runStatusAction(r, 'cancel', { reason }, feedback);
           };
           row.append(ok, no);
-          box.append(optCust.lb, optStore.lb, row);
+          box.append(row);
           feedback.append(box);
         };
         actions.append(cancelBtn);
@@ -1973,11 +1988,20 @@
     renderCustomerList(hasMore);
   }
 
+  function formatCancelReasonName(reasonId) {
+    if (!reasonId) return '';
+    if (reasonId === 'customer_withdrawn') return 'お客様が取り下げ';
+    const hit = (state.cancelReasons || []).find(x => x.id === reasonId);
+    if (hit) return hit.label;
+    if (reasonId === 'store') return '店舗都合';
+    if (reasonId === 'customer_request') return 'お客様のご都合';
+    return String(reasonId);
+  }
+
   function cancelReasonLabel(r) {
     if (r.status === 'rejected') return 'お断り';
     if (r.status !== 'cancelled') return '';
-    if (r.cancelReason === 'store') return 'キャンセル（店舗都合）';
-    if (r.cancelReason === 'customer_request') return 'キャンセル（お客様からのご依頼）';
+    if (r.cancelReason) return `キャンセル（${formatCancelReasonName(r.cancelReason)}）`;
     return 'キャンセル';
   }
 
@@ -2587,6 +2611,7 @@
         ['rules', '受付ルール'],
         ['hours', '定休日・営業時間'],
         ['notify', '通知'],
+        ['cancelReasons', '取消理由・文面'],
         ['ai', 'AI受付'],
         ['faq', 'よくある質問'],
         ['backup', 'バックアップ'],
@@ -2620,6 +2645,9 @@
             return false;
           }
           settingsData = out.settings;
+          if (Array.isArray(settingsData?.effective?.booking?.cancelReasons)) {
+            state.cancelReasons = settingsData.effective.booking.cancelReasons;
+          }
           statusBox.append(el('p', 'settings-ok', okMessage));
           renderTab();
           loadCalendar().catch(() => {});
@@ -3107,6 +3135,145 @@
         contentBox.append(gList);
       }
 
+      function renderCancelReasonsTab() {
+        const list = Array.isArray(settingsData.effective.booking.cancelReasons) ? settingsData.effective.booking.cancelReasons : [];
+        const REQUIRED = new Set(['customer_request', 'store']);
+
+        const gList = el('div', 'settings-group');
+        gList.append(
+          el('h3', null, `取消理由・お客様への文面（${list.length} / 10件）`),
+          el('p', 'note', '店主が予約を取り消すときに選ぶ理由と、お客様へ送る通知の見出し文面を設定できます。customer_request と store は削除できませんが、文面や通知の有無は変更できます。')
+        );
+
+        function openReasonForm(container, existingIndex) {
+          container.textContent = '';
+          const editing = existingIndex >= 0 ? list[existingIndex] : null;
+          const isRequired = !!(editing && REQUIRED.has(editing.id));
+          const ed = el('div', 'k-visit-editor');
+
+          const idIn = document.createElement('input');
+          idIn.type = 'text';
+          idIn.maxLength = 30;
+          idIn.value = editing ? editing.id : '';
+          idIn.placeholder = '例：weather（英小文字・数字・_、1〜30文字）';
+          if (isRequired) idIn.disabled = true;
+
+          const labelIn = document.createElement('input');
+          labelIn.type = 'text';
+          labelIn.maxLength = 40;
+          labelIn.value = editing ? editing.label : '';
+          labelIn.placeholder = '例：天候・災害';
+
+          const notifyLb = el('label', 'settings-check');
+          const notifyCb = document.createElement('input');
+          notifyCb.type = 'checkbox';
+          notifyCb.checked = editing ? !!editing.notifyCustomer : true;
+          notifyLb.append(notifyCb, document.createTextNode('お客様に取消通知を送る'));
+
+          const msgIn = document.createElement('textarea');
+          msgIn.rows = 3;
+          msgIn.maxLength = 200;
+          msgIn.value = editing ? (editing.customerMessage || '') : '';
+          msgIn.placeholder = 'お客様へ送る見出し文面（200文字以内・改行可）';
+
+          const syncMsg = () => { msgIn.disabled = !notifyCb.checked; };
+          notifyCb.addEventListener('change', syncMsg);
+          syncMsg();
+
+          const l0 = el('label', null, '理由ID（英小文字・数字・_、1〜30文字）'); l0.append(idIn);
+          const l1 = el('label', null, '表示名（40文字以内・必須）'); l1.append(labelIn);
+          const l2 = el('label', null, 'お客様への文面（200文字以内・改行可）'); l2.append(msgIn);
+
+          const row = el('div', 'panel-actions');
+          const saveBtn = el('button', 'btn-primary', editing ? 'この理由を更新' : 'この理由を追加'); saveBtn.type = 'button';
+          const cancelBtn = el('button', null, 'やめる'); cancelBtn.type = 'button';
+          cancelBtn.onclick = () => { container.textContent = ''; };
+          saveBtn.onclick = async () => {
+            const item = {
+              id: isRequired ? editing.id : idIn.value.trim(),
+              label: labelIn.value.trim(),
+              notifyCustomer: notifyCb.checked,
+              customerMessage: msgIn.value
+            };
+            const next = list.map(x => ({
+              id: x.id,
+              label: x.label,
+              customerMessage: x.customerMessage || '',
+              notifyCustomer: !!x.notifyCustomer
+            }));
+            if (editing) next[existingIndex] = item;
+            else next.push(item);
+            saveBtn.disabled = true;
+            try {
+              await saveSettings({ patch: { booking: { cancelReasons: next } } }, editing ? '取消理由を更新しました。' : '取消理由を追加しました。');
+            } finally {
+              saveBtn.disabled = false;
+            }
+          };
+          row.append(saveBtn, cancelBtn);
+          ed.append(l0, l1, notifyLb, l2, row);
+          container.append(ed);
+        }
+
+        for (let idx = 0; idx < list.length; idx++) {
+          const item = list[idx];
+          const card = el('div', 'settings-sched-card');
+          const titleLine = el('div');
+          titleLine.append(el('strong', null, `${item.label}（${item.id}）`));
+          if (REQUIRED.has(item.id)) titleLine.append(el('span', 'settings-badge', '必須'));
+          card.append(titleLine);
+          card.append(el('div', 'note', item.notifyCustomer ? 'お客様への通知：する' : 'お客様への通知：しない'));
+          if (item.customerMessage) {
+            const msgEl = el('div', 'note', `文面：${item.customerMessage}`);
+            msgEl.style.whiteSpace = 'pre-line';
+            card.append(msgEl);
+          }
+          const itemArea = el('div');
+          const btns = el('div', 'panel-actions');
+          const editBtn = el('button', null, '編集'); editBtn.type = 'button';
+          editBtn.onclick = () => openReasonForm(itemArea, idx);
+          btns.append(editBtn);
+          if (!REQUIRED.has(item.id)) {
+            const delBtn = el('button', 'danger', '削除'); delBtn.type = 'button';
+            delBtn.onclick = () => {
+              itemArea.textContent = '';
+              const cBox = el('div', 'inline-confirm');
+              cBox.append(el('p', null, `「${item.label}」を削除しますか？`));
+              const cRow = el('div', 'panel-actions');
+              const okBtn = el('button', 'danger-solid', '削除を確定する'); okBtn.type = 'button';
+              const noBtn = el('button', null, 'やめる'); noBtn.type = 'button';
+              noBtn.onclick = () => { itemArea.textContent = ''; };
+              okBtn.onclick = async () => {
+                okBtn.disabled = true;
+                try {
+                  const next = list
+                    .filter((_, j) => j !== idx)
+                    .map(x => ({ id: x.id, label: x.label, customerMessage: x.customerMessage || '', notifyCustomer: !!x.notifyCustomer }));
+                  await saveSettings({ patch: { booking: { cancelReasons: next } } }, '取消理由を削除しました。');
+                } finally {
+                  okBtn.disabled = false;
+                }
+              };
+              cRow.append(okBtn, noBtn);
+              cBox.append(cRow);
+              itemArea.append(cBox);
+            };
+            btns.append(delBtn);
+          }
+          card.append(btns, itemArea);
+          gList.append(card);
+        }
+
+        const addArea = el('div');
+        if (list.length < 10) {
+          const addBtn = el('button', 'btn-primary', '取消理由を追加');
+          addBtn.type = 'button';
+          addBtn.onclick = () => openReasonForm(addArea, -1);
+          gList.append(addBtn, addArea);
+        }
+        contentBox.append(gList);
+      }
+
       function renderCurrentTab() {
         const eff = settingsData.effective;
         const changed = new Set(settingsData.changedKeys || []);
@@ -3119,6 +3286,7 @@
           ['予約できる先の上限', `${eff.booking.maxDaysAhead}日先まで`, ['booking.maxDaysAhead'], ['booking.maxDaysAhead']],
           ['予約の承認制', eff.booking.approval.enabled ? 'ON（承認制）' : 'OFF（即時確定）', ['booking.approval.enabled'], ['booking.approval']],
           ['1日の予約上限', `電話 ${eff.booking.dailyLimits.perPhone} / メール ${eff.booking.dailyLimits.perEmail} / 全体 ${eff.booking.dailyLimits.total}`, ['booking.dailyLimits.perPhone', 'booking.dailyLimits.perEmail', 'booking.dailyLimits.total'], ['booking.dailyLimits']],
+          ['取消理由・文面', `${(eff.booking.cancelReasons || []).length}件`, ['booking.cancelReasons'], ['booking.cancelReasons']],
           ['お客様への通知', `LINE:${eff.notify.customer.line ? 'ON' : 'OFF'} / メール:${eff.notify.customer.email ? 'ON' : 'OFF'}`, ['notify.customer.line', 'notify.customer.email'], ['notify.customer']],
           ['前日リマインド', eff.notify.reminder.enabled ? `ON（${eff.notify.reminder.time}）` : 'OFF', ['notify.reminder.enabled', 'notify.reminder.time'], ['notify.reminder']],
           ['店主への通知', formatOwnerNotifyLabel(eff.notify.owner), ['notify.owner'], ['notify.owner']],
@@ -3398,6 +3566,7 @@
         if (activeTab === 'rules') renderRulesTab();
         else if (activeTab === 'hours') renderHoursTab();
         else if (activeTab === 'notify') renderNotifyTab();
+        else if (activeTab === 'cancelReasons') renderCancelReasonsTab();
         else if (activeTab === 'ai') renderAiTab();
         else if (activeTab === 'faq') renderFaqTab();
         else if (activeTab === 'backup') renderBackupTab();

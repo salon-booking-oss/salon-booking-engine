@@ -182,6 +182,7 @@ const mainButtonsFor = faq => (Array.isArray(faq) && faq.length ? [...MAIN_BUTTO
 const YES = 'はい、お願いします';
 const STOP = 'やめる';
 const CANCEL_YES = '取り消す';
+const WITHDRAW_YES = 'リクエストを取り下げる';
 
 const RECEPTION_ACTOR = { kind: 'store', staffId: 'ai-reception' };
 // Bookings made in the chat run with customer rules; `via` tells the server the AI already answered the customer.
@@ -223,10 +224,12 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
     if (p.turn >= ctx.state.turn) return { error: { ok: false, reason: 'customer_has_not_confirmed_yet', instruction: '確認内容をお客様に見せて、返事を待ってください。' } };
     return { p };
   }
-  async function ownBooking(ctx, reservationId) {
+  async function ownBooking(ctx, reservationId, { allowPendingPastDeadline = false } = {}) {
     const r = (await upcomingOf(ctx.userId)).find(x => x.id === reservationId);
     if (!r) return { error: { ok: false, reason: 'not_found' } };
-    if (tooLate(r, ctx.effConfig || config)) return { error: { ok: false, reason: 'deadline_passed', instruction: 'お店に直接ご連絡くださいと案内する' } };
+    if (!(allowPendingPastDeadline && r.status === 'pending') && tooLate(r, ctx.effConfig || config)) {
+      return { error: { ok: false, reason: 'deadline_passed', instruction: 'お店に直接ご連絡くださいと案内する' } };
+    }
     return { r };
   }
   async function slotOk(r, date, time) {
@@ -336,19 +339,22 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
         return { ok: true, instruction: '「ご予約の日時を変更しました」と新しい日時を1回だけ伝える。別のお知らせは届かない' };
       }
       case 'propose_cancel': {
-        const { r, error } = await ownBooking(ctx, input.reservationId);
+        const { r, error } = await ownBooking(ctx, input.reservationId, { allowPendingPastDeadline: true });
         if (error) return error;
         const id = 'p' + crypto.randomBytes(6).toString('hex');
         ctx.proposed = true;
-        ctx.state.proposals[id] = { kind: 'cancel', turn: ctx.state.turn, reservationId: r.id, revision: r.revision };
-        return { ok: true, proposalId: id, confirmation: `キャンセルするご予約：${label(r)}` };
+        ctx.state.proposals[id] = { kind: 'cancel', turn: ctx.state.turn, reservationId: r.id, revision: r.revision, expectedStatus: r.status };
+        const prefix = r.status === 'pending' ? '取り下げるリクエスト（お店の確認待ち）' : 'キャンセルするご予約';
+        return { ok: true, proposalId: id, confirmation: `${prefix}：${label(r)}` };
       }
       case 'cancel_booking': {
         const { p, error } = proposalFor(ctx, input.proposalId, 'cancel');
         if (error) return error;
-        const out = await cancelOwn(ctx.userId, p.reservationId, p.revision, ctx.effConfig || config);
+        const out = await cancelOwn(ctx.userId, p.reservationId, p.revision, ctx.effConfig || config, { expectedStatus: p.expectedStatus || null });
         if (out.ok) delete ctx.state.proposals[input.proposalId];
-        return out.ok ? { ...out, instruction: '「ご予約をキャンセルしました」と1回だけ伝える。別のお知らせは届かない' } : out;
+        return out.ok
+          ? { ...out, instruction: out.withdrawn ? '「ご予約リクエストを取り下げました」と1回だけ伝える。別のお知らせは届かない' : '「ご予約をキャンセルしました」と1回だけ伝える。別のお知らせは届かない' }
+          : out;
       }
       case 'answer_faq': {
         const cfg = ctx.effConfig || await effectiveConfig();
@@ -439,13 +445,23 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
     }
   }
 
-  async function cancelOwn(userId, reservationId, revision, cfg = config) {
+  async function cancelOwn(userId, reservationId, revision, cfg = config, { expectedStatus = null } = {}) {
     const r = (await upcomingOf(userId)).find(x => x.id === reservationId);
     if (!r) return { ok: false, reason: 'not_found' };
-    if (tooLate(r, cfg)) return { ok: false, reason: 'cancel_deadline_passed', instruction: 'お店に直接ご連絡くださいと案内する' };
+    if (expectedStatus === 'pending' && r.status === 'confirmed') {
+      return { ok: false, reason: 'already_confirmed', status: 'confirmed', instruction: 'すでに確定しているため、通常のキャンセルになることを案内する' };
+    }
+    if (r.status !== 'pending' && tooLate(r, cfg)) {
+      return { ok: false, reason: 'cancel_deadline_passed', instruction: 'お店に直接ご連絡くださいと案内する' };
+    }
     if (r.revision !== revision) return { ok: false, reason: 'booking_changed_meanwhile' };
-    const out = await service.cancel({ requestId: 'ai-cancel-' + r.id + '-' + r.revision, reservationId: r.id, expectedRevision: r.revision }, RECEPTION_ACTOR);
-    return out.ok ? { ok: true } : { ok: false, reason: out.code };
+    const out = await service.cancel({
+      requestId: 'ai-cancel-' + r.id + '-' + r.revision,
+      reservationId: r.id,
+      lineUserId: userId,
+      ...(expectedStatus ? { expectedStatus } : {})
+    }, AI_CUSTOMER);
+    return out.ok ? { ok: true, withdrawn: !!out.withdrawn } : { ok: false, reason: out.code, status: out.status };
   }
 
   // Buttons and unambiguous single-keyword FAQs answered without the AI. Returns { text, quickReply } or null (= let the AI answer).
@@ -503,12 +519,26 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
       const r = (await upcomingOf(userId)).find(x => x.id === picked[1]);
       if (r) return target(state, pick.mode, r, effConfig, mainBtns);
     }
-    if (pendingCancel && t === CANCEL_YES) {
-      const out = await cancelOwn(userId, pendingCancel.reservationId, pendingCancel.revision, effConfig);
+    if (pendingCancel && ((pendingCancel.expectedStatus === 'pending' && t === WITHDRAW_YES) || (pendingCancel.expectedStatus !== 'pending' && t === CANCEL_YES))) {
+      const out = await cancelOwn(userId, pendingCancel.reservationId, pendingCancel.revision, effConfig, { expectedStatus: pendingCancel.expectedStatus || null });
       if (out.ok) startOver(state);
-      return { text: out.ok ? 'ご予約をキャンセルしました。またのご利用をお待ちしております。'
-        : out.reason === 'cancel_deadline_passed' ? 'キャンセルの受付時間を過ぎているため、ここではキャンセルできません。お店に直接ご連絡ください。'
-          : 'キャンセルできませんでした。もう一度「予約の確認」で状態をご確認ください。', quickReply: mainBtns };
+      if (out.ok) {
+        return {
+          text: out.withdrawn
+            ? 'ご予約リクエストを取り下げました。またのご利用をお待ちしております。'
+            : 'ご予約をキャンセルしました。またのご利用をお待ちしております。',
+          quickReply: mainBtns
+        };
+      }
+      if (out.reason === 'already_confirmed') {
+        return { text: 'すでに確定しています。キャンセルの場合は通常のキャンセルになります。もう一度「予約のキャンセル」からお手続きください。', quickReply: mainBtns };
+      }
+      return {
+        text: out.reason === 'cancel_deadline_passed'
+          ? 'キャンセルの受付時間を過ぎているため、ここではキャンセルできません。お店に直接ご連絡ください。'
+          : 'キャンセルできませんでした。もう一度「予約の確認」で状態をご確認ください。',
+        quickReply: mainBtns
+      };
     }
     // Exact FAQ question tap (e.g. from the 「よくある質問」 quick-reply list) -> answer directly without calling AI.
     if (faq.length) {
@@ -531,9 +561,13 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
   }
   function startOver(state) { state.changeTarget = null; state.proposals = {}; state.messages = []; }
   function target(state, mode, r, effConfig = config, mainBtns = MAIN_BUTTONS) {
+    if (mode === 'cancel' && r.status === 'pending') {
+      state.pendingCancel = { reservationId: r.id, revision: r.revision, expectedStatus: 'pending' };
+      return { text: `次のリクエスト（お店の確認待ち）を取り下げますか？\n${label(r)}`, quickReply: [WITHDRAW_YES, STOP] };
+    }
     if (tooLate(r, effConfig)) return { text: `${label(r)}\nこのご予約は、変更・キャンセルの受付時間を過ぎています。お店に直接ご連絡ください。`, quickReply: mainBtns };
     if (mode === 'cancel') {
-      state.pendingCancel = { reservationId: r.id, revision: r.revision };
+      state.pendingCancel = { reservationId: r.id, revision: r.revision, expectedStatus: 'confirmed' };
       return { text: `次のご予約をキャンセルしますか？\n${label(r)}`, quickReply: [CANCEL_YES, STOP] };
     }
     state.changeTarget = { reservationId: r.id, label: label(r) };
@@ -651,4 +685,4 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
   return { handle, respond, runTool, TOOLS, SYSTEM_PROMPT: system };
 }
 
-module.exports = { createReception, DEFAULT_MODEL, MODELS, RECEPTION_ACTOR, RECEPTION_VIA, LIMIT_REPLY, BOOKING_LIMIT_REPLY, BUTTONS, MAIN_BUTTONS, FAQ_OTHER, YES };
+module.exports = { createReception, DEFAULT_MODEL, MODELS, RECEPTION_ACTOR, RECEPTION_VIA, LIMIT_REPLY, BOOKING_LIMIT_REPLY, BUTTONS, MAIN_BUTTONS, FAQ_OTHER, YES, CANCEL_YES, WITHDRAW_YES };

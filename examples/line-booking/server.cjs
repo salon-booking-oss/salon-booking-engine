@@ -347,7 +347,12 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     if (req.method === 'POST' && (m = p.match(/^\/api\/line\/my-reservations\/([\w-]+)\/cancel$/))) {
       const body = await readBody(req);
       const who = await line.verifyIdToken(body.lineIdToken);
-      const out = await svc.cancel({ requestId: body.requestId, reservationId: m[1], lineUserId: who.userId }, CUSTOMER);
+      const out = await svc.cancel({
+        requestId: body.requestId,
+        reservationId: m[1],
+        lineUserId: who.userId,
+        ...(body.expectedStatus ? { expectedStatus: body.expectedStatus } : {})
+      }, CUSTOMER);
       save();
       return send(res, out.ok ? 200 : 409, out);
     }
@@ -390,7 +395,12 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     }
     if (req.method === 'POST' && (m = p.match(/^\/api\/reservations\/([\w-]+)\/cancel$/))) {
       const body = await readBody(req);
-      const out = await svc.cancel({ requestId: body.requestId, reservationId: m[1], cancelToken: body.cancelToken }, CUSTOMER);
+      const out = await svc.cancel({
+        requestId: body.requestId,
+        reservationId: m[1],
+        cancelToken: body.cancelToken,
+        ...(body.expectedStatus ? { expectedStatus: body.expectedStatus } : {})
+      }, CUSTOMER);
       save();
       return send(res, out.ok ? 200 : 409, out);
     }
@@ -575,7 +585,10 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         return sendAdmin(out.ok ? 200 : 409, out);
       }
       if (req.method === 'GET' && p === '/api/admin/business-days') {
-        const days = await svc.listBusinessDays({ from: url.searchParams.get('from'), to: url.searchParams.get('to') }, STAFF);
+        const [days, effConfig] = await Promise.all([
+          svc.listBusinessDays({ from: url.searchParams.get('from'), to: url.searchParams.get('to') }, STAFF),
+          svc.getEffectiveConfig()
+        ]);
         return sendAdmin(200, {
           days,
           admin: svc.config.admin,
@@ -583,7 +596,8 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
           timeZone: svc.config.salon.timeZone,
           salonName: svc.config.salon.name,
           menus: svc.listMenus({ includeOffline: true }),
-          coupons: svc.listCoupons({ includeOffline: true })
+          coupons: svc.listCoupons({ includeOffline: true }),
+          cancelReasons: effConfig.booking.cancelReasons || []
         });
       }
       if (req.method === 'GET' && p === '/api/admin/reservations') {
