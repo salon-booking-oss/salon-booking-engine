@@ -266,7 +266,51 @@ function normalizeConfig(input) {
   const calEndMin = calEnd === '24:00' ? 1440 : T.toMinutes(calEnd);
   if (calEndMin <= T.toMinutes(calStart)) fail('invalid_config', 'admin.calendarEnd は admin.calendarStart より後の時刻にしてください');
   const admin = Object.freeze({ calendarStart: calStart, calendarEnd: calEnd });
-  return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, schedule, specialDays }, menus, coupons, rules, features, site, ai, notify, admin });
+  const faq = normalizeFaq(input.faq);
+  return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, schedule, specialDays }, menus, coupons, faq, rules, features, site, ai, notify, admin });
+}
+
+// FAQ for AI受付: up to 30 items, question <= 100 chars, answer <= 1,000 chars, unique id, optional keywords.
+function normalizeFaq(input) {
+  if (input === undefined || input === null) return Object.freeze([]);
+  if (!Array.isArray(input)) fail('invalid_config', 'faq は配列で書いてください');
+  if (input.length > 30) fail('invalid_config', 'faq は最大30件までです');
+  const seen = new Set();
+  const FAQ_KEYS = ['id', 'question', 'answer', 'keywords'];
+  const out = input.map((f, i) => {
+    const where = `faq[${i}]`;
+    if (!isObj(f)) fail('invalid_config', `${where} はオブジェクトで書いてください`);
+    for (const k of Object.keys(f)) {
+      if (!FAQ_KEYS.includes(k)) fail('invalid_config', `${where}.${k} は使えません（id / question / answer / keywords）`);
+    }
+    if (typeof f.id !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(f.id)) {
+      fail('invalid_config', `${where}.id は英数字・ハイフン・アンダースコア（1〜40文字）で書いてください`);
+    }
+    if (seen.has(f.id)) fail('invalid_config', `faq の id（${f.id}）が重複しています`);
+    seen.add(f.id);
+    const question = typeof f.question === 'string' ? f.question.trim() : '';
+    if (!question) fail('invalid_config', `faq.${f.id}.question（質問文）を書いてください`);
+    if ([...question].length > 100) fail('invalid_config', `faq.${f.id}.question は100文字以内で書いてください`);
+    const answer = typeof f.answer === 'string' ? f.answer.trim() : '';
+    if (!answer) fail('invalid_config', `faq.${f.id}.answer（回答文）を書いてください`);
+    if ([...answer].length > 1000) fail('invalid_config', `faq.${f.id}.answer は1,000文字以内で書いてください`);
+    let keywords = [];
+    if (f.keywords !== undefined && f.keywords !== null) {
+      if (!Array.isArray(f.keywords)) fail('invalid_config', `faq.${f.id}.keywords は文字列の配列で書いてください`);
+      if (f.keywords.length > 20) fail('invalid_config', `faq.${f.id}.keywords は20個までにしてください`);
+      const kwSet = new Set();
+      for (const raw of f.keywords) {
+        if (typeof raw !== 'string') fail('invalid_config', `faq.${f.id}.keywords は文字列の配列で書いてください`);
+        const kw = raw.trim();
+        if (!kw) continue;
+        if ([...kw].length > 40) fail('invalid_config', `faq.${f.id}.keywords の各キーワードは40文字以内にしてください`);
+        kwSet.add(kw);
+      }
+      keywords = [...kwSet];
+    }
+    return Object.freeze({ id: f.id, question, answer, keywords: Object.freeze(keywords) });
+  });
+  return Object.freeze(out);
 }
 
 function normalizeWeekly(weeklyIn, where = 'businessHours.weekly') {
@@ -311,7 +355,7 @@ function normalizeBusinessHoursSchedule(input) {
   return out;
 }
 
-const ALLOWED_OVERRIDE_TOP = ['booking', 'notify', 'features', 'businessHoursSchedule'];
+const ALLOWED_OVERRIDE_TOP = ['booking', 'notify', 'features', 'businessHoursSchedule', 'faq'];
 const ALLOWED_OVERRIDE_BOOKING = ['sameDay', 'customerCancelMinutesBefore', 'maxDaysAhead', 'approval', 'dailyLimits'];
 const ALLOWED_OVERRIDE_NOTIFY = ['owner', 'customer', 'reminder'];
 const ALLOWED_OVERRIDE_FEATURES = ['aiReception'];
@@ -433,6 +477,9 @@ function normalizeOverrides(input) {
     const sched = normalizeBusinessHoursSchedule(input.businessHoursSchedule);
     if (sched.length) out.businessHoursSchedule = sched;
   }
+  if (input.faq !== undefined) {
+    out.faq = normalizeFaq(input.faq).map(f => ({ id: f.id, question: f.question, answer: f.answer, keywords: [...f.keywords] }));
+  }
   return out;
 }
 
@@ -442,6 +489,7 @@ function applyConfigOverrides(rawConfig, overrideValues) {
   if (!Object.keys(ov).length) return normalizeConfig(rawConfig);
   const merged = {
     ...rawConfig,
+    ...(ov.faq !== undefined ? { faq: ov.faq } : {}),
     booking: {
       ...(rawConfig.booking || {}),
       ...(ov.booking ? {
@@ -552,6 +600,6 @@ function dayHours(config, date, extraSpecialDays = {}) {
 }
 
 module.exports = {
-  normalizeConfig, normalizeSpecialDays, normalizeBusinessHoursSchedule, normalizeOverrides,
+  normalizeConfig, normalizeSpecialDays, normalizeBusinessHoursSchedule, normalizeFaq, normalizeOverrides,
   applyConfigOverrides, businessHoursForDate, dayHours, DEFAULT_BOOKING
 };

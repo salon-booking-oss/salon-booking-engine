@@ -1117,6 +1117,7 @@ function createBookingService({
       features: {
         aiReception: cfg.features.aiReception
       },
+      faq: JSON.parse(JSON.stringify(cfg.faq || [])),
       businessHours: {
         weekly: JSON.parse(JSON.stringify(cfg.businessHours.weekly)),
         closedRules: JSON.parse(JSON.stringify(cfg.businessHours.closedRules)),
@@ -1154,6 +1155,7 @@ function createBookingService({
       }
     }
     if (ov.features && 'aiReception' in ov.features) keys.push('features.aiReception');
+    if ('faq' in ov) keys.push('faq');
     if (Array.isArray(ov.businessHoursSchedule) && ov.businessHoursSchedule.length) keys.push('businessHoursSchedule');
     return keys;
   }
@@ -1199,6 +1201,7 @@ function createBookingService({
       if (out.features.aiReception === config.features.aiReception) delete out.features.aiReception;
       if (!pruneObj(out.features)) delete out.features;
     }
+    if ('faq' in out && canonical(out.faq) === canonical(config.faq || [])) delete out.faq;
     if (Array.isArray(out.businessHoursSchedule) && !out.businessHoursSchedule.length) delete out.businessHoursSchedule;
     return out;
   }
@@ -1292,6 +1295,7 @@ function createBookingService({
       if (Array.isArray(resetKeys)) {
         for (const key of resetKeys) {
           if (key === 'businessHoursSchedule') delete nextValues.businessHoursSchedule;
+          else if (key === 'faq') delete nextValues.faq;
           else if (key === 'features.aiReception' && nextValues.features) delete nextValues.features.aiReception;
           else if (key === 'notify.owner' && nextValues.notify) delete nextValues.notify.owner;
           else if (key === 'notify.customer' && nextValues.notify) delete nextValues.notify.customer;
@@ -1378,6 +1382,9 @@ function createBookingService({
         }
         if (validatedPatch.businessHoursSchedule !== undefined) {
           nextValues.businessHoursSchedule = validatedPatch.businessHoursSchedule;
+        }
+        if (validatedPatch.faq !== undefined) {
+          nextValues.faq = validatedPatch.faq;
         }
       }
 
