@@ -74,8 +74,21 @@
   .detail-dl dt { font-size: .78rem; color: #666; }
   .detail-dl dd { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   .form-row { margin: 10px 0; }
-  .form-row > label { display: block; margin: 0 0 4px; font-size: .88rem; font-weight: 600; }
-  .form-row input[type=text], .form-row input[type=tel], .form-row input[type=email], .form-row input[type=date], .form-row input[type=number], .form-row select, .form-row textarea { width: 100%; font-size: 16px; }
+  .form-row > label { display: block; margin: 0 0 4px; font-size: .88rem; font-weight: 600; line-height: 1.3; }
+  .form-row input[type=text], .form-row input[type=tel], .form-row input[type=email], .form-row input[type=date], .form-row select, .form-row textarea { width: 100%; font-size: 16px; box-sizing: border-box; background-color: #fff; color: var(--ink); }
+  .form-row input[type=date] { -webkit-appearance: none; appearance: none; display: block; min-width: 0; height: 40px; min-height: 40px; padding: 8px 10px; line-height: 22px; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; background-color: #fff; }
+  .form-row select { height: 40px; min-height: 40px; padding: 8px 10px; line-height: 22px; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; background-color: #fff; }
+  .time-range-block { margin: 10px 0; }
+  .time-range-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); column-gap: 6px; align-items: end; }
+  .time-col { min-width: 0; }
+  .time-col > label { display: block; margin: 0 0 4px; font-size: .88rem; font-weight: 600; line-height: 1.3; }
+  .time-hm { display: flex; align-items: center; gap: 3px; min-width: 0; }
+  .time-hm select { flex: 1 1 0; min-width: 0; width: auto; height: 40px; min-height: 40px; padding: 8px 4px; line-height: 22px; font-size: 16px; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; background-color: #fff; color: var(--ink); text-align: center; }
+  .time-unit { flex: none; font-size: .8rem; color: #555; white-space: nowrap; }
+  .time-range-sep { height: 40px; display: flex; align-items: center; justify-content: center; font-weight: 600; color: #555; padding: 0 1px; }
+  .time-reset-row { display: flex; justify-content: flex-end; margin-top: 6px; }
+  .time-reset-row[hidden] { display: none; }
+  .btn-time-reset { padding: 4px 10px; font-size: .78rem; color: #444; background: #f5f5f2; border-color: #d6d6d0; }
   .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .menu-pick { border: 1px solid #e2e2dd; border-radius: 8px; padding: 8px; max-height: 220px; overflow: auto; background: #fafaf8; }
   .menu-opt { padding: 4px 0; border-bottom: 1px solid #efefe9; }
@@ -108,6 +121,7 @@
   .session-meta { font-size: .8rem; color: #666; margin-top: 2px; }
   @media (max-width: 480px) {
     main { padding: 8px; }
+    .modal-panel { padding: 12px; }
     button { padding: 7px 10px; font-size: .88rem; }
     .two-col { grid-template-columns: 1fr; }
   }
@@ -204,6 +218,7 @@
   </div>
 </div>
 
+<script src="admin-time.js"></script>
 <script>
 'use strict';
 (function () {
@@ -338,7 +353,7 @@
       invalid_menu_ids: 'メニューを1つ以上選んでください。',
       invalid_block: '個人予定の開始・終了時刻を確認してください（終了時刻は開始時刻より後）。',
       invalid_date: '日付を確認してください。',
-      invalid_duration_override: '所要時間は1以上の整数（分）で入力してください。',
+      invalid_duration_override: '終了時刻は開始時刻より後にしてください。',
       invalid_cancel_reason: 'キャンセル理由を選んでください。',
       excluded_combination: 'このメニューの組み合わせは一緒に選べません。',
       revision_conflict: '他の画面で変更されています。最新を読み込みます。',
@@ -808,25 +823,110 @@
   document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && !$('modalBackdrop').hidden) closeModal(); });
 
   // ---- Shared form helpers ----
-  function buildTimeSelect(selected, { minMinutes = 0, maxMinutes = 1440 - (state.slotMinutes || 10) } = {}) {
-    const sel = document.createElement('select');
-    const step = state.slotMinutes || 10;
-    for (let m = minMinutes; m <= maxMinutes; m += step) {
-      const t = toTime(m);
-      sel.append(new Option(t, t));
-    }
-    if (selected) {
-      if (![...sel.options].some(o => o.value === selected)) sel.append(new Option(selected, selected));
-      sel.value = selected;
-    }
-    return sel;
+  function insertSortedOption(sel, num, label) {
+    const val = String(num);
+    if ([...sel.options].some(o => o.value === val)) return;
+    const opt = new Option(label, val);
+    const before = [...sel.options].find(o => Number(o.value) > num);
+    if (before) sel.insertBefore(opt, before);
+    else sel.append(opt);
   }
 
-  function buildMenuPicker(initialMenuIds = [], initialVariants = {}) {
+  function createTimeWheel(selected, { onChange, ariaPrefix = '' } = {}) {
+    const step = state.slotMinutes || 10;
+    const maxMin = AdminTime.maxSelectableMinutes(step);
+    const parsedRaw = AdminTime.splitTime(selected);
+    const initMin = parsedRaw ? Math.max(0, Math.min(maxMin, parsedRaw.hour * 60 + parsedRaw.minute)) : Math.min(maxMin, 600);
+    const initParts = AdminTime.splitTime(AdminTime.toTime(initMin)) || { hour: 10, minute: 0 };
+
+    const hourSel = document.createElement('select');
+    const minSel = document.createElement('select');
+    if (ariaPrefix) {
+      hourSel.setAttribute('aria-label', ariaPrefix + ' 時');
+      minSel.setAttribute('aria-label', ariaPrefix + ' 分');
+    }
+
+    for (const h of AdminTime.hourOptions({
+      calendarStart: state.calStart,
+      calendarEnd: state.calEnd,
+      slotMinutes: step,
+      extraHour: initParts.hour
+    })) {
+      hourSel.append(new Option(AdminTime.pad2(h), String(h)));
+    }
+    for (const m of AdminTime.minuteOptions(step, initParts.minute)) {
+      minSel.append(new Option(AdminTime.pad2(m), String(m)));
+    }
+    hourSel.value = String(initParts.hour);
+    minSel.value = String(initParts.minute);
+
+    const wrap = el('div', 'time-hm');
+    wrap.append(hourSel, el('span', 'time-unit', '時'), minSel, el('span', 'time-unit', '分'));
+
+    const getValue = () => AdminTime.joinTime(Number(hourSel.value), Number(minSel.value));
+    const setValue = hhmm => {
+      const p = AdminTime.splitTime(hhmm);
+      if (!p) return;
+      const clamped = Math.max(0, Math.min(maxMin, p.hour * 60 + p.minute));
+      const cp = AdminTime.splitTime(AdminTime.toTime(clamped));
+      if (!cp) return;
+      insertSortedOption(hourSel, cp.hour, AdminTime.pad2(cp.hour));
+      insertSortedOption(minSel, cp.minute, AdminTime.pad2(cp.minute));
+      hourSel.value = String(cp.hour);
+      minSel.value = String(cp.minute);
+    };
+
+    if (onChange) {
+      hourSel.addEventListener('change', () => onChange(getValue()));
+      minSel.addEventListener('change', () => onChange(getValue()));
+    }
+    return { el: wrap, getValue, setValue };
+  }
+
+  function createTimeRangeRow({ startTime, endTime, showReset = false, onStartChange, onEndChange, onReset } = {}) {
+    const block = el('div', 'time-range-block');
+    const row = el('div', 'time-range-row');
+
+    const startWheel = createTimeWheel(startTime, { ariaPrefix: '開始時刻', onChange: onStartChange });
+    const endWheel = createTimeWheel(endTime, { ariaPrefix: '終了時刻', onChange: onEndChange });
+
+    const startCol = el('div', 'time-col');
+    startCol.append(el('label', null, '開始時刻'), startWheel.el);
+    const sep = el('div', 'time-range-sep', '〜');
+    sep.setAttribute('aria-hidden', 'true');
+    const endCol = el('div', 'time-col');
+    endCol.append(el('label', null, '終了時刻'), endWheel.el);
+
+    row.append(startCol, sep, endCol);
+    block.append(row);
+
+    let resetRow = null;
+    if (showReset) {
+      resetRow = el('div', 'time-reset-row');
+      resetRow.hidden = true;
+      const resetBtn = el('button', 'btn-time-reset', 'メニューの時間に戻す');
+      resetBtn.type = 'button';
+      resetBtn.onclick = () => { if (onReset) onReset(); };
+      resetRow.append(resetBtn);
+      block.append(resetRow);
+    }
+
+    return {
+      el: block,
+      getStart: startWheel.getValue,
+      setStart: startWheel.setValue,
+      getEnd: endWheel.getValue,
+      setEnd: endWheel.setValue,
+      setResetVisible: visible => { if (resetRow) resetRow.hidden = !visible; }
+    };
+  }
+
+  function buildMenuPicker(initialMenuIds = [], initialVariants = {}, { onChange } = {}) {
     const box = el('div', 'menu-pick');
     const selectedSet = new Set(initialMenuIds || []);
     const variants = { ...(initialVariants || {}) };
     const controls = [];
+    const notify = () => { if (onChange) onChange(); };
     for (const m of state.menus) {
       const wrap = el('div', 'menu-opt');
       const lb = document.createElement('label');
@@ -848,11 +948,23 @@
         }
         varSel.value = variants[m.id] || '';
         varSel.hidden = !cb.checked;
-        cb.addEventListener('change', () => { varSel.hidden = !cb.checked; });
+        cb.addEventListener('change', () => { varSel.hidden = !cb.checked; notify(); });
+        varSel.addEventListener('change', notify);
         wrap.append(varSel);
+      } else {
+        cb.addEventListener('change', notify);
       }
       controls.push({ id: m.id, cb, varSel });
       box.append(wrap);
+    }
+    function readSelected() {
+      const menuIds = [], outVariants = {};
+      for (const c of controls) {
+        if (!c.cb.checked) continue;
+        menuIds.push(c.id);
+        if (c.varSel && c.varSel.value) outVariants[c.id] = c.varSel.value;
+      }
+      return { menuIds, variants: Object.keys(outVariants).length ? outVariants : null };
     }
     function read() {
       const menuIds = [], outVariants = {};
@@ -867,7 +979,7 @@
       if (!menuIds.length) return { error: 'メニューを1つ以上選んでください。' };
       return { menuIds, variants: Object.keys(outVariants).length ? outVariants : null };
     }
-    return { box, read };
+    return { box, read, readSelected };
   }
 
   async function formatWarnings(warnings, targetDate) {
@@ -1073,30 +1185,74 @@
   // ---- Edit Reservation Modal ----
   function openEditReservationModal(r) {
     openModal('日時・メニューを変更', body => {
+      const step = state.slotMinutes || 10;
       const dateInput = document.createElement('input');
       dateInput.type = 'date';
       dateInput.value = r.start.date;
-      const timeSel = buildTimeSelect(r.start.time);
 
-      const dtRow = el('div', 'two-col');
+      const initMenuIds = r.menuIds || r.effectiveMenuIds || [];
+      const initVariants = r.variants || {};
+      const initStart = r.start.time;
+      const initEnd = r.end.date > r.start.date
+        ? AdminTime.toTime(AdminTime.maxSelectableMinutes(step))
+        : AdminTime.clampToSelectable(AdminTime.toMinutes(r.end.time), step);
+
+      let prevStart = initStart;
+      const initMenuDur = AdminTime.estimateMenuDuration(state.menus, initMenuIds, initVariants);
+      const initActualDur = AdminTime.toMinutes(initEnd) - AdminTime.toMinutes(initStart);
+      let manualEnd = !!(initMenuDur && initActualDur > 0 && initActualDur !== initMenuDur);
+
+      const currentMenuDuration = () => {
+        const sel = picker.readSelected();
+        return AdminTime.estimateMenuDuration(state.menus, sel.menuIds, sel.variants);
+      };
+
+      const timeRange = createTimeRangeRow({
+        startTime: initStart,
+        endTime: initEnd,
+        showReset: true,
+        onStartChange: nextStart => {
+          const nextEnd = AdminTime.shiftEndTime({
+            prevStart,
+            prevEnd: timeRange.getEnd(),
+            nextStart,
+            menuDuration: currentMenuDuration(),
+            manualEnd,
+            slotMinutes: step
+          });
+          if (nextEnd) timeRange.setEnd(nextEnd);
+          prevStart = nextStart;
+        },
+        onEndChange: () => {
+          manualEnd = true;
+          timeRange.setResetVisible(true);
+        },
+        onReset: () => {
+          manualEnd = false;
+          timeRange.setResetVisible(false);
+          const dur = currentMenuDuration();
+          if (dur) {
+            const nextEnd = AdminTime.computeEndTime(timeRange.getStart(), dur, step);
+            if (nextEnd) timeRange.setEnd(nextEnd);
+          }
+        }
+      });
+      timeRange.setResetVisible(manualEnd);
+
+      const picker = buildMenuPicker(initMenuIds, initVariants, {
+        onChange: () => {
+          if (manualEnd) return;
+          const dur = currentMenuDuration();
+          if (dur) {
+            const nextEnd = AdminTime.computeEndTime(timeRange.getStart(), dur, step);
+            if (nextEnd) timeRange.setEnd(nextEnd);
+          }
+        }
+      });
+
       const dWrap = el('div', 'form-row'); dWrap.append(el('label', null, '日付'), dateInput);
-      const tWrap = el('div', 'form-row'); tWrap.append(el('label', null, '開始時刻'), timeSel);
-      dtRow.append(dWrap, tWrap);
-      body.append(dtRow);
-
-      const picker = buildMenuPicker(r.menuIds || r.effectiveMenuIds || [], r.variants || {});
-      const mWrap = el('div', 'form-row');
-      mWrap.append(el('label', null, 'メニュー'), picker.box);
-      body.append(mWrap);
-
-      const durInput = document.createElement('input');
-      durInput.type = 'number';
-      durInput.min = String(state.slotMinutes || 10);
-      durInput.step = String(state.slotMinutes || 10);
-      durInput.placeholder = '空欄ならメニューから自動計算';
-      const durWrap = el('div', 'form-row');
-      durWrap.append(el('label', null, '所要時間を手で変える（分・任意）'), durInput);
-      body.append(durWrap);
+      const mWrap = el('div', 'form-row'); mWrap.append(el('label', null, 'メニュー'), picker.box);
+      body.append(dWrap, timeRange.el, mWrap);
 
       const feedback = el('div');
       body.append(feedback);
@@ -1118,22 +1274,26 @@
         if (picked.error) { feedback.append(el('p', 'error', picked.error)); return; }
         if (!dateInput.value) { feedback.append(el('p', 'error', '日付を選んでください。')); return; }
 
+        const startTime = timeRange.getStart();
+        const endTime = timeRange.getEnd();
+        const menuDur = AdminTime.estimateMenuDuration(state.menus, picked.menuIds, picked.variants);
+        const durCheck = AdminTime.computeDurationOverride({ startTime, endTime, menuDurationMinutes: menuDur });
+        if (!durCheck.ok) {
+          feedback.append(el('p', 'error', durCheck.error));
+          return;
+        }
+
         const payload = {
           requestId: (reuseReqId && pendingReqId) ? pendingReqId : rid(),
           expectedRevision: r.revision,
           date: dateInput.value,
-          time: timeSel.value,
+          time: startTime,
           menuIds: picked.menuIds,
           variants: picked.variants,
           force
         };
-        if (durInput.value.trim() !== '') {
-          const n = Number(durInput.value.trim());
-          if (!Number.isSafeInteger(n) || n <= 0) {
-            feedback.append(el('p', 'error', '所要時間は1以上の整数（分）で入力してください。'));
-            return;
-          }
-          payload.durationOverrideMinutes = n;
+        if (durCheck.durationOverrideMinutes !== undefined) {
+          payload.durationOverrideMinutes = durCheck.durationOverrideMinutes;
         }
         pendingReqId = payload.requestId;
         saveBtn.disabled = true;
@@ -1191,19 +1351,33 @@
       editBtn.onclick = () => {
         editArea.textContent = '';
         feedback.textContent = '';
+        const step = state.slotMinutes || 10;
         const titleInput = document.createElement('input');
         titleInput.type = 'text'; titleInput.maxLength = 80; titleInput.value = r.title || '';
         const dateInput = document.createElement('input');
         dateInput.type = 'date'; dateInput.value = r.start.date;
-        const startSel = buildTimeSelect(r.start.time);
-        const endSel = buildTimeSelect(r.end.time, { minMinutes: state.slotMinutes || 10 });
+        let prevStart = r.start.time;
+        const initEnd = r.end.date > r.start.date
+          ? AdminTime.toTime(AdminTime.maxSelectableMinutes(step))
+          : AdminTime.clampToSelectable(AdminTime.toMinutes(r.end.time), step);
+        const timeRange = createTimeRangeRow({
+          startTime: r.start.time,
+          endTime: initEnd,
+          onStartChange: nextStart => {
+            const nextEnd = AdminTime.shiftEndTime({
+              prevStart,
+              prevEnd: timeRange.getEnd(),
+              nextStart,
+              manualEnd: true,
+              slotMinutes: step
+            });
+            if (nextEnd) timeRange.setEnd(nextEnd);
+            prevStart = nextStart;
+          }
+        });
 
         const f1 = el('div', 'form-row'); f1.append(el('label', null, '題名'), titleInput);
         const f2 = el('div', 'form-row'); f2.append(el('label', null, '日付'), dateInput);
-        const row = el('div', 'two-col');
-        const f3 = el('div', 'form-row'); f3.append(el('label', null, '開始時刻'), startSel);
-        const f4 = el('div', 'form-row'); f4.append(el('label', null, '終了時刻'), endSel);
-        row.append(f3, f4);
 
         const saveBtn = el('button', 'btn-primary', '変更を保存');
         saveBtn.type = 'button';
@@ -1214,7 +1388,9 @@
         async function moveBlock({ reuse = false } = {}) {
           feedback.textContent = '';
           if (!dateInput.value) { feedback.append(el('p', 'error', '日付を選んでください。')); return; }
-          if (endSel.value <= startSel.value) { feedback.append(el('p', 'error', '終了時刻は開始時刻より後にしてください。')); return; }
+          const startVal = timeRange.getStart();
+          const endVal = timeRange.getEnd();
+          if (AdminTime.toMinutes(endVal) <= AdminTime.toMinutes(startVal)) { feedback.append(el('p', 'error', '終了時刻は開始時刻より後にしてください。')); return; }
           saveBtn.disabled = true;
           try {
             // 1. Always create the new block first so the slot is never lost if creation fails.
@@ -1222,7 +1398,7 @@
               createReqId = (reuse && createReqId) ? createReqId : rid();
               const created = await api('/api/admin/reservations', {
                 requestId: createReqId, kind: 'block',
-                date: dateInput.value, time: startSel.value, endTime: endSel.value,
+                date: dateInput.value, time: startVal, endTime: endVal,
                 title: titleInput.value.trim()
               });
               if (!created.ok) {
@@ -1254,7 +1430,7 @@
           }
         }
         saveBtn.onclick = () => moveBlock({ reuse: false });
-        editArea.append(f1, f2, row, saveBtn);
+        editArea.append(f1, f2, timeRange.el, saveBtn);
       };
       actions.append(editBtn);
 
@@ -1310,15 +1486,63 @@
   }
 
   function buildReservationForm(container, initDate, initTime) {
+    const step = state.slotMinutes || 10;
     const nameInput = document.createElement('input'); nameInput.type = 'text'; nameInput.maxLength = 40; nameInput.placeholder = '山田 太郎';
     const phoneInput = document.createElement('input'); phoneInput.type = 'tel'; phoneInput.maxLength = 40; phoneInput.placeholder = '090-1234-5678';
     const emailInput = document.createElement('input'); emailInput.type = 'email'; emailInput.maxLength = 254; emailInput.placeholder = '任意';
     const noteInput = document.createElement('textarea'); noteInput.rows = 2; noteInput.maxLength = 500;
     const dateInput = document.createElement('input'); dateInput.type = 'date'; dateInput.value = initDate;
-    const timeSel = buildTimeSelect(initTime);
-    const durInput = document.createElement('input');
-    durInput.type = 'number'; durInput.min = String(state.slotMinutes || 10); durInput.step = String(state.slotMinutes || 10);
-    durInput.placeholder = '空欄ならメニューから自動計算';
+
+    let prevStart = initTime;
+    let manualEnd = false;
+    const defaultEnd = AdminTime.computeEndTime(initTime, 60, step) || initTime;
+
+    const currentMenuDuration = () => {
+      const sel = picker.readSelected();
+      return AdminTime.estimateMenuDuration(state.menus, sel.menuIds, sel.variants);
+    };
+
+    const timeRange = createTimeRangeRow({
+      startTime: initTime,
+      endTime: defaultEnd,
+      showReset: true,
+      onStartChange: nextStart => {
+        const nextEnd = AdminTime.shiftEndTime({
+          prevStart,
+          prevEnd: timeRange.getEnd(),
+          nextStart,
+          menuDuration: currentMenuDuration(),
+          manualEnd,
+          slotMinutes: step
+        });
+        if (nextEnd) timeRange.setEnd(nextEnd);
+        prevStart = nextStart;
+      },
+      onEndChange: () => {
+        manualEnd = true;
+        timeRange.setResetVisible(true);
+      },
+      onReset: () => {
+        manualEnd = false;
+        timeRange.setResetVisible(false);
+        const dur = currentMenuDuration();
+        if (dur) {
+          const nextEnd = AdminTime.computeEndTime(timeRange.getStart(), dur, step);
+          if (nextEnd) timeRange.setEnd(nextEnd);
+        }
+      }
+    });
+
+    const picker = buildMenuPicker([], {}, {
+      onChange: () => {
+        if (manualEnd) return;
+        const dur = currentMenuDuration();
+        if (dur) {
+          const nextEnd = AdminTime.computeEndTime(timeRange.getStart(), dur, step);
+          if (nextEnd) timeRange.setEnd(nextEnd);
+        }
+      }
+    });
 
     // Karte customer lookup when karte feature is enabled
     if (state.features.karte) {
@@ -1355,20 +1579,13 @@
       container.append(kp);
     }
 
-    const dtRow = el('div', 'two-col');
     const rDate = el('div', 'form-row'); rDate.append(el('label', null, '日付'), dateInput);
-    const rTime = el('div', 'form-row'); rTime.append(el('label', null, '開始時刻'), timeSel);
-    dtRow.append(rDate, rTime);
-    container.append(dtRow);
-
     const rName = el('div', 'form-row'); rName.append(el('label', null, 'お名前（必須）'), nameInput);
     const rPhone = el('div', 'form-row'); rPhone.append(el('label', null, '電話番号（必須）'), phoneInput);
     const rEmail = el('div', 'form-row'); rEmail.append(el('label', null, 'メールアドレス（任意）'), emailInput);
-    const picker = buildMenuPicker([], {});
     const rMenu = el('div', 'form-row'); rMenu.append(el('label', null, 'メニュー（必須）'), picker.box);
-    const rDur = el('div', 'form-row'); rDur.append(el('label', null, '所要時間を手で変える（分・任意）'), durInput);
     const rNote = el('div', 'form-row'); rNote.append(el('label', null, 'ご要望（任意）'), noteInput);
-    container.append(rName, rPhone, rEmail, rMenu, rDur, rNote);
+    container.append(rDate, timeRange.el, rName, rPhone, rEmail, rMenu, rNote);
 
     const feedback = el('div');
     container.append(feedback);
@@ -1389,26 +1606,30 @@
       const picked = picker.read();
       if (picked.error) { feedback.append(el('p', 'error', picked.error)); return; }
 
+      const startTime = timeRange.getStart();
+      const endTime = timeRange.getEnd();
+      const menuDur = AdminTime.estimateMenuDuration(state.menus, picked.menuIds, picked.variants);
+      const durCheck = AdminTime.computeDurationOverride({ startTime, endTime, menuDurationMinutes: menuDur });
+      if (!durCheck.ok) {
+        feedback.append(el('p', 'error', durCheck.error));
+        return;
+      }
+
       const customer = { name: nameInput.value.trim(), phone: phoneInput.value.trim() };
       if (emailInput.value.trim()) customer.email = emailInput.value.trim();
 
       const payload = {
         requestId: (reuseReqId && pendingReqId) ? pendingReqId : rid(),
         date: dateInput.value,
-        time: timeSel.value,
+        time: startTime,
         menuIds: picked.menuIds,
         variants: picked.variants,
         customer,
         note: noteInput.value.trim() || null,
         force
       };
-      if (durInput.value.trim() !== '') {
-        const n = Number(durInput.value.trim());
-        if (!Number.isSafeInteger(n) || n <= 0) {
-          feedback.append(el('p', 'error', '所要時間は1以上の整数（分）で入力してください。'));
-          return;
-        }
-        payload.durationOverrideMinutes = n;
+      if (durCheck.durationOverrideMinutes !== undefined) {
+        payload.durationOverrideMinutes = durCheck.durationOverrideMinutes;
       }
       pendingReqId = payload.requestId;
       saveBtn.disabled = true;
@@ -1440,20 +1661,30 @@
   }
 
   function buildBlockForm(container, initDate, initTime) {
+    const step = state.slotMinutes || 10;
     const titleInput = document.createElement('input'); titleInput.type = 'text'; titleInput.maxLength = 80; titleInput.placeholder = '休憩・買い出しなど';
     const dateInput = document.createElement('input'); dateInput.type = 'date'; dateInput.value = initDate;
-    const startSel = buildTimeSelect(initTime);
-    const step = state.slotMinutes || 10;
-    const defaultEndMin = Math.min(1440 - step, toMin(initTime) + 60);
-    const endSel = buildTimeSelect(toTime(defaultEndMin), { minMinutes: step });
+    let prevStart = initTime;
+    const defaultEnd = AdminTime.computeEndTime(initTime, 60, step) || initTime;
+    const timeRange = createTimeRangeRow({
+      startTime: initTime,
+      endTime: defaultEnd,
+      onStartChange: nextStart => {
+        const nextEnd = AdminTime.shiftEndTime({
+          prevStart,
+          prevEnd: timeRange.getEnd(),
+          nextStart,
+          manualEnd: true,
+          slotMinutes: step
+        });
+        if (nextEnd) timeRange.setEnd(nextEnd);
+        prevStart = nextStart;
+      }
+    });
 
     const rTitle = el('div', 'form-row'); rTitle.append(el('label', null, '題名'), titleInput);
     const rDate = el('div', 'form-row'); rDate.append(el('label', null, '日付'), dateInput);
-    const row = el('div', 'two-col');
-    const rStart = el('div', 'form-row'); rStart.append(el('label', null, '開始時刻'), startSel);
-    const rEnd = el('div', 'form-row'); rEnd.append(el('label', null, '終了時刻'), endSel);
-    row.append(rStart, rEnd);
-    container.append(rTitle, rDate, row);
+    container.append(rTitle, rDate, timeRange.el);
 
     const feedback = el('div');
     container.append(feedback);
@@ -1469,13 +1700,15 @@
     async function submit({ reuseReqId = false } = {}) {
       feedback.textContent = '';
       if (!dateInput.value) { feedback.append(el('p', 'error', '日付を選んでください。')); return; }
-      if (endSel.value <= startSel.value) { feedback.append(el('p', 'error', '終了時刻は開始時刻より後にしてください。')); return; }
+      const startVal = timeRange.getStart();
+      const endVal = timeRange.getEnd();
+      if (AdminTime.toMinutes(endVal) <= AdminTime.toMinutes(startVal)) { feedback.append(el('p', 'error', '終了時刻は開始時刻より後にしてください。')); return; }
       const payload = {
         requestId: (reuseReqId && pendingReqId) ? pendingReqId : rid(),
         kind: 'block',
         date: dateInput.value,
-        time: startSel.value,
-        endTime: endSel.value,
+        time: startVal,
+        endTime: endVal,
         title: titleInput.value.trim()
       };
       pendingReqId = payload.requestId;
