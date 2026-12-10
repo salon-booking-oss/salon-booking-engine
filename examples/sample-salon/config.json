@@ -47,6 +47,11 @@
     "approval": {
       "enabled": false,
       "autoConfirmMinutesBefore": 60
+    },
+    "dailyLimits": {
+      "perPhone": 3,
+      "perEmail": 3,
+      "total": 30
     }
   },
   "businessHours": {

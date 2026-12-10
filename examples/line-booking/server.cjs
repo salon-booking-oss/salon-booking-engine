@@ -236,7 +236,10 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       }
       const out = await svc.create({ requestId: body.requestId, menuIds: body.menuIds, variants: body.variants, date: body.date, time: body.time, customer, note: body.note }, CUSTOMER);
       save();
-      if (!out.ok) return send(res, 409, { ok: false, code: out.code, reasons: out.evaluation?.reasons || [] });
+      if (!out.ok) {
+        if (out.code === 'daily_limit_reached') return send(res, 429, { ok: false, code: 'daily_limit_reached' });
+        return send(res, 409, { ok: false, code: out.code, reasons: out.evaluation?.reasons || [] });
+      }
       const base = (env.PUBLIC_URL || ('https://' + req.headers.host)).replace(/\/$/, '');
       return send(res, 200, { ok: true, reservation: out.reservation,
         cancelUrl: `${base}/cancel.html#id=${encodeURIComponent(out.reservation.id)}&token=${encodeURIComponent(out.cancelToken)}` });
