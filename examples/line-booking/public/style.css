@@ -98,6 +98,9 @@ body.booking { --accent: #234f43; --accent-soft: color-mix(in srgb, var(--accent
 .booking .cancel-policy p { font-size: 13px; margin: 0; }
 .booking .policy-check { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; }
 .booking .policy-check input { width: 22px; min-height: 22px; height: 22px; flex: none; }
+.booking .remember-field { margin: 14px 0 6px; }
+.booking .remember-hint { margin: 4px 0 0 30px; font-size: 12px; }
+.booking .remember-clear { min-height: 36px; margin: 8px 0 0 30px; padding: 4px 10px; font-size: 13px; color: #555; border-color: #bbb; }
 .booking .actions { display: flex; gap: 12px; margin-top: 24px; }
 .booking .actions button { padding: 12px 18px; }
 .booking .actions .btn { flex: 1; }
