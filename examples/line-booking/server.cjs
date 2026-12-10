@@ -403,7 +403,19 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       }
       const STAFF = { kind: 'store', staffId: 'admin' };
       if (req.method === 'GET' && p === '/api/admin/features') return sendAdmin(200, { ...svc.config.features, aiReceptionRunning: !!reception });
-      if (req.method === 'GET' && p === '/api/admin/customers') return sendAdmin(200, await svc.searchCustomers({ query: url.searchParams.get('q') || '' }, STAFF));
+      if (req.method === 'GET' && p === '/api/admin/customers') {
+        const limitParam = url.searchParams.get('limit');
+        const offsetParam = url.searchParams.get('offset');
+        return sendAdmin(200, await svc.searchCustomers({
+          query: url.searchParams.get('q') || '',
+          ...(limitParam !== null ? { limit: Number(limitParam) } : {}),
+          ...(offsetParam !== null ? { offset: Number(offsetParam) } : {})
+        }, STAFF));
+      }
+      if (req.method === 'POST' && p === '/api/admin/customers') {
+        const out = await svc.createCustomer(await readBody(req), STAFF); save();
+        return sendAdmin(out.ok ? 200 : 409, out);
+      }
       if (req.method === 'GET' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)$/))) {
         const c = await svc.getCustomer(m[1], STAFF);
         return c ? sendAdmin(200, c) : sendAdmin(404, { code: 'customer_not_found' });
@@ -414,6 +426,18 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       }
       if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/profile$/))) {
         const out = await svc.setCustomerProfileNote({ ...(await readBody(req)), customerId: m[1] }, STAFF); save();
+        return sendAdmin(out.ok ? 200 : 409, out);
+      }
+      if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/visits\/([\w-]+)$/))) {
+        const out = await svc.setCustomerVisitRecord({ ...(await readBody(req)), customerId: m[1], reservationId: m[2] }, STAFF); save();
+        return sendAdmin(out.ok ? 200 : 409, out);
+      }
+      if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/merge$/))) {
+        const out = await svc.mergeCustomers({ ...(await readBody(req)), targetId: m[1] }, STAFF); save();
+        return sendAdmin(out.ok ? 200 : 409, out);
+      }
+      if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/delete$/))) {
+        const out = await svc.deleteCustomer({ ...(await readBody(req)), customerId: m[1] }, STAFF); save();
         return sendAdmin(out.ok ? 200 : 409, out);
       }
       if (req.method === 'GET' && p === '/api/admin/business-days') {

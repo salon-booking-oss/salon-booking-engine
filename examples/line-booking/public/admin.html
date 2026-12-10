@@ -113,6 +113,32 @@
   .status-pill.cancelled, .status-pill.rejected { background: #eee; color: #555; }
   .r { padding: 10px 0; border-bottom: 1px solid #eee; }
   #karte textarea, #karte input { width: 100%; margin-top: 4px; }
+  .karte-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .karte-head h2 { margin: 0; }
+  .karte-search-row { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; }
+  .karte-search-row input { flex: 1; min-width: 0; margin-top: 0; }
+  .karte-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+  .karte-stats { margin: 6px 0 8px; padding: 8px 10px; background: #fafaf8; border: 1px solid #e6e6e0; border-radius: 6px; font-size: .9rem; }
+  .k-before-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0 12px; }
+  .k-before-row input { width: auto; flex: 1; min-width: 140px; max-width: 240px; margin-top: 0; }
+  .k-visit-card { padding: 10px 0; border-bottom: 1px solid #eee; }
+  .k-visit-card:last-child { border-bottom: 0; }
+  .k-visit-cancelled { opacity: .62; }
+  .k-visit-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+  .k-visit-title { font-weight: 700; font-size: .92rem; }
+  .k-visit-meta { font-size: .86rem; color: #444; margin: 4px 0 0; white-space: pre-line; }
+  .k-visit-preview { margin-top: 6px; padding: 6px 8px; background: #f8f9fa; border-left: 3px solid #88a; border-radius: 4px; font-size: .85rem; white-space: pre-line; }
+  .k-visit-editor { margin-top: 8px; padding: 10px; border: 1px solid #ddd; border-radius: 8px; background: #fcfcfa; }
+  .k-visit-editor label { display: block; margin-top: 8px; font-size: .86rem; font-weight: 600; }
+  .k-visit-editor label:first-child { margin-top: 0; }
+  .k-visit-editor textarea { width: 100%; margin-top: 4px; }
+  .k-list-more { margin-top: 8px; }
+  .merge-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0; }
+  .merge-card { border: 1px solid #ddd; border-radius: 8px; padding: 10px; background: #fafaf8; font-size: .88rem; }
+  .merge-card.keep { border-color: #2f7d4d; background: #f3fbf6; }
+  .merge-card.remove { border-color: #e8b4b4; background: #fff8f8; }
+  .merge-card h4 { margin: 0 0 6px; font-size: .9rem; }
+  .merge-card p { margin: 3px 0; }
   .session-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid #eee; }
   .session-item:last-child { border-bottom: 0; }
   .session-info { min-width: 0; }
@@ -123,7 +149,7 @@
     main { padding: 8px; }
     .modal-panel { padding: 12px; }
     button { padding: 7px 10px; font-size: .88rem; }
-    .two-col { grid-template-columns: 1fr; }
+    .two-col, .merge-compare { grid-template-columns: 1fr; }
   }
 </style>
 </head>
@@ -177,21 +203,46 @@
   </section>
 
   <section id="karte" hidden>
-    <h2>カルテ</h2>
-    <label>お名前か電話番号で探す <input id="k-q" type="search"></label>
-    <button id="k-search" type="button">探す</button>
+    <div class="karte-head">
+      <h2>カルテ</h2>
+      <button id="k-new" type="button" class="btn-primary">新しいお客様を登録</button>
+    </div>
+    <div class="karte-search-row">
+      <input id="k-q" type="search" aria-label="お名前か電話番号で探す" placeholder="お名前か電話番号（空欄で全員）">
+      <button id="k-search" type="button">探す</button>
+    </div>
     <div id="k-list"></div>
+    <button id="k-more" type="button" class="k-list-more" hidden>もっと見る</button>
     <div id="k-detail" hidden>
       <h3 id="k-name"></h3>
       <p id="k-info" class="note"></p>
-      <label>基本メモ（アレルギー・好み・気をつけることなど） <textarea id="k-profile" rows="3" maxlength="2000"></textarea></label>
+      <div id="k-stats" class="karte-stats"></div>
+      <div class="k-before-row">
+        <label for="k-first-before" class="note">導入前からの来店歴（例：2024-05）</label>
+        <input id="k-first-before" type="text" maxlength="40" placeholder="未設定">
+        <button id="k-before-save" type="button">来店歴メモを保存</button>
+      </div>
+      <div class="karte-actions">
+        <button id="k-add-booking" type="button" class="btn-primary">この方の予約を追加</button>
+        <button id="k-merge" type="button">別のカルテと統合</button>
+        <button id="k-delete" type="button" class="danger">このお客様を削除</button>
+      </div>
+      <p id="k-msg" class="note" role="status"></p>
+
+      <h4>基本メモ</h4>
+      <label>アレルギー・好み・気をつけることなど <textarea id="k-profile" rows="3" maxlength="2000"></textarea></label>
       <button id="k-profile-save" type="button">基本メモを保存</button>
-      <h4>施術メモ</h4>
-      <label>新しいメモ（薬剤・レシピ・会話の内容など） <textarea id="k-note" rows="3" maxlength="2000"></textarea></label>
+
+      <h4>今後の予約</h4>
+      <div id="k-upcoming"></div>
+
+      <h4>過去の来店</h4>
+      <div id="k-past"></div>
+
+      <h4>メモ帳</h4>
+      <label>新しいメモ（会話の内容・気づきなど） <textarea id="k-note" rows="3" maxlength="2000"></textarea></label>
       <button id="k-note-add" type="button">メモを追加</button>
       <div id="k-notes"></div>
-      <h4>来店・予約の履歴</h4>
-      <div id="k-history"></div>
     </div>
   </section>
 
@@ -243,6 +294,9 @@
   const PX_PER_MIN = 1;
 
   let fallbackToken = '';
+  const K_PAGE_SIZE = 20;
+  const karteState = { query: '', offset: 0, items: [], loadedOnce: false };
+  let currentCustomer = null;
 
   const state = {
     loggedIn: false,
@@ -304,6 +358,11 @@
     fallbackToken = '';
     state.loggedIn = false;
     state.sessions = [];
+    karteState.loadedOnce = false;
+    karteState.items = [];
+    karteState.offset = 0;
+    currentCustomer = null;
+    $('k-detail').hidden = true;
     $('calendarSection').hidden = $('days').hidden = $('karte').hidden = $('account').hidden = true;
     closeModal();
     await ensureLoginMode();
@@ -361,7 +420,16 @@
       request_id_reused: '同じ送信IDが再利用されました。もう一度お試しください。',
       invalid_origin: '送信元の確認に失敗しました。ページを開き直してください。',
       session_not_found: 'その端末はすでにログアウトされています。',
-      coupon_not_available: 'このクーポンは利用できません。'
+      coupon_not_available: 'このクーポンは利用できません。',
+      invalid_visit_record: '施術記録の内容は各2,000文字以内で入力してください。',
+      cannot_record_cancelled_visit: 'キャンセル済みの予約には施術記録を付けられません。',
+      invalid_first_visit_before: '導入前からの来店歴メモは40文字以内で入力してください。',
+      different_line_users: '別のLINEアカウントが紐づいているため統合できません。',
+      customer_already_merged: 'すでに統合済みのカルテです。最新を読み込み直してください。',
+      same_customer: '同じカルテ同士は統合できません。',
+      customer_already_exists: '同じお名前・電話番号のカルテがすでにあります。',
+      has_upcoming_reservations: '今後の予約があるため削除できません。先に予約をキャンセルしてください。',
+      confirm_name_mismatch: '入力されたお名前が一致しません。'
     }[code] || ('操作できませんでした（' + (code || 'error') + '）');
   }
 
@@ -434,6 +502,11 @@
     renderSessions();
     renderCalendar(dates, { autoScroll: autoScroll || !state.scrolledOnce });
     state.scrolledOnce = true;
+
+    if (state.features.karte && !karteState.loadedOnce) {
+      karteState.loadedOnce = true;
+      searchCustomers({ reset: true }).catch(() => {});
+    }
 
     const targetId = openTargetId || state.focusedId;
     if (openTargetId && targetId) {
@@ -1192,6 +1265,12 @@
       }
 
       if (state.features.karte && r.customerId) {
+        if (r.status !== 'cancelled' && r.status !== 'rejected') {
+          const vBtn = el('button', 'btn-primary', '施術記録を書く');
+          vBtn.type = 'button';
+          vBtn.onclick = () => { closeModal(); openCustomer(r.customerId, { focusReservationId: r.id }); };
+          actions.append(vBtn);
+        }
         const kBtn = el('button', null, 'カルテを開く');
         kBtn.type = 'button';
         kBtn.onclick = () => { closeModal(); openCustomer(r.customerId); };
@@ -1516,7 +1595,7 @@
   }
 
   // ---- Create Modal (Customer Reservation or Personal Block) ----
-  function openCreateModal({ date, time } = {}) {
+  function openCreateModal({ date, time, customer = null } = {}) {
     const initDate = date || state.anchorDate || salonToday();
     const info = state.days[initDate];
     const initTime = time || (info && !info.closed && info.open ? info.open : '10:00');
@@ -1535,7 +1614,7 @@
         tabRes.setAttribute('aria-pressed', String(mode === 'reservation'));
         tabBlk.setAttribute('aria-pressed', String(mode === 'block'));
         formBox.textContent = '';
-        if (mode === 'reservation') buildReservationForm(formBox, initDate, initTime);
+        if (mode === 'reservation') buildReservationForm(formBox, initDate, initTime, customer);
         else buildBlockForm(formBox, initDate, initTime);
       }
 
@@ -1545,13 +1624,23 @@
     });
   }
 
-  function buildReservationForm(container, initDate, initTime) {
+  function buildReservationForm(container, initDate, initTime, initialCustomer = null) {
     const step = state.slotMinutes || 10;
     const nameInput = document.createElement('input'); nameInput.type = 'text'; nameInput.maxLength = 40; nameInput.placeholder = '山田 太郎';
     const phoneInput = document.createElement('input'); phoneInput.type = 'tel'; phoneInput.maxLength = 40; phoneInput.placeholder = '090-1234-5678';
     const emailInput = document.createElement('input'); emailInput.type = 'email'; emailInput.maxLength = 254; emailInput.placeholder = '任意';
     const noteInput = document.createElement('textarea'); noteInput.rows = 2; noteInput.maxLength = 500;
     const dateInput = document.createElement('input'); dateInput.type = 'date'; dateInput.value = initDate;
+
+    let selectedCustomerId = null;
+    if (initialCustomer) {
+      nameInput.value = initialCustomer.name || '';
+      phoneInput.value = initialCustomer.phone || '';
+      emailInput.value = initialCustomer.email || '';
+      selectedCustomerId = initialCustomer.id || null;
+    }
+    nameInput.addEventListener('input', () => { selectedCustomerId = null; });
+    phoneInput.addEventListener('input', () => { selectedCustomerId = null; });
 
     let prevStart = initTime;
     let manualEnd = false;
@@ -1627,6 +1716,7 @@
             b.onclick = async () => {
               nameInput.value = c.name || '';
               phoneInput.value = c.phone || '';
+              selectedCustomerId = c.id || null;
               try {
                 const detail = await api('/api/admin/customers/' + encodeURIComponent(c.id));
                 if (detail && detail.email) emailInput.value = detail.email;
@@ -1695,6 +1785,7 @@
         menuIds: picked.menuIds,
         variants: picked.variants,
         ...(chosenCouponId ? { couponId: chosenCouponId } : {}),
+        ...(selectedCustomerId ? { customerId: selectedCustomerId } : {}),
         customer,
         note: noteInput.value.trim() || null,
         force
@@ -1720,6 +1811,9 @@
         state.focusedId = out.reservation.id;
         closeModal();
         await loadCalendar();
+        if (currentCustomer && out.reservation.customerId === currentCustomer.id) {
+          openCustomer(currentCustomer.id).catch(() => {});
+        }
       } catch (err) {
         if (err.network) renderRetryBox(feedback, err.message, () => submit({ force, reuseReqId: true }));
         else feedback.append(el('p', 'error', err.message));
@@ -1791,6 +1885,9 @@
         state.focusedId = out.reservation.id;
         closeModal();
         await loadCalendar();
+        if (currentCustomer && out.reservation.customerId === currentCustomer.id) {
+          openCustomer(currentCustomer.id).catch(() => {});
+        }
       } catch (err) {
         if (err.network) renderRetryBox(feedback, err.message, () => submit({ reuseReqId: true }));
         else feedback.append(el('p', 'error', err.message));
@@ -1804,49 +1901,431 @@
 
   // ---- カルテ ----
   const K_STATUS = { confirmed: '', pending: '（承認待ち）', cancelled: '（キャンセル）', rejected: '（お断り）' };
-  let currentCustomer = null;
-  async function searchCustomers() {
-    const list = await api('/api/admin/customers?q=' + encodeURIComponent($('k-q').value));
-    const box = $('k-list'); box.textContent = '';
-    if (!list.length) { box.textContent = '見つかりません。'; return; }
-    for (const c of list) {
-      const b = el('button', null, `${c.name} 様（${c.phone}・${c.visits}件）`);
-      b.type = 'button'; b.style.margin = '4px';
-      b.onclick = () => openCustomer(c.id);
+
+  function renderCustomerList(hasMore) {
+    const box = $('k-list');
+    box.textContent = '';
+    if (!karteState.items.length) {
+      box.append(el('p', 'note', '見つかりません。'));
+      $('k-more').hidden = true;
+      return;
+    }
+    for (const c of karteState.items) {
+      const b = el('button', null, `${c.name} 様（${c.phone}・予約${c.visits}件${c.line ? '・LINE' : ''}）`);
+      b.type = 'button';
+      b.style.margin = '4px';
+      b.onclick = () => openCustomer(c.id).catch(e => { $('error').textContent = e.message; });
       box.append(b);
     }
+    $('k-more').hidden = !hasMore;
   }
-  async function openCustomer(id) {
+
+  async function searchCustomers({ reset = true } = {}) {
+    if (reset) {
+      karteState.query = $('k-q').value;
+      karteState.offset = 0;
+      karteState.items = [];
+    }
+    const qs = `?q=${encodeURIComponent(karteState.query)}&limit=${K_PAGE_SIZE + 1}&offset=${karteState.offset}`;
+    const list = await api('/api/admin/customers' + qs);
+    const hasMore = list.length > K_PAGE_SIZE;
+    const page = hasMore ? list.slice(0, K_PAGE_SIZE) : list;
+    karteState.items = reset ? page : [...karteState.items, ...page];
+    karteState.offset = karteState.items.length;
+    renderCustomerList(hasMore);
+  }
+
+  function cancelReasonLabel(r) {
+    if (r.status === 'rejected') return 'お断り';
+    if (r.status !== 'cancelled') return '';
+    if (r.cancelReason === 'store') return 'キャンセル（店舗都合）';
+    if (r.cancelReason === 'customer_request') return 'キャンセル（お客様からのご依頼）';
+    return 'キャンセル';
+  }
+
+  function renderVisitList(container, items, { focusReservationId = '', isUpcoming = false } = {}) {
+    container.textContent = '';
+    if (!items.length) {
+      container.append(el('p', 'note', isUpcoming ? '今後の予約はありません。' : '過去の来店・履歴はありません。'));
+      return null;
+    }
+    let focusedCard = null;
+    for (const r of items) {
+      const isCancelled = r.status === 'cancelled' || r.status === 'rejected';
+      const card = el('div', 'k-visit-card' + (isCancelled ? ' k-visit-cancelled' : ''));
+      const head = el('div', 'k-visit-head');
+      const timeRange = r.endTime ? `${r.time}〜${r.endTime}` : r.time;
+      const statusText = isCancelled ? `　${cancelReasonLabel(r)}` : (K_STATUS[r.status] || '');
+      head.append(el('span', 'k-visit-title', `${longLabel(r.date)} ${timeRange}${statusText}`));
+
+      const editorWrap = el('div');
+      if (!isCancelled) {
+        const hasRec = !!(r.visitRecord && (r.visitRecord.treatment || r.visitRecord.recipe || r.visitRecord.memo));
+        const recBtn = el('button', null, hasRec ? '施術記録を見る・編集' : '施術記録を書く');
+        recBtn.type = 'button';
+        const openEditor = () => {
+          editorWrap.textContent = '';
+          const ed = el('div', 'k-visit-editor');
+          const rec = r.visitRecord || {};
+          const tIn = document.createElement('textarea'); tIn.rows = 2; tIn.maxLength = 2000; tIn.value = rec.treatment || '';
+          const rIn = document.createElement('textarea'); rIn.rows = 2; rIn.maxLength = 2000; rIn.value = rec.recipe || '';
+          const mIn = document.createElement('textarea'); mIn.rows = 2; mIn.maxLength = 2000; mIn.value = rec.memo || '';
+          const l1 = el('label', null, '施術内容（2,000字まで）'); l1.append(tIn);
+          const l2 = el('label', null, '薬剤・レシピ（2,000字まで）'); l2.append(rIn);
+          const l3 = el('label', null, 'メモ（2,000字まで）'); l3.append(mIn);
+          const fb = el('p', 'note');
+          const row = el('div', 'panel-actions');
+          const saveBtn = el('button', 'btn-primary', '施術記録を保存'); saveBtn.type = 'button';
+          const closeBtn = el('button', null, '閉じる'); closeBtn.type = 'button';
+          closeBtn.onclick = () => { editorWrap.textContent = ''; };
+          saveBtn.onclick = async () => {
+            if (!currentCustomer) return;
+            saveBtn.disabled = true;
+            fb.className = 'note';
+            fb.textContent = '';
+            try {
+              const out = await api(
+                `/api/admin/customers/${encodeURIComponent(currentCustomer.id)}/visits/${encodeURIComponent(r.id)}`,
+                {
+                  treatment: tIn.value,
+                  recipe: rIn.value,
+                  memo: mIn.value,
+                  expectedRevision: currentCustomer.revision
+                }
+              );
+              if (!out.ok) {
+                fb.className = 'error';
+                fb.textContent = errorText(out.code);
+                if (out.code === 'revision_conflict') {
+                  await openCustomer(currentCustomer.id, { focusReservationId: r.id });
+                }
+                return;
+              }
+              await openCustomer(currentCustomer.id);
+              $('k-msg').textContent = '施術記録を保存しました。';
+            } catch (err) {
+              fb.className = 'error';
+              fb.textContent = err.message;
+            } finally {
+              saveBtn.disabled = false;
+            }
+          };
+          row.append(saveBtn, closeBtn);
+          ed.append(l1, l2, l3, row, fb);
+          editorWrap.append(ed);
+        };
+        recBtn.onclick = () => {
+          if (editorWrap.childNodes.length) editorWrap.textContent = '';
+          else openEditor();
+        };
+        head.append(recBtn);
+        if (focusReservationId && r.id === focusReservationId) {
+          openEditor();
+          focusedCard = card;
+        }
+      }
+      card.append(head);
+
+      const metaLines = [];
+      if (r.menus && r.menus.length) metaLines.push('メニュー：' + r.menus.join('、'));
+      if (r.coupon) metaLines.push(`クーポン：${r.coupon.name}（−${r.coupon.amountYen.toLocaleString('ja-JP')}円）`);
+      if (r.total) {
+        const priceStr = r.total.minYen === r.total.maxYen
+          ? r.total.minYen.toLocaleString('ja-JP') + '円'
+          : `${r.total.minYen.toLocaleString('ja-JP')}〜${r.total.maxYen.toLocaleString('ja-JP')}円`;
+        metaLines.push('料金：' + priceStr);
+      }
+      if (r.note) metaLines.push('ご要望：' + r.note);
+      if (metaLines.length) card.append(el('p', 'k-visit-meta', metaLines.join('\n')));
+
+      if (r.visitRecord && (r.visitRecord.treatment || r.visitRecord.recipe || r.visitRecord.memo)) {
+        const lines = [];
+        if (r.visitRecord.treatment) lines.push('施術内容：' + r.visitRecord.treatment);
+        if (r.visitRecord.recipe) lines.push('薬剤・レシピ：' + r.visitRecord.recipe);
+        if (r.visitRecord.memo) lines.push('メモ：' + r.visitRecord.memo);
+        card.append(el('div', 'k-visit-preview', lines.join('\n')));
+      }
+
+      card.append(editorWrap);
+      container.append(card);
+    }
+    return focusedCard;
+  }
+
+  async function openCustomer(id, { focusReservationId = '' } = {}) {
     currentCustomer = await api('/api/admin/customers/' + encodeURIComponent(id));
     $('k-detail').hidden = false;
+    $('k-msg').textContent = '';
     $('k-name').textContent = currentCustomer.name + ' 様';
-    $('k-info').textContent = `${currentCustomer.phone}${currentCustomer.line ? '　LINEあり' : ''}　予約 ${currentCustomer.visits}件`;
+    const infoParts = [currentCustomer.phone];
+    if (currentCustomer.email) infoParts.push(currentCustomer.email);
+    if (currentCustomer.line) infoParts.push('LINE連携あり');
+    $('k-info').textContent = infoParts.join('　');
+
+    const statParts = [
+      `来店回数：${currentCustomer.visitCount || 0}回`,
+      `初回来店日：${currentCustomer.firstVisitDate ? longLabel(currentCustomer.firstVisitDate) : 'なし'}`,
+      `最終来店日：${currentCustomer.lastVisitDate ? longLabel(currentCustomer.lastVisitDate) : 'なし'}`
+    ];
+    if (currentCustomer.firstVisitBefore) {
+      statParts.push(`導入前からの来店歴あり（${currentCustomer.firstVisitBefore}）`);
+    }
+    $('k-stats').textContent = statParts.join('　/　');
+    $('k-first-before').value = currentCustomer.firstVisitBefore || '';
     $('k-profile').value = currentCustomer.profileNote || '';
-    const notes = $('k-notes'); notes.textContent = '';
-    for (const n of currentCustomer.notes) {
-      const d = el('div', 'r', `${n.at.slice(0, 10)}\n${n.text}`);
-      d.style.whiteSpace = 'pre-line';
-      notes.append(d);
+
+    const focusUp = renderVisitList($('k-upcoming'), currentCustomer.upcoming || [], { focusReservationId, isUpcoming: true });
+    const focusPast = renderVisitList($('k-past'), currentCustomer.past || [], { focusReservationId, isUpcoming: false });
+
+    const notes = $('k-notes');
+    notes.textContent = '';
+    if (!(currentCustomer.notes || []).length) {
+      notes.append(el('p', 'note', 'メモはまだありません。'));
+    } else {
+      for (const n of currentCustomer.notes) {
+        const d = el('div', 'r', `${n.at.slice(0, 10)}\n${n.text}`);
+        d.style.whiteSpace = 'pre-line';
+        notes.append(d);
+      }
     }
-    const h = $('k-history'); h.textContent = '';
-    for (const r of currentCustomer.history) {
-      const couponStr = r.coupon ? `　クーポン：${r.coupon.name}（−${r.coupon.amountYen.toLocaleString('ja-JP')}円）` : '';
-      h.append(el('div', 'r', `${shortLabel(r.date)} ${r.time}　${r.menus.join('、')}${couponStr}${K_STATUS[r.status] || ''}`));
-    }
-    $('karte').scrollIntoView();
+
+    const scrollTarget = focusUp || focusPast || $('k-detail');
+    if (scrollTarget && typeof scrollTarget.scrollIntoView === 'function') scrollTarget.scrollIntoView();
   }
-  $('k-search').onclick = () => searchCustomers().catch(e => { $('error').textContent = e.message; });
+
+  function openNewCustomerModal() {
+    openModal('新しいお客様を登録', body => {
+      const nameIn = document.createElement('input'); nameIn.type = 'text'; nameIn.maxLength = 40; nameIn.placeholder = '山田 花子';
+      const phoneIn = document.createElement('input'); phoneIn.type = 'tel'; phoneIn.maxLength = 40; phoneIn.placeholder = '090-1234-5678';
+      const emailIn = document.createElement('input'); emailIn.type = 'email'; emailIn.maxLength = 254; emailIn.placeholder = '任意';
+      const r1 = el('div', 'form-row'); r1.append(el('label', null, 'お名前（必須）'), nameIn);
+      const r2 = el('div', 'form-row'); r2.append(el('label', null, '電話番号（必須）'), phoneIn);
+      const r3 = el('div', 'form-row'); r3.append(el('label', null, 'メールアドレス（任意）'), emailIn);
+      const feedback = el('div');
+      const actions = el('div', 'panel-actions');
+      const saveBtn = el('button', 'btn-primary', '登録する'); saveBtn.type = 'button';
+      actions.append(saveBtn);
+      body.append(r1, r2, r3, feedback, actions);
+
+      saveBtn.onclick = async () => {
+        feedback.textContent = '';
+        if (!nameIn.value.trim()) { feedback.append(el('p', 'error', 'お名前を入力してください。')); return; }
+        if (!phoneIn.value.trim()) { feedback.append(el('p', 'error', '電話番号を入力してください。')); return; }
+        saveBtn.disabled = true;
+        try {
+          const out = await api('/api/admin/customers', {
+            name: nameIn.value.trim(),
+            phone: phoneIn.value.trim(),
+            email: emailIn.value.trim() || null
+          });
+          if (!out.ok) {
+            if (out.code === 'customer_already_exists' && out.existingCustomer) {
+              const warn = el('div', 'warn-box');
+              warn.append(el('p', null, `すでにあります：${out.existingCustomer.name} 様（${out.existingCustomer.phone}）`));
+              const openBtn = el('button', 'btn-primary', 'このカルテを開く');
+              openBtn.type = 'button';
+              openBtn.onclick = () => { closeModal(); openCustomer(out.existingCustomer.id); };
+              warn.append(openBtn);
+              feedback.append(warn);
+              return;
+            }
+            feedback.append(el('p', 'error', errorText(out.code)));
+            return;
+          }
+          closeModal();
+          await searchCustomers({ reset: true });
+          await openCustomer(out.customer.id);
+          $('k-msg').textContent = '新しいお客様を登録しました。';
+        } catch (err) {
+          feedback.append(el('p', 'error', err.message));
+        } finally {
+          saveBtn.disabled = false;
+        }
+      };
+    });
+  }
+
+  function openMergeCustomerModal(target) {
+    openModal('別のカルテと統合', body => {
+      body.append(el('p', 'note', `残すカルテ：${target.name} 様（${target.phone}）\n統合して消す相手のカルテを探して選んでください。`));
+      const row = el('div', 'karte-search-row');
+      const qIn = document.createElement('input'); qIn.type = 'search'; qIn.placeholder = '相手のお名前か電話番号';
+      const qBtn = el('button', null, '探す'); qBtn.type = 'button';
+      row.append(qIn, qBtn);
+      const listBox = el('div');
+      const confirmBox = el('div');
+      const feedback = el('div');
+      body.append(row, listBox, confirmBox, feedback);
+
+      async function renderCandidates() {
+        listBox.textContent = '';
+        confirmBox.textContent = '';
+        feedback.textContent = '';
+        try {
+          const list = await api('/api/admin/customers?q=' + encodeURIComponent(qIn.value) + '&limit=20');
+          const others = list.filter(c => c.id !== target.id);
+          if (!others.length) { listBox.append(el('p', 'note', '候補が見つかりません。')); return; }
+          for (const c of others) {
+            const b = el('button', null, `${c.name} 様（${c.phone}・予約${c.visits}件・メモ${c.noteCount || 0}件${c.line ? '・LINE' : ''}）`);
+            b.type = 'button';
+            b.style.margin = '4px';
+            b.onclick = () => showMergeConfirm(c);
+            listBox.append(b);
+          }
+        } catch (err) {
+          feedback.append(el('p', 'error', err.message));
+        }
+      }
+
+      function showMergeConfirm(source) {
+        confirmBox.textContent = '';
+        feedback.textContent = '';
+        const box = el('div', 'inline-confirm');
+        box.append(el('p', null, '次の2つのカルテを統合します。内容を確認してください。'));
+        const grid = el('div', 'merge-compare');
+        const makeCard = (cls, heading, c) => {
+          const card = el('div', 'merge-card ' + cls);
+          card.append(
+            el('h4', null, heading),
+            el('p', null, `名前：${c.name} 様`),
+            el('p', null, `電話：${c.phone}`),
+            el('p', null, `予約件数：${c.visits}件`),
+            el('p', null, `メモ件数：${c.noteCount !== undefined ? c.noteCount : (c.notes ? c.notes.length : 0)}件`),
+            el('p', null, `LINE：${c.line ? 'あり' : 'なし'}`)
+          );
+          return card;
+        };
+        grid.append(makeCard('keep', '残すカルテ', target), makeCard('remove', '統合して消すカルテ', source));
+        box.append(grid);
+        const actions = el('div', 'panel-actions');
+        const okBtn = el('button', 'danger-solid', '統合する（元に戻せません）'); okBtn.type = 'button';
+        const cancelBtn = el('button', null, 'やめる'); cancelBtn.type = 'button';
+        cancelBtn.onclick = () => { confirmBox.textContent = ''; };
+        okBtn.onclick = async () => {
+          okBtn.disabled = true;
+          feedback.textContent = '';
+          try {
+            const out = await api(`/api/admin/customers/${encodeURIComponent(target.id)}/merge`, { sourceId: source.id });
+            if (!out.ok) {
+              feedback.append(el('p', 'error', errorText(out.code)));
+              return;
+            }
+            closeModal();
+            await searchCustomers({ reset: true });
+            await openCustomer(target.id);
+            await loadCalendar();
+            $('k-msg').textContent = 'カルテを統合しました。';
+          } catch (err) {
+            feedback.append(el('p', 'error', err.message));
+          } finally {
+            okBtn.disabled = false;
+          }
+        };
+        actions.append(okBtn, cancelBtn);
+        box.append(actions);
+        confirmBox.append(box);
+      }
+
+      qBtn.onclick = renderCandidates;
+      renderCandidates();
+    });
+  }
+
+  function openDeleteCustomerModal(customer) {
+    openModal('このお客様を削除', body => {
+      const warn = el('div', 'inline-confirm');
+      warn.append(
+        el('p', null, `${customer.name} 様（${customer.phone}）のカルテを削除しますか？`),
+        el('p', 'note', 'カルテとLINE連携を削除し、過去の予約のお客様情報（名前・電話・メール・LINE ID）を「削除済みのお客様」に置き換えます。予約の日時・メニュー・料金は売上の記録として残ります。元に戻せません。')
+      );
+      const nameRow = el('div', 'form-row');
+      const nameIn = document.createElement('input');
+      nameIn.type = 'text';
+      nameIn.maxLength = 40;
+      nameIn.placeholder = customer.name;
+      nameRow.append(el('label', null, `確認のためお名前「${customer.name}」を入力してください`), nameIn);
+      const feedback = el('div');
+      const actions = el('div', 'panel-actions');
+      const delBtn = el('button', 'danger-solid', '削除を確定する'); delBtn.type = 'button';
+      const cancelBtn = el('button', null, 'やめる'); cancelBtn.type = 'button';
+      cancelBtn.onclick = closeModal;
+      delBtn.onclick = async () => {
+        feedback.textContent = '';
+        if (!nameIn.value.trim()) {
+          feedback.append(el('p', 'error', '確認のためお名前を入力してください。'));
+          return;
+        }
+        delBtn.disabled = true;
+        try {
+          const out = await api(`/api/admin/customers/${encodeURIComponent(customer.id)}/delete`, {
+            confirmName: nameIn.value.trim()
+          });
+          if (!out.ok) {
+            feedback.append(el('p', 'error', errorText(out.code)));
+            return;
+          }
+          currentCustomer = null;
+          $('k-detail').hidden = true;
+          closeModal();
+          await searchCustomers({ reset: true });
+          await loadCalendar();
+        } catch (err) {
+          feedback.append(el('p', 'error', err.message));
+        } finally {
+          delBtn.disabled = false;
+        }
+      };
+      actions.append(delBtn, cancelBtn);
+      body.append(warn, nameRow, feedback, actions);
+    });
+  }
+
+  $('k-new').onclick = openNewCustomerModal;
+  $('k-search').onclick = () => searchCustomers({ reset: true }).catch(e => { $('error').textContent = e.message; });
+  $('k-more').onclick = () => searchCustomers({ reset: false }).catch(e => { $('error').textContent = e.message; });
+  $('k-add-booking').onclick = () => {
+    if (!currentCustomer) return;
+    openCreateModal({ date: state.anchorDate, customer: currentCustomer });
+  };
+  $('k-merge').onclick = () => {
+    if (!currentCustomer) return;
+    openMergeCustomerModal(currentCustomer);
+  };
+  $('k-delete').onclick = () => {
+    if (!currentCustomer) return;
+    openDeleteCustomerModal(currentCustomer);
+  };
+  $('k-before-save').onclick = async () => {
+    if (!currentCustomer) return;
+    try {
+      const out = await api(`/api/admin/customers/${encodeURIComponent(currentCustomer.id)}/profile`, {
+        firstVisitBefore: $('k-first-before').value,
+        expectedRevision: currentCustomer.revision
+      });
+      if (!out.ok) $('error').textContent = errorText(out.code);
+      await openCustomer(currentCustomer.id);
+      if (out.ok) $('k-msg').textContent = '来店歴メモを保存しました。';
+    } catch (e) {
+      $('error').textContent = e.message;
+    }
+  };
   $('k-note-add').onclick = async () => {
     const text = $('k-note').value.trim(); if (!text || !currentCustomer) return;
     await api(`/api/admin/customers/${encodeURIComponent(currentCustomer.id)}/notes`, { requestId: rid(), text });
     $('k-note').value = '';
-    openCustomer(currentCustomer.id);
+    await openCustomer(currentCustomer.id);
+    $('k-msg').textContent = 'メモを追加しました。';
   };
   $('k-profile-save').onclick = async () => {
     if (!currentCustomer) return;
-    const out = await api(`/api/admin/customers/${encodeURIComponent(currentCustomer.id)}/profile`, { profileNote: $('k-profile').value, expectedRevision: currentCustomer.revision });
+    const out = await api(`/api/admin/customers/${encodeURIComponent(currentCustomer.id)}/profile`, {
+      profileNote: $('k-profile').value,
+      firstVisitBefore: $('k-first-before').value,
+      expectedRevision: currentCustomer.revision
+    });
     if (!out.ok) $('error').textContent = '他の画面で変更されています。開き直してください。';
-    openCustomer(currentCustomer.id);
+    await openCustomer(currentCustomer.id);
+    if (out.ok) $('k-msg').textContent = '基本メモを保存しました。';
   };
 
   // ---- 臨時休業・臨時営業 ----
