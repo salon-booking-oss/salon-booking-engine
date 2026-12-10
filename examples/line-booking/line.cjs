@@ -66,15 +66,16 @@ function messageFor(event, salonName) {
   const r = event.reservation;
   const when = `${r.start.date} ${r.start.time}`;
   const menus = (r.pricing?.items || []).map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name).join('、');
+  const couponLine = r.pricing?.coupon ? `\nクーポン：${r.pricing.coupon.name}（−${r.pricing.coupon.amountYen.toLocaleString('ja-JP')}円）` : '';
   const price = r.pricing ? (r.pricing.total.minYen === r.pricing.total.maxYen ? `${r.pricing.total.minYen.toLocaleString('ja-JP')}円`
     : `${r.pricing.total.minYen.toLocaleString('ja-JP')}〜${r.pricing.total.maxYen.toLocaleString('ja-JP')}円`) : '';
   switch (event.type) {
     case 'created': return r.status === 'pending'
-      ? `【${salonName}】ご予約リクエストを受け付けました。お店の確認後に確定します。\n${when}\n${menus}\n${price}`
-      : `【${salonName}】ご予約が確定しました。\n${when}\n${menus}\n${price}`;
-    case 'approved': case 'auto_confirmed': return `【${salonName}】ご予約が確定しました。\n${when}\n${menus}`;
+      ? `【${salonName}】ご予約リクエストを受け付けました。お店の確認後に確定します。\n${when}\n${menus}${couponLine}\n${price}`
+      : `【${salonName}】ご予約が確定しました。\n${when}\n${menus}${couponLine}\n${price}`;
+    case 'approved': case 'auto_confirmed': return `【${salonName}】ご予約が確定しました。\n${when}\n${menus}${couponLine}`;
     case 'rejected': return `【${salonName}】申し訳ありません。${when} のご予約はお受けできませんでした。`;
-    case 'rescheduled': return `【${salonName}】ご予約の日時を変更しました。\n${when}\n${menus}`;
+    case 'rescheduled': return `【${salonName}】ご予約の日時を変更しました。\n${when}\n${menus}${couponLine}`;
     case 'cancelled': return `【${salonName}】${when} のご予約をキャンセルしました。`;
     default: return null;
   }
@@ -93,6 +94,7 @@ function ownerNoticeFor(event, { publicUrl = '' } = {}) {
       : `${r.pricing.total.minYen.toLocaleString('ja-JP')}〜${r.pricing.total.maxYen.toLocaleString('ja-JP')}円（目安）`)
     : '';
   const menuLine = total ? `${menus}（${total}）` : menus;
+  const couponLine = r.pricing?.coupon ? `\nクーポン：${r.pricing.coupon.name}（−${r.pricing.coupon.amountYen.toLocaleString('ja-JP')}円）` : '';
   const how = c.lineUserId ? (event.actor?.via === 'ai-reception' || event.actor?.staffId === 'ai-reception' ? 'LINE・AI受付' : 'LINE') : 'WEB';
   const who = `${c.name || ''} 様 ${c.phone || ''}（${how}）`;
   const head = `${md(r.start.date)} ${r.start.time} ${c.name || ''}様`;
@@ -100,14 +102,14 @@ function ownerNoticeFor(event, { publicUrl = '' } = {}) {
   const adminLink = base ? `\n管理画面で開く：${base}/admin.html#r=${encodeURIComponent(r.id)}&d=${encodeURIComponent(r.start.date)}` : '';
   if (event.type === 'created') {
     const title = `新しい予約${r.status === 'pending' ? '・承認待ち' : ''}`;
-    return { subject: `【${title}】${head}`, text: `【${title}】\n${when}\n${menuLine}\n${who}${r.note ? '\nご要望：' + r.note : ''}${adminLink}` };
+    return { subject: `【${title}】${head}`, text: `【${title}】\n${when}\n${menuLine}${couponLine}\n${who}${r.note ? '\nご要望：' + r.note : ''}${adminLink}` };
   }
   if (event.type === 'rescheduled') {
     const p = event.previous;
     const before = p ? `変更前：${p.start.date} ${p.start.time}〜${p.end.time}\n` : '';
-    return { subject: `【予約の変更】${head}`, text: `【予約の変更】\n${before}変更後：${when}\n${menuLine}\n${who}${adminLink}` };
+    return { subject: `【予約の変更】${head}`, text: `【予約の変更】\n${before}変更後：${when}\n${menuLine}${couponLine}\n${who}${adminLink}` };
   }
-  if (event.type === 'cancelled') return { subject: `【キャンセル】${head}`, text: `【キャンセル】\n${when}\n${menuLine}\n${who}${adminLink}` };
+  if (event.type === 'cancelled') return { subject: `【キャンセル】${head}`, text: `【キャンセル】\n${when}\n${menuLine}${couponLine}\n${who}${adminLink}` };
   return null;
 }
 // Text only (LINE).

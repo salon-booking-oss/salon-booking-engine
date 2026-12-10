@@ -111,7 +111,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   const today = (() => { try { return new Intl.DateTimeFormat('en-CA', { timeZone: salon.timeZone || 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); } catch (_) { return iso(new Date()); } })();
   const mondayOf = s => addDays(s, -((wdOf(s) + 6) % 7));
   const thisMonday = mondayOf(today);
-  const state = { menus: [], selected: [], variants: {}, quote: null, step: 'menu', weekStart: thisMonday, week: null, weekKey: '', slot: null,
+  const state = { menus: [], coupons: [], couponId: null, selected: [], variants: {}, quote: null, step: 'menu', weekStart: thisMonday, week: null, weekKey: '', slot: null,
     requestId: newRequestId(), lineIdToken: null, submitting: false };
   if (salon.themeColor) document.documentElement.style.setProperty('--accent', salon.themeColor);
   if (salon.name) { $('salon').textContent = salon.name; document.title = salon.name + ' ご予約'; }
@@ -174,15 +174,40 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     return body;
   };
   const menuById = id => state.menus.find(m => m.id === id);
+  const couponById = id => state.coupons.find(c => c.id === id);
   const variantsParam = () => state.selected.filter(id => state.variants[id]).map(id => `${id}:${state.variants[id]}`).join(',');
   const missingVariant = () => state.selected.some(id => menuById(id)?.variants && !state.variants[id]);
-  const selectionKey = () => state.selected.join(',') + '|' + variantsParam();
+  const selectionKey = () => state.selected.join(',') + '|' + variantsParam() + '|' + (state.couponId || '');
   const menuNames = () => state.selected.map(id => { const m = menuById(id); const v = m.variants && state.variants[id] ? m.variants[state.variants[id]] : null; return m.name + (v ? `（${v.label}）` : ''); });
   const quoteText = q => {
     if (!q || !q.pricing) return '';
-    const t = q.pricing.total, d = q.pricing.discount;
-    return `約${q.durationMinutes}分　${range(t.minYen, t.maxYen)}` + (d && d.amountYen ? `（${d.label || 'セット割'} -${yen(d.amountYen)}）` : '');
+    const t = q.pricing.total, d = q.pricing.discount, c = q.pricing.coupon;
+    const suffix = c
+      ? `（${c.name} −${yen(c.amountYen)}）`
+      : d && d.amountYen ? `（${d.label || 'セット割'} -${yen(d.amountYen)}）` : '';
+    return `約${q.durationMinutes}分　${range(t.minYen, t.maxYen)}${suffix}`;
   };
+  const WD_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+  function couponConditionText(c) {
+    const parts = [];
+    if (Array.isArray(c.weekdays) && c.weekdays.length) {
+      const set = new Set(c.weekdays);
+      const isWeekdays = set.size === 5 && ['mon', 'tue', 'wed', 'thu', 'fri'].every(w => set.has(w));
+      const isWeekend = set.size === 2 && set.has('sat') && set.has('sun');
+      if (isWeekdays) parts.push('平日限定');
+      else if (isWeekend) parts.push('土日限定');
+      else {
+        const order = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+        const names = order.filter(w => set.has(w)).map(w => WD[WD_KEYS.indexOf(w)]);
+        parts.push(names.join('・') + '限定');
+      }
+    }
+    const md = s => `${Number(s.slice(5, 7))}/${Number(s.slice(8, 10))}`;
+    if (c.validFrom && c.validUntil) parts.push(`${md(c.validFrom)}〜${md(c.validUntil)}`);
+    else if (c.validUntil) parts.push(`〜${md(c.validUntil)}`);
+    else if (c.validFrom) parts.push(`${md(c.validFrom)}〜`);
+    return parts.join('・');
+  }
 
   // ------------------------------------------------------------ 1. メニュー
   function priceText(m) {
@@ -199,6 +224,39 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   }
   function renderMenus() {
     const box = $('menus'); box.textContent = '';
+    if (state.coupons.length) {
+      box.append(el('h3', 'category-title', 'クーポン'));
+      for (const c of state.coupons) {
+        const on = state.couponId === c.id;
+        const b = el('button', 'menu-card coupon-card'); b.type = 'button'; b.setAttribute('aria-pressed', String(on));
+        const priceMeta = c.priceYen !== null && c.priceYen !== undefined ? yen(c.priceYen) : `${yen(c.discountYen)}引き`;
+        const durMeta = c.durationMinutes ? `　約${c.durationMinutes}分` : '';
+        const cond = couponConditionText(c);
+        b.append(el('span', 'card-name', c.name), el('span', 'card-meta', `${priceMeta}${durMeta}${cond ? '　' + cond : ''}`));
+        if (c.description) b.append(el('span', 'card-note', c.description));
+        b.onclick = () => {
+          if (on) {
+            state.couponId = null;
+            state.selected = state.selected.filter(id => !c.menuIds.includes(id));
+            for (const id of c.menuIds) delete state.variants[id];
+          } else {
+            if (state.couponId) {
+              const prev = couponById(state.couponId);
+              if (prev) {
+                state.selected = state.selected.filter(id => !prev.menuIds.includes(id));
+                for (const id of prev.menuIds) delete state.variants[id];
+              }
+            }
+            state.couponId = c.id;
+            for (const id of c.menuIds) {
+              if (!state.selected.includes(id)) state.selected = [...state.selected, id];
+            }
+          }
+          state.slot = null; renderMenus(); requote();
+        };
+        box.append(b);
+      }
+    }
     // Grouped by category, in the order each category first appears.
     const cats = [...new Set(state.menus.map(m => m.category || 'メニュー'))];
     const ordered = cats.flatMap(c => state.menus.filter(m => (m.category || 'メニュー') === c));
@@ -211,6 +269,10 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
       b.append(el('span', 'card-name', m.name), el('span', 'card-meta', `${priceText(m)}　${durationText(m)}`));
       if (m.description) b.append(el('span', 'card-note', m.description));
       b.onclick = () => {
+        if (on && state.couponId) {
+          const active = couponById(state.couponId);
+          if (active && active.menuIds.includes(m.id)) state.couponId = null;
+        }
         state.selected = on ? state.selected.filter(x => x !== m.id) : [...state.selected, m.id];
         if (on) delete state.variants[m.id];
         state.slot = null; renderMenus(); requote();
@@ -237,6 +299,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     if (!state.selected.length || missingVariant()) return;
     try {
       const q = new URLSearchParams({ menuIds: state.selected.join(','), variants: variantsParam(), startDate: today, days: '1' });
+      if (state.couponId) q.set('couponId', state.couponId);
       const data = await api('/api/availability?' + q);
       if (seq !== quoteSeq) return;
       state.quote = Object.values(data)[0];
@@ -248,7 +311,10 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     if (missingVariant()) return '髪の長さを選んでください';
     if (!state.quote) return '料金を確認しています…';
     if (state.quote.error) return '料金を確認できませんでした。通信状況をご確認ください。';
-    if (state.quote.state === 'rejected') return 'この組み合わせは一緒に予約できません。メニューを選び直してください。';
+    if (state.quote.state === 'rejected') {
+      if (state.quote.reasons?.some(r => r.code === 'coupon_not_available')) return 'このクーポンは現在ご利用いただけません。別のメニューをお選びください。';
+      return 'この組み合わせは一緒に予約できません。メニューを選び直してください。';
+    }
     return null;
   }
   function renderMenuDock() {
@@ -256,6 +322,8 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     if (state.selected.length) {
       box.append(el('span', 'menu-selection-heading', '選択中のメニュー'));
       const chips = el('span', 'menu-selection-chips');
+      const activeCoupon = state.couponId ? couponById(state.couponId) : null;
+      if (activeCoupon) chips.append(el('span', 'menu-selection-chip coupon-chip', activeCoupon.name));
       for (const n of menuNames()) chips.append(el('span', 'menu-selection-chip', n));
       box.append(chips);
     }
@@ -269,6 +337,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   const weekCache = new Map();
   function fetchWeek(start) {
     const q = new URLSearchParams({ menuIds: state.selected.join(','), variants: variantsParam(), startDate: start, days: '7' });
+    if (state.couponId) q.set('couponId', state.couponId);
     const url = '/api/availability?' + q, hit = weekCache.get(url);
     if (hit && Date.now() - hit.at < 60000) return hit.promise;
     const promise = api(url);
@@ -301,6 +370,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     $('toCustomer').disabled = true; $('selectionStatus').textContent = '空きを確認しています…';
     try {
       const q = new URLSearchParams({ menuIds: state.selected.join(','), variants: variantsParam(), startDate: date, days: '1' });
+      if (state.couponId) q.set('couponId', state.couponId);
       const day = (await api('/api/availability?' + q))[date];
       if (!state.slot || state.slot.date !== date || state.slot.time !== time) return;
       if (day && day.availableStartTimes.includes(time)) { state.quote = { ...state.quote, ...day }; return renderDateDock(); }
@@ -420,8 +490,11 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
 
   function reviewRows(box, extra = []) {
     box.textContent = '';
-    const rows = [['メニュー', menuNames().join('、')], ['日時', `${longLabel(state.slot.date)} ${state.slot.time}〜`],
-      ['所要時間・料金（目安）', quoteText(state.quote)], ['お名前', $('name').value.trim()], ['電話番号', $('phone').value.trim()]];
+    const rows = [['メニュー', menuNames().join('、')]];
+    const c = state.quote?.pricing?.coupon;
+    if (c) rows.push(['クーポン', `${c.name}（−${c.amountYen.toLocaleString('ja-JP')}円）`]);
+    rows.push(['日時', `${longLabel(state.slot.date)} ${state.slot.time}〜`],
+      ['所要時間・料金（目安）', quoteText(state.quote)], ['お名前', $('name').value.trim()], ['電話番号', $('phone').value.trim()]);
     if (needEmail() && $('email').value.trim()) rows.push(['メールアドレス', $('email').value.trim()]);
     if ($('note').value.trim()) rows.push(['ご要望', $('note').value.trim()]);
     for (const [k, v] of [...rows, ...extra]) { const d = el('div'); d.append(el('dt', null, k), el('dd', null, v)); box.append(d); }
@@ -472,9 +545,12 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     try {
       const customer = { name: $('name').value.trim(), phone: $('phone').value.trim() };
       if (needEmail()) customer.email = $('email').value.trim();
-      const out = await api('/api/reservations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      const payload = {
         requestId: state.requestId, menuIds: state.selected, variants: state.variants, date: state.slot.date, time: state.slot.time,
-        customer, note: $('note').value, lineIdToken: state.lineIdToken }) });
+        customer, note: $('note').value, lineIdToken: state.lineIdToken,
+        ...(state.couponId ? { couponId: state.couponId } : {})
+      };
+      const out = await api('/api/reservations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
       if (!out.ok) {
         state.requestId = newRequestId(); state.slot = null; state.week = null; weekCache.clear();
         showStep('date');
@@ -513,7 +589,9 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   };
 
   try {
-    state.menus = (await api('/api/menus')).menus;
+    const res = await api('/api/menus');
+    state.menus = res.menus || [];
+    state.coupons = res.coupons || [];
   } catch (e) { $('menuLoading').textContent = 'メニューを読み込めませんでした。ページを開き直してください。'; return; }
   $('menuLoading').hidden = true;
   renderMenus(); renderMenuDock();

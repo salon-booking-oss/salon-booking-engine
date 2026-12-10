@@ -288,11 +288,12 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       }
       return send(res, 200, { ok: true });
     }
-    if (req.method === 'GET' && p === '/api/menus') return send(res, 200, { salon: config.salon.name, menus: svc.listMenus() });
+    if (req.method === 'GET' && p === '/api/menus') return send(res, 200, { salon: config.salon.name, menus: svc.listMenus(), coupons: svc.listCoupons() });
     if (req.method === 'GET' && p === '/api/availability') {
       const menuIds = (url.searchParams.get('menuIds') || '').split(',').filter(Boolean);
       const variants = Object.fromEntries((url.searchParams.get('variants') || '').split(',').filter(Boolean).map(kv => kv.split(':')));
-      const days = await svc.availability({ menuIds, variants, startDate: url.searchParams.get('startDate'), days: Number(url.searchParams.get('days') || 7) }, CUSTOMER);
+      const couponId = url.searchParams.get('couponId') || null;
+      const days = await svc.availability({ menuIds, variants, couponId, startDate: url.searchParams.get('startDate'), days: Number(url.searchParams.get('days') || 7) }, CUSTOMER);
       return send(res, 200, customerAvailability(days));
     }
     if (req.method === 'POST' && p === '/api/reservations') {
@@ -308,7 +309,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
           return send(res, 400, { ok: false, code: 'email_required' });
         }
       }
-      const out = await svc.create({ requestId: body.requestId, menuIds: body.menuIds, variants: body.variants, date: body.date, time: body.time, customer, note: body.note }, CUSTOMER);
+      const out = await svc.create({ requestId: body.requestId, menuIds: body.menuIds, variants: body.variants, couponId: body.couponId || null, date: body.date, time: body.time, customer, note: body.note }, CUSTOMER);
       save();
       if (!out.ok) {
         if (out.code === 'daily_limit_reached') return send(res, 429, { ok: false, code: 'daily_limit_reached' });
@@ -396,7 +397,8 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
           slotMinutes: svc.config.booking.slotMinutes,
           timeZone: svc.config.salon.timeZone,
           salonName: svc.config.salon.name,
-          menus: svc.listMenus({ includeOffline: true })
+          menus: svc.listMenus({ includeOffline: true }),
+          coupons: svc.listCoupons({ includeOffline: true })
         });
       }
       if (req.method === 'GET' && p === '/api/admin/reservations') {

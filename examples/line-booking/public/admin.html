@@ -256,6 +256,7 @@
     anchorDate: isoLocal(new Date()),
     features: { karte: false },
     menus: [],
+    coupons: [],
     days: {},
     reservations: [],
     pendingList: [],
@@ -359,7 +360,8 @@
       revision_conflict: '他の画面で変更されています。最新を読み込みます。',
       request_id_reused: '同じ送信IDが再利用されました。もう一度お試しください。',
       invalid_origin: '送信元の確認に失敗しました。ページを開き直してください。',
-      session_not_found: 'その端末はすでにログアウトされています。'
+      session_not_found: 'その端末はすでにログアウトされています。',
+      coupon_not_available: 'このクーポンは利用できません。'
     }[code] || ('操作できませんでした（' + (code || 'error') + '）');
   }
 
@@ -398,6 +400,7 @@
     state.timeZone = biz.timeZone || 'Asia/Tokyo';
     state.salonName = biz.salonName || '';
     state.menus = biz.menus || [];
+    state.coupons = biz.coupons || [];
     state.features = features || { karte: false };
 
     if (state.salonName) {
@@ -979,7 +982,48 @@
       if (!menuIds.length) return { error: 'メニューを1つ以上選んでください。' };
       return { menuIds, variants: Object.keys(outVariants).length ? outVariants : null };
     }
-    return { box, read, readSelected };
+    function ensureChecked(ids) {
+      const set = new Set(ids || []);
+      for (const c of controls) {
+        if (!set.has(c.id)) continue;
+        c.cb.checked = true;
+        if (c.varSel) c.varSel.hidden = false;
+      }
+    }
+    return { box, read, readSelected, ensureChecked };
+  }
+
+  function couponById(id) {
+    return id ? (state.coupons.find(c => c.id === id) || null) : null;
+  }
+
+  function estimateDurationWithCoupon(menuIds, variants, couponId) {
+    const c = couponById(couponId);
+    if (c && c.durationMinutes) {
+      const extraIds = (menuIds || []).filter(id => !c.menuIds.includes(id));
+      if (!extraIds.length) return c.durationMinutes;
+      const extraDur = AdminTime.estimateMenuDuration(state.menus, extraIds, variants);
+      return extraDur !== null ? c.durationMinutes + extraDur : null;
+    }
+    return AdminTime.estimateMenuDuration(state.menus, menuIds, variants);
+  }
+
+  function buildCouponSelect(initialCouponId = '', { onChange } = {}) {
+    if (!state.coupons.length && !initialCouponId) return null;
+    const sel = document.createElement('select');
+    sel.append(new Option('クーポンなし', ''));
+    for (const c of state.coupons) {
+      const priceLabel = c.priceYen !== null && c.priceYen !== undefined
+        ? `${c.priceYen.toLocaleString('ja-JP')}円`
+        : `−${c.discountYen.toLocaleString('ja-JP')}円`;
+      sel.append(new Option(`${c.name}（${priceLabel}${c.online === false ? '・店頭のみ' : ''}）`, c.id));
+    }
+    if (initialCouponId && ![...sel.options].some(o => o.value === initialCouponId)) {
+      sel.append(new Option(initialCouponId, initialCouponId));
+    }
+    sel.value = initialCouponId || '';
+    if (onChange) sel.addEventListener('change', () => onChange(sel.value || null));
+    return sel;
   }
 
   async function formatWarnings(warnings, targetDate) {
@@ -989,6 +1033,7 @@
       if (w.code === 'closed') lines.push('休業日です');
       else if (w.code === 'past_start') lines.push('過去の時刻です');
       else if (w.code === 'outside_hours') lines.push('営業時間外です');
+      else if (w.code === 'coupon_not_available') lines.push('クーポンの条件外です（期間・曜日など）');
       else if (w.code === 'conflict') {
         const ids = w.reservationIds || [];
         const labels = [];
@@ -1065,6 +1110,9 @@
       const route = r.source === 'store' ? '店舗登録' : (r.customer?.lineUserId ? 'LINE' : 'WEB');
       addRow('予約経路', route);
       addRow('メニュー', formatMenus(r));
+      if (r.pricing?.coupon) {
+        addRow('クーポン', `${r.pricing.coupon.name}（−${r.pricing.coupon.amountYen.toLocaleString('ja-JP')}円）`);
+      }
       addRow('料金', formatPrice(r.pricing));
       addRow('ご要望', r.note || '');
       if (r.status === 'cancelled' && r.cancelReason) {
@@ -1192,19 +1240,30 @@
 
       const initMenuIds = r.menuIds || r.effectiveMenuIds || [];
       const initVariants = r.variants || {};
+      const initCouponId = r.couponId || r.pricing?.coupon?.id || '';
       const initStart = r.start.time;
       const initEnd = r.end.date > r.start.date
         ? AdminTime.toTime(AdminTime.maxSelectableMinutes(step))
         : AdminTime.clampToSelectable(AdminTime.toMinutes(r.end.time), step);
 
       let prevStart = initStart;
-      const initMenuDur = AdminTime.estimateMenuDuration(state.menus, initMenuIds, initVariants);
+      const initMenuDur = estimateDurationWithCoupon(initMenuIds, initVariants, initCouponId);
       const initActualDur = AdminTime.toMinutes(initEnd) - AdminTime.toMinutes(initStart);
       let manualEnd = !!(initMenuDur && initActualDur > 0 && initActualDur !== initMenuDur);
 
+      let couponSel = null;
       const currentMenuDuration = () => {
         const sel = picker.readSelected();
-        return AdminTime.estimateMenuDuration(state.menus, sel.menuIds, sel.variants);
+        return estimateDurationWithCoupon(sel.menuIds, sel.variants, couponSel ? couponSel.value : initCouponId);
+      };
+
+      const syncAutoEnd = () => {
+        if (manualEnd) return;
+        const dur = currentMenuDuration();
+        if (dur) {
+          const nextEnd = AdminTime.computeEndTime(timeRange.getStart(), dur, step);
+          if (nextEnd) timeRange.setEnd(nextEnd);
+        }
       };
 
       const timeRange = createTimeRangeRow({
@@ -1230,29 +1289,28 @@
         onReset: () => {
           manualEnd = false;
           timeRange.setResetVisible(false);
-          const dur = currentMenuDuration();
-          if (dur) {
-            const nextEnd = AdminTime.computeEndTime(timeRange.getStart(), dur, step);
-            if (nextEnd) timeRange.setEnd(nextEnd);
-          }
+          syncAutoEnd();
         }
       });
       timeRange.setResetVisible(manualEnd);
 
-      const picker = buildMenuPicker(initMenuIds, initVariants, {
-        onChange: () => {
-          if (manualEnd) return;
-          const dur = currentMenuDuration();
-          if (dur) {
-            const nextEnd = AdminTime.computeEndTime(timeRange.getStart(), dur, step);
-            if (nextEnd) timeRange.setEnd(nextEnd);
-          }
+      const picker = buildMenuPicker(initMenuIds, initVariants, { onChange: syncAutoEnd });
+      couponSel = buildCouponSelect(initCouponId, {
+        onChange: cid => {
+          const c = couponById(cid);
+          if (c) picker.ensureChecked(c.menuIds);
+          syncAutoEnd();
         }
       });
 
       const dWrap = el('div', 'form-row'); dWrap.append(el('label', null, '日付'), dateInput);
       const mWrap = el('div', 'form-row'); mWrap.append(el('label', null, 'メニュー'), picker.box);
-      body.append(dWrap, timeRange.el, mWrap);
+      body.append(dWrap, timeRange.el);
+      if (couponSel) {
+        const cWrap = el('div', 'form-row'); cWrap.append(el('label', null, 'クーポン（任意）'), couponSel);
+        body.append(cWrap);
+      }
+      body.append(mWrap);
 
       const feedback = el('div');
       body.append(feedback);
@@ -1276,7 +1334,8 @@
 
         const startTime = timeRange.getStart();
         const endTime = timeRange.getEnd();
-        const menuDur = AdminTime.estimateMenuDuration(state.menus, picked.menuIds, picked.variants);
+        const chosenCouponId = couponSel ? (couponSel.value || null) : (initCouponId || null);
+        const menuDur = estimateDurationWithCoupon(picked.menuIds, picked.variants, chosenCouponId);
         const durCheck = AdminTime.computeDurationOverride({ startTime, endTime, menuDurationMinutes: menuDur });
         if (!durCheck.ok) {
           feedback.append(el('p', 'error', durCheck.error));
@@ -1290,6 +1349,7 @@
           time: startTime,
           menuIds: picked.menuIds,
           variants: picked.variants,
+          couponId: chosenCouponId,
           force
         };
         if (durCheck.durationOverrideMinutes !== undefined) {
@@ -1496,10 +1556,20 @@
     let prevStart = initTime;
     let manualEnd = false;
     const defaultEnd = AdminTime.computeEndTime(initTime, 60, step) || initTime;
+    let couponSel = null;
 
     const currentMenuDuration = () => {
       const sel = picker.readSelected();
-      return AdminTime.estimateMenuDuration(state.menus, sel.menuIds, sel.variants);
+      return estimateDurationWithCoupon(sel.menuIds, sel.variants, couponSel ? couponSel.value : '');
+    };
+
+    const syncAutoEnd = () => {
+      if (manualEnd) return;
+      const dur = currentMenuDuration();
+      if (dur) {
+        const nextEnd = AdminTime.computeEndTime(timeRange.getStart(), dur, step);
+        if (nextEnd) timeRange.setEnd(nextEnd);
+      }
     };
 
     const timeRange = createTimeRangeRow({
@@ -1525,22 +1595,16 @@
       onReset: () => {
         manualEnd = false;
         timeRange.setResetVisible(false);
-        const dur = currentMenuDuration();
-        if (dur) {
-          const nextEnd = AdminTime.computeEndTime(timeRange.getStart(), dur, step);
-          if (nextEnd) timeRange.setEnd(nextEnd);
-        }
+        syncAutoEnd();
       }
     });
 
-    const picker = buildMenuPicker([], {}, {
-      onChange: () => {
-        if (manualEnd) return;
-        const dur = currentMenuDuration();
-        if (dur) {
-          const nextEnd = AdminTime.computeEndTime(timeRange.getStart(), dur, step);
-          if (nextEnd) timeRange.setEnd(nextEnd);
-        }
+    const picker = buildMenuPicker([], {}, { onChange: syncAutoEnd });
+    couponSel = buildCouponSelect('', {
+      onChange: cid => {
+        const c = couponById(cid);
+        if (c) picker.ensureChecked(c.menuIds);
+        syncAutoEnd();
       }
     });
 
@@ -1585,7 +1649,12 @@
     const rEmail = el('div', 'form-row'); rEmail.append(el('label', null, 'メールアドレス（任意）'), emailInput);
     const rMenu = el('div', 'form-row'); rMenu.append(el('label', null, 'メニュー（必須）'), picker.box);
     const rNote = el('div', 'form-row'); rNote.append(el('label', null, 'ご要望（任意）'), noteInput);
-    container.append(rDate, timeRange.el, rName, rPhone, rEmail, rMenu, rNote);
+    container.append(rDate, timeRange.el, rName, rPhone, rEmail);
+    if (couponSel) {
+      const rCoupon = el('div', 'form-row'); rCoupon.append(el('label', null, 'クーポン（任意）'), couponSel);
+      container.append(rCoupon);
+    }
+    container.append(rMenu, rNote);
 
     const feedback = el('div');
     container.append(feedback);
@@ -1608,7 +1677,8 @@
 
       const startTime = timeRange.getStart();
       const endTime = timeRange.getEnd();
-      const menuDur = AdminTime.estimateMenuDuration(state.menus, picked.menuIds, picked.variants);
+      const chosenCouponId = couponSel && couponSel.value ? couponSel.value : null;
+      const menuDur = estimateDurationWithCoupon(picked.menuIds, picked.variants, chosenCouponId);
       const durCheck = AdminTime.computeDurationOverride({ startTime, endTime, menuDurationMinutes: menuDur });
       if (!durCheck.ok) {
         feedback.append(el('p', 'error', durCheck.error));
@@ -1624,6 +1694,7 @@
         time: startTime,
         menuIds: picked.menuIds,
         variants: picked.variants,
+        ...(chosenCouponId ? { couponId: chosenCouponId } : {}),
         customer,
         note: noteInput.value.trim() || null,
         force
@@ -1759,7 +1830,8 @@
     }
     const h = $('k-history'); h.textContent = '';
     for (const r of currentCustomer.history) {
-      h.append(el('div', 'r', `${shortLabel(r.date)} ${r.time}　${r.menus.join('、')}${K_STATUS[r.status] || ''}`));
+      const couponStr = r.coupon ? `　クーポン：${r.coupon.name}（−${r.coupon.amountYen.toLocaleString('ja-JP')}円）` : '';
+      h.append(el('div', 'r', `${shortLabel(r.date)} ${r.time}　${r.menus.join('、')}${couponStr}${K_STATUS[r.status] || ''}`));
     }
     $('karte').scrollIntoView();
   }

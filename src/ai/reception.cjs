@@ -40,7 +40,7 @@ const SYSTEM_PROMPT = salon => `あなたは「${salon}」のLINE予約受付で
 それ以外（髪の悩みの相談、薬剤のこと、値引き交渉など）は「お店に直接お問い合わせください」と案内します。
 
 必ず守ること：
-- メニュー・料金・所要時間・空き時間は、必ず道具（tool）で調べた結果だけを伝える。推測で答えない。
+- メニュー・クーポン・料金・所要時間・空き時間は、必ず道具（tool）で調べた結果だけを伝える。推測や自前の値引き計算をしない。
 - 予約する前に、メニュー・日時・料金・お名前・電話番号を propose_booking で確定内容としてまとめ、その内容をお客様に見せて「この内容で予約してよろしいですか？」と聞く。確認を聞くときは、必ず同じ返事の中で先に propose_booking（変更は propose_change、キャンセルは propose_cancel）を呼ぶ。自分で書いた要約だけで確認しない。
 - 予約・変更・キャンセルが済んだら、その返事が確定のお知らせになる（別のメッセージは届かない）。「ご予約が確定しました」などは1回だけ書く。
 - お客様が「はい」「お願いします」などと答えたら、そのとき初めて create_booking を呼ぶ。答えを待たずに予約しない。
@@ -53,42 +53,44 @@ const SYSTEM_PROMPT = salon => `あなたは「${salon}」のLINE予約受付で
 const TOOLS = [
   {
     name: 'list_menus',
-    description: '予約できるメニュー・料金・所要時間の一覧を返す。長さなどで料金が変わるメニューは variants に選択肢がある。',
+    description: '予約できるメニュー・クーポン・料金・所要時間の一覧を返す。長さなどで料金が変わるメニューは variants に選択肢がある。クーポンを使うときは couponId を check_availability / propose_booking に渡す。',
     strict: true,
     input_schema: { type: 'object', properties: {}, required: [], additionalProperties: false }
   },
   {
     name: 'check_availability',
-    description: '指定したメニューで、startDate から days 日分の空き開始時刻・合計料金・所要時間を返す。variants が必要なメニューで未指定だと missingInformation に出る。',
+    description: '指定したメニュー（および任意で couponId）で、startDate から days 日分の空き開始時刻・合計料金・所要時間を返す。variants が必要なメニューで未指定だと missingInformation に出る。',
     strict: true,
     input_schema: {
       type: 'object',
       properties: {
-        menuIds: { type: 'array', items: { type: 'string' }, description: 'list_menus の id' },
+        menuIds: { type: 'array', items: { type: 'string' }, description: 'list_menus の menus[].id' },
         variants: { type: ['array', 'null'], items: { type: 'object', properties: { menuId: { type: 'string' }, variant: { type: 'string' } }, required: ['menuId', 'variant'], additionalProperties: false }, description: '長さなどの選択。不要なら null' },
+        couponId: { type: ['string', 'null'], description: '使うクーポンの id（list_menus の coupons[].id）。使わないなら null' },
         startDate: { type: 'string', description: 'YYYY-MM-DD' },
         days: { type: 'integer', description: '1〜7' }
       },
-      required: ['menuIds', 'variants', 'startDate', 'days'],
+      required: ['menuIds', 'variants', 'couponId', 'startDate', 'days'],
       additionalProperties: false
     }
   },
   {
     name: 'propose_booking',
-    description: '予約内容を確定前の案としてまとめる。空き・料金をその場で確認し、proposalId と、お客様に見せる確認文を返す。この時点ではまだ予約されない。',
+    description: '予約内容を確定前の案としてまとめる。空き・料金（クーポン値引き含む）をその場で確認し、proposalId と、お客様に見せる確認文を返す。この時点ではまだ予約されない。',
     strict: true,
     input_schema: {
       type: 'object',
       properties: {
         menuIds: { type: 'array', items: { type: 'string' } },
         variants: { type: ['array', 'null'], items: { type: 'object', properties: { menuId: { type: 'string' }, variant: { type: 'string' } }, required: ['menuId', 'variant'], additionalProperties: false } },
+        couponId: { type: ['string', 'null'], description: '使うクーポンの id（list_menus の coupons[].id）。使わないなら null' },
         date: { type: 'string', description: 'YYYY-MM-DD' },
         time: { type: 'string', description: 'HH:MM' },
         name: { type: 'string', description: 'お客様のお名前' },
         phone: { type: 'string', description: 'お客様の電話番号' },
         note: { type: ['string', 'null'], description: 'ご要望。なければ null' }
       },
-      required: ['menuIds', 'variants', 'date', 'time', 'name', 'phone', 'note'],
+      required: ['menuIds', 'variants', 'couponId', 'date', 'time', 'name', 'phone', 'note'],
       additionalProperties: false
     }
   },
@@ -188,40 +190,57 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
     return { r };
   }
   async function slotOk(r, date, time) {
-    const e = (await service.availability({ menuIds: r.menuIds, variants: r.variants, startDate: date, days: 1, excludeReservationId: r.id }, { kind: 'customer' }))[date];
+    const e = (await service.availability({ menuIds: r.menuIds, variants: r.variants, couponId: r.couponId || null, startDate: date, days: 1, excludeReservationId: r.id }, { kind: 'customer' }))[date];
     return e && e.scheduling && e.scheduling.availableStartTimes.includes(time) ? e : { availableStartTimes: e?.scheduling?.availableStartTimes || [] };
   }
 
   // Runs one tool call. `ctx` holds the conversation state (proposals, turn) and the customer.
   async function runTool(name, input, ctx) {
     switch (name) {
-      case 'list_menus':
-        return service.listMenus().map(m => ({ id: m.id, name: m.name, category: m.category, description: m.description || undefined,
+      case 'list_menus': {
+        const menus = service.listMenus().map(m => ({ id: m.id, name: m.name, category: m.category, description: m.description || undefined,
           ...(m.variants ? { variants: Object.fromEntries(Object.entries(m.variants).map(([k, v]) => [k, `${v.label} ${yen({ minYen: v.priceYen, maxYen: v.priceMaxYen })} ${v.durationMinutes}分`])) }
             : { price: yen({ minYen: m.priceYen, maxYen: m.priceMaxYen }), durationMinutes: m.durationMinutes }) }));
+        const coupons = (service.listCoupons ? service.listCoupons() : []).map(c => ({
+          id: c.id, name: c.name, description: c.description || undefined, menuIds: c.menuIds,
+          ...(c.priceYen !== null ? { price: `${c.priceYen.toLocaleString('ja-JP')}円` } : { discount: `${c.discountYen.toLocaleString('ja-JP')}円引き` }),
+          ...(c.durationMinutes ? { durationMinutes: c.durationMinutes } : {}),
+          ...(c.validFrom ? { validFrom: c.validFrom } : {}),
+          ...(c.validUntil ? { validUntil: c.validUntil } : {}),
+          ...(c.weekdays ? { weekdays: c.weekdays } : {})
+        }));
+        return { menus, coupons };
+      }
       case 'check_availability': {
         const days = Math.min(Math.max(Number(input.days) || 1, 1), 7);
-        const out = await service.availability({ menuIds: input.menuIds, variants: toVariants(input.variants), startDate: input.startDate, days }, { kind: 'customer' });
+        const couponId = input.couponId || null;
+        const out = await service.availability({ menuIds: input.menuIds, variants: toVariants(input.variants), couponId, startDate: input.startDate, days }, { kind: 'customer' });
         return Object.entries(out).map(([date, e]) => ({
           date, weekday: '日月火水木金土'[T.WEEKDAYS.indexOf(T.weekday(date))], state: e.state, reasons: e.reasons.map(r => r.code),
           missingInformation: e.missingInformation, menus: e.pricing ? e.pricing.items.map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name) : null,
-          total: e.pricing ? yen(e.pricing.total) : null, discount: e.pricing?.discount.amountYen ? `${e.pricing.discount.label || 'セット割'} -${e.pricing.discount.amountYen}円` : null,
+          total: e.pricing ? yen(e.pricing.total) : null,
+          coupon: e.pricing?.coupon ? `${e.pricing.coupon.name}（−${e.pricing.coupon.amountYen.toLocaleString('ja-JP')}円）` : null,
+          discount: e.pricing?.discount.amountYen ? `${e.pricing.discount.label || 'セット割'} -${e.pricing.discount.amountYen}円` : null,
           durationMinutes: e.durationMinutes, availableStartTimes: e.scheduling?.availableStartTimes || []
         }));
       }
       case 'propose_booking': {
         const variants = toVariants(input.variants);
-        const e = (await service.availability({ menuIds: input.menuIds, variants, startDate: input.date, days: 1 }, { kind: 'customer' }))[input.date];
+        const couponId = input.couponId || null;
+        const e = (await service.availability({ menuIds: input.menuIds, variants, couponId, startDate: input.date, days: 1 }, { kind: 'customer' }))[input.date];
         if (!e || e.missingInformation.length) return { ok: false, reason: 'missing_information', missingInformation: e ? e.missingInformation : [] };
-        if (!e.scheduling || !e.scheduling.availableStartTimes.includes(input.time)) return { ok: false, reason: 'not_available', availableStartTimes: e?.scheduling?.availableStartTimes || [] };
+        if (!e.scheduling || !e.scheduling.availableStartTimes.includes(input.time)) {
+          return { ok: false, reason: e?.reasons?.[0]?.code || 'not_available', availableStartTimes: e?.scheduling?.availableStartTimes || [] };
+        }
         try { require('../booking.cjs').defaultValidateCustomer({ name: input.name, phone: input.phone }); }
         catch (err) { return { ok: false, reason: err.code }; }
         const id = 'p' + crypto.randomBytes(6).toString('hex');
         const end = T.toTime(T.toMinutes(input.time) + e.durationMinutes);
         const menus = e.pricing.items.map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name).join('、');
-        const confirmation = `${input.date}（${wdOf(input.date)}）${input.time}〜${end}\n${menus}\n${yen(e.pricing.total)}\n${input.name} 様／${input.phone}${input.note ? '\nご要望：' + input.note : ''}`;
+        const couponLine = e.pricing.coupon ? `\nクーポン：${e.pricing.coupon.name}（−${e.pricing.coupon.amountYen.toLocaleString('ja-JP')}円）` : '';
+        const confirmation = `${input.date}（${wdOf(input.date)}）${input.time}〜${end}\n${menus}${couponLine}\n${yen(e.pricing.total)}\n${input.name} 様／${input.phone}${input.note ? '\nご要望：' + input.note : ''}`;
         ctx.proposed = true;
-        ctx.state.proposals[id] = { kind: 'booking', turn: ctx.state.turn, menuIds: input.menuIds, variants, date: input.date, time: input.time,
+        ctx.state.proposals[id] = { kind: 'booking', turn: ctx.state.turn, menuIds: input.menuIds, variants, couponId, date: input.date, time: input.time,
           name: input.name, phone: input.phone, note: input.note || null, summary: confirmation };
         return { ok: true, proposalId: id, confirmation };
       }
@@ -229,7 +248,7 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
         // The customer must have answered after seeing the proposal.
         const { p, error } = proposalFor(ctx, input.proposalId, 'booking');
         if (error) return error;
-        const out = await service.create({ requestId: 'ai-' + input.proposalId, menuIds: p.menuIds, variants: p.variants, date: p.date, time: p.time,
+        const out = await service.create({ requestId: 'ai-' + input.proposalId, menuIds: p.menuIds, variants: p.variants, couponId: p.couponId || null, date: p.date, time: p.time,
           customer: { name: p.name, phone: p.phone, lineUserId: ctx.userId }, note: p.note }, AI_CUSTOMER);
         if (!out.ok) {
           if (out.code === 'daily_limit_reached') {
@@ -259,7 +278,8 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
         ctx.proposed = true;
         ctx.state.proposals[id] = { kind: 'change', turn: ctx.state.turn, reservationId: r.id, revision: r.revision, date: input.date, time: input.time };
         const end = T.toTime(T.toMinutes(input.time) + e.durationMinutes);
-        return { ok: true, proposalId: id, confirmation: `変更前：${short(r)}〜\n変更後：${input.date}（${wdOf(input.date)}）${input.time}〜${end}\n${menusOf(r)}\n${yen(e.pricing.total)}` };
+        const couponLine = e.pricing?.coupon ? `\nクーポン：${e.pricing.coupon.name}（−${e.pricing.coupon.amountYen.toLocaleString('ja-JP')}円）` : '';
+        return { ok: true, proposalId: id, confirmation: `変更前：${short(r)}〜\n変更後：${input.date}（${wdOf(input.date)}）${input.time}〜${end}\n${menusOf(r)}${couponLine}\n${yen(e.pricing.total)}` };
       }
       case 'change_booking': {
         const { p, error } = proposalFor(ctx, input.proposalId, 'change');
