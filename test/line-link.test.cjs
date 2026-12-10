@@ -7,6 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -67,7 +68,21 @@ async function start({ env = {}, config = {}, nowIso = '2026-12-08T00:00:00.000Z
     log: { error() {}, warn() {} }
   });
   await new Promise(r => app.server.listen(0, '127.0.0.1', r));
-  const base = 'http://127.0.0.1:' + app.server.address().port;
+  const port = app.server.address().port;
+  const base = 'http://127.0.0.1:' + port;
+  const rawGet = rawPath => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: rawPath, method: 'GET' }, res => {
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        body: Buffer.concat(chunks).toString('utf8')
+      }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
   const call = async (p, { method = 'GET', body, headers = {} } = {}) => {
     const res = await fetch(base + p, {
       method,
@@ -81,6 +96,7 @@ async function start({ env = {}, config = {}, nowIso = '2026-12-08T00:00:00.000Z
     ...app,
     pushes: f.pushes,
     call,
+    rawGet,
     setNow: iso => { currentNow = new Date(iso); },
     close: () => new Promise(r => app.server.close(r))
   };
@@ -426,4 +442,102 @@ test('mypage.html, app.js linked LIFF UI, and richmenu maker My Page option work
   $('editLineCustomer').onclick();
   assert.equal($('lineLinkedBox').hidden, true);
   assert.equal($('customerInputs').hidden, false);
+});
+
+test('LIFF sub-path static serving (/booking.html/mypage.html, /booking.html/style.css, /mypage.html) and path traversal protection', async t => {
+  const s = await start();
+  t.after(s.close);
+
+  const expectedMypage = fs.readFileSync(path.join(__dirname, '../examples/line-booking/public/mypage.html'), 'utf8');
+  const expectedStyle = fs.readFileSync(path.join(__dirname, '../examples/line-booking/public/style.css'), 'utf8');
+
+  // mypage.html uses absolute paths for CSS, config.js, and API
+  assert.match(expectedMypage, /href="\/style\.css"/);
+  assert.match(expectedMypage, /src="\/config\.js"/);
+  assert.doesNotMatch(expectedMypage, /href="style\.css"/);
+
+  // GET /booking.html/mypage.html -> 200 with exact mypage.html contents
+  const subMypage = await s.rawGet('/booking.html/mypage.html');
+  assert.equal(subMypage.status, 200);
+  assert.match(String(subMypage.headers['content-type'] || ''), /text\/html/);
+  assert.equal(subMypage.body, expectedMypage);
+
+  // GET /booking.html/style.css -> 200 with exact style.css contents
+  const subStyle = await s.rawGet('/booking.html/style.css');
+  assert.equal(subStyle.status, 200);
+  assert.match(String(subStyle.headers['content-type'] || ''), /text\/css/);
+  assert.equal(subStyle.body, expectedStyle);
+
+  // GET /mypage.html -> still 200
+  const directMypage = await s.rawGet('/mypage.html');
+  assert.equal(directMypage.status, 200);
+  assert.equal(directMypage.body, expectedMypage);
+
+  // Traversal attempts and empty sub-path -> 404
+  for (const badPath of [
+    '/booking.html/../server.cjs',
+    '/booking.html/%2e%2e/server.cjs',
+    '/booking.html/..%2fserver.cjs',
+    '/booking.html/../public/mypage.html',
+    '/booking.html/',
+    '/booking.html//etc/passwd'
+  ]) {
+    const res = await s.rawGet(badPath);
+    assert.equal(res.status, 404, `expected 404 for ${badPath}`);
+  }
+});
+
+test('app.js with liff.state hides booking UI and hands off to liff.init() without fetching menus', async () => {
+  const APP_SRC = fs.readFileSync(path.join(__dirname, '../examples/line-booking/public/app.js'), 'utf8');
+  const elements = new Map();
+  const fakeEl = () => {
+    const props = { value: '', textContent: '', hidden: false, style: { setProperty() {} } };
+    const fn = () => fakeEl();
+    return new Proxy(props, { get: (t, k) => (k in t ? t[k] : fn), set: (t, k, v) => { t[k] = v; return true; } });
+  };
+  const $ = id => { if (!elements.has(id)) elements.set(id, fakeEl()); return elements.get(id); };
+  const headEl = fakeEl();
+  const calls = [];
+  const fetched = [];
+  const liff = {
+    init: async o => { calls.push(['init', o.liffId]); },
+    isInClient: () => { calls.push(['isInClient']); return true; },
+    isLoggedIn: () => true,
+    login: () => { calls.push(['login']); },
+    getIDToken: () => 'tok-1',
+    getProfile: async () => ({ displayName: 'LINE名' })
+  };
+  const document = {
+    title: '',
+    getElementById: $,
+    querySelector: sel => (sel === '.bk-head' ? headEl : null),
+    documentElement: { style: { setProperty() {} } },
+    head: { append: s => { calls.push(['sdk']); setImmediate(s.onload); } },
+    createElement: tag => (tag === 'script' ? {} : fakeEl()),
+    addEventListener() {}
+  };
+  const window = {
+    SALON: { name: 'テストヘア', timeZone: 'Asia/Tokyo', liffId: '2000000000-AbCdEfGh' },
+    location: { search: '?liff.state=%2Fmypage.html' },
+    scrollTo() {},
+    addEventListener() {}
+  };
+  const fetchImpl = async url => { fetched.push(url); return { ok: true, status: 200, json: async () => ({}) }; };
+  const ctx = vm.createContext({
+    window,
+    location: window.location,
+    document,
+    liff,
+    fetch: fetchImpl,
+    crypto: { randomUUID: () => 'u1' },
+    Intl, Date, Math, JSON, Promise, URLSearchParams, Map, Set, Object, Array, Number, String, Error,
+    console: { error() {}, log() {} }
+  });
+  vm.runInContext(APP_SRC, ctx);
+  for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));
+
+  assert.equal($('bookingForm').hidden, true);
+  assert.equal(headEl.hidden, true);
+  assert.deepEqual(calls, [['sdk'], ['init', '2000000000-AbCdEfGh']]);
+  assert.deepEqual(fetched, []);
 });

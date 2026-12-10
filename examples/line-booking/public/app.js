@@ -107,6 +107,28 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   const newRequestId = () => 'web-' + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
 
   const salon = window.SALON || {};
+  // When opened via a LIFF sub-path URL (e.g. https://liff.line.me/<ID>/mypage.html), LINE opens the endpoint
+  // (/booking.html?liff.state=%2Fmypage.html) first and redirects inside liff.init(). Avoid drawing the booking UI
+  // while handing off to liff.init().
+  const hasLiffState = (() => {
+    try {
+      const search = (window.location && typeof window.location.search === 'string')
+        ? window.location.search
+        : (typeof location !== 'undefined' && location && typeof location.search === 'string' ? location.search : '');
+      return new URLSearchParams(search).has('liff.state');
+    } catch (_) { return false; }
+  })();
+  if (salon.liffId && hasLiffState) {
+    const form = $('bookingForm');
+    if (form) form.hidden = true;
+    const head = typeof document.querySelector === 'function' ? document.querySelector('.bk-head') : null;
+    if (head) head.hidden = true;
+    try {
+      await new Promise((ok, ng) => { const s = document.createElement('script'); s.src = 'https://static.line-scdn.net/liff/edge/2/sdk.js'; s.onload = ok; s.onerror = ng; document.head.append(s); });
+      await liff.init({ liffId: salon.liffId });
+    } catch (e) { console.error(e); }
+    return;
+  }
   // "Today" is the salon's date (e.g. Asia/Tokyo), not the phone's.
   const today = (() => { try { return new Intl.DateTimeFormat('en-CA', { timeZone: salon.timeZone || 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); } catch (_) { return iso(new Date()); } })();
   const mondayOf = s => addDays(s, -((wdOf(s) + 6) % 7));

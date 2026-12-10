@@ -470,8 +470,24 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       return res.end(html);
     }
     if (req.method === 'GET') {
+      // Reject path traversal before URL normalization and after percent-decoding (e.g. /booking.html/../server.cjs).
+      const rawPath = String(req.url || '/').split(/[?#]/, 1)[0];
+      let decodedRaw;
+      try { decodedRaw = decodeURIComponent(rawPath); } catch (_) { return send(res, 404, { code: 'not_found' }); }
+      if (decodedRaw.includes('\0') || decodedRaw.includes('\\') || decodedRaw.split('/').includes('..')) {
+        return send(res, 404, { code: 'not_found' });
+      }
       // The booking page answers at /booking.html (use this as the LIFF endpoint URL) and, without a homepage, at / too.
-      const file = path.normalize(path.join(PUBLIC, p === '/' || p === '/booking.html' ? 'index.html' : p));
+      // LIFF sub-paths (e.g. /booking.html/mypage.html, /booking.html/style.css) map to files inside public/.
+      let rel;
+      if (p === '/' || p === '/booking.html') rel = 'index.html';
+      else if (p.startsWith('/booking.html/')) rel = p.slice('/booking.html/'.length);
+      else rel = p.replace(/^\/+/, '');
+      try { rel = decodeURIComponent(rel); } catch (_) { return send(res, 404, { code: 'not_found' }); }
+      if (!rel || rel.startsWith('/') || rel.includes('\0') || rel.includes('\\') || rel.split('/').includes('..')) {
+        return send(res, 404, { code: 'not_found' });
+      }
+      const file = path.resolve(PUBLIC, rel);
       if (!file.startsWith(PUBLIC + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return send(res, 404, { code: 'not_found' });
       res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' });
       return fs.createReadStream(file).pipe(res);
