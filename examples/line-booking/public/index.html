@@ -61,6 +61,11 @@
         <input type="email" id="email" name="email" inputmode="email" autocomplete="email" maxlength="254" placeholder="example@example.com" aria-describedby="emailHint">
         <p id="emailHint" class="hint">ご予約の確認メールと前日のお知らせをお送りします。</p>
       </div>
+      <div id="rememberField" class="remember-field" hidden>
+        <label class="policy-check" for="rememberCustomer"><input id="rememberCustomer" type="checkbox" aria-describedby="rememberHint"><span>次回のために、お名前・電話番号・メールアドレスをこの端末に記憶する</span></label>
+        <p id="rememberHint" class="hint remember-hint">共用のパソコン・タブレットではチェックしないでください</p>
+        <button id="clearRemembered" type="button" class="remember-clear" hidden>記憶した情報を消す</button>
+      </div>
       <label for="note">メッセージ・ご要望があればどうぞ（任意）</label>
       <textarea id="note" name="note" rows="2" maxlength="500"></textarea>
       <section class="cancel-policy" aria-labelledby="cancelPolicyHeading">

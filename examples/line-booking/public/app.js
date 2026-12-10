@@ -1,7 +1,96 @@
 'use strict';
 // Booking page: 1 メニュー → 2 日時（週の空き状況） → 3 お客様情報 → 4 確認.
 // The week view is a table: one row per start time, one column per day, ◎ = bookable, black = not bookable.
-(async function () {
+
+const CUSTOMER_STORAGE_PREFIX = 'salon-booking:customer:';
+const CUSTOMER_LIMITS = { name: 40, phone: 40, email: 254 };
+
+function customerStorageKey(salonName) {
+  return CUSTOMER_STORAGE_PREFIX + String(salonName || '');
+}
+
+function canUseStorage(storage) {
+  if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function' || typeof storage.removeItem !== 'function') {
+    return false;
+  }
+  const probe = 'salon-booking:__probe__';
+  try {
+    storage.setItem(probe, '1');
+    storage.removeItem(probe);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function clearRememberedCustomer(storage, salonName) {
+  if (!storage || typeof storage.removeItem !== 'function') return false;
+  try {
+    storage.removeItem(customerStorageKey(salonName));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function loadRememberedCustomer(storage, salonName, limits = CUSTOMER_LIMITS) {
+  if (!storage || typeof storage.getItem !== 'function') return null;
+  const key = customerStorageKey(salonName);
+  const discard = () => { clearRememberedCustomer(storage, salonName); return null; };
+  let raw;
+  try { raw = storage.getItem(key); } catch (_) { return null; }
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== 'string') return discard();
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch (_) { return discard(); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return discard();
+  if (parsed.v !== 1) return discard();
+  if (typeof parsed.name !== 'string' || typeof parsed.phone !== 'string' || typeof parsed.email !== 'string' || typeof parsed.savedAt !== 'string') {
+    return discard();
+  }
+  if (parsed.name.length > limits.name || parsed.phone.length > limits.phone || parsed.email.length > limits.email) {
+    return discard();
+  }
+  if (!parsed.name.trim() && !parsed.phone.trim() && !parsed.email.trim()) {
+    return discard();
+  }
+  return { v: 1, name: parsed.name, phone: parsed.phone, email: parsed.email, savedAt: parsed.savedAt };
+}
+
+function saveRememberedCustomer(storage, salonName, data, now = () => new Date(), limits = CUSTOMER_LIMITS) {
+  if (!storage || typeof storage.setItem !== 'function') return false;
+  const src = data && typeof data === 'object' ? data : {};
+  const name = typeof src.name === 'string' ? src.name.trim() : '';
+  const phone = typeof src.phone === 'string' ? src.phone.trim() : '';
+  const email = typeof src.email === 'string' ? src.email.trim() : '';
+  if (name.length > limits.name || phone.length > limits.phone || email.length > limits.email) return false;
+  try {
+    storage.setItem(customerStorageKey(salonName), JSON.stringify({
+      v: 1,
+      name,
+      phone,
+      email,
+      savedAt: now().toISOString()
+    }));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+if (typeof module === 'object' && module.exports) {
+  module.exports = {
+    CUSTOMER_STORAGE_PREFIX,
+    CUSTOMER_LIMITS,
+    customerStorageKey,
+    canUseStorage,
+    loadRememberedCustomer,
+    saveRememberedCustomer,
+    clearRememberedCustomer
+  };
+}
+
+if (typeof document !== 'undefined' && typeof window !== 'undefined') (async function () {
   const $ = id => document.getElementById(id);
   const yen = n => n.toLocaleString('ja-JP') + '円';
   const range = (a, b) => a === b ? yen(a) : `${yen(a)}〜${yen(b)}`;
@@ -56,6 +145,26 @@
   if (needEmail()) {
     $('emailField').hidden = false;
     $('email').required = true;
+  }
+
+  // ---- Optional localStorage remember-customer (device-local only, opt-in) ----
+  const storage = (() => { try { return window.localStorage; } catch (_) { return null; } })();
+  const storageOk = canUseStorage(storage);
+  if (storageOk) {
+    $('rememberField').hidden = false;
+    const remembered = loadRememberedCustomer(storage, salon.name);
+    if (remembered) {
+      if (remembered.name) $('name').value = remembered.name;
+      if (remembered.phone) $('phone').value = remembered.phone;
+      if (needEmail() && remembered.email) $('email').value = remembered.email;
+      $('rememberCustomer').checked = true;
+      $('clearRemembered').hidden = false;
+    } else {
+      $('rememberCustomer').checked = false;
+      $('clearRemembered').hidden = true;
+    }
+  } else {
+    $('rememberField').hidden = true;
   }
 
   const api = async (url, opts) => {
@@ -299,6 +408,15 @@
   const customerReady = () => $('name').value.trim() && $('phone').value.trim() && (!needEmail() || $('email').value.trim()) && $('cancelPolicy').checked;
   for (const id of ['name', 'phone', 'email', 'cancelPolicy']) $(id).addEventListener('input', () => { $('reviewBtn').disabled = !customerReady(); });
   $('cancelPolicy').addEventListener('change', () => { $('reviewBtn').disabled = !customerReady(); });
+  $('clearRemembered').onclick = () => {
+    clearRememberedCustomer(storage, salon.name);
+    $('name').value = '';
+    $('phone').value = '';
+    $('email').value = '';
+    $('rememberCustomer').checked = false;
+    $('clearRemembered').hidden = true;
+    $('reviewBtn').disabled = !customerReady();
+  };
 
   function reviewRows(box, extra = []) {
     box.textContent = '';
@@ -362,6 +480,17 @@
         showStep('date');
         $('error').textContent = 'その時間は先に埋まってしまいました。別の時間を選んでください。';
         return;
+      }
+      if (storageOk) {
+        if ($('rememberCustomer').checked) {
+          saveRememberedCustomer(storage, salon.name, {
+            name: customer.name,
+            phone: customer.phone,
+            email: needEmail() ? (customer.email || '') : ''
+          });
+        } else {
+          clearRememberedCustomer(storage, salon.name);
+        }
       }
       const r = out.reservation;
       $('bookingForm').hidden = true;
