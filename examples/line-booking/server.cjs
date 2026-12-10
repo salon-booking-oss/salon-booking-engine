@@ -476,6 +476,26 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
           }
         } : out);
       }
+      if (req.method === 'GET' && p === '/api/admin/customers/delete/search') {
+        const limitParam = url.searchParams.get('limit');
+        return sendAdmin(200, await svc.searchReservationsForDeletion({
+          query: url.searchParams.get('q') || '',
+          ...(limitParam !== null ? { limit: Number(limitParam) } : {})
+        }, STAFF));
+      }
+      if (req.method === 'POST' && p === '/api/admin/customers/delete/preview') {
+        const out = await svc.previewCustomerDeletion(await readBody(req), STAFF);
+        return sendAdmin(out.ok ? 200 : 409, out);
+      }
+      if (req.method === 'POST' && p === '/api/admin/customers/delete') {
+        let out;
+        try {
+          out = await svc.deleteCustomerData(await readBody(req), STAFF);
+        } finally {
+          save();
+        }
+        return sendAdmin(out.ok ? 200 : 409, out);
+      }
       if (req.method === 'GET' && p === '/api/admin/customers') {
         const limitParam = url.searchParams.get('limit');
         const offsetParam = url.searchParams.get('offset');

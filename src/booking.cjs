@@ -48,6 +48,10 @@ function lineLinkPathOf(lineUserId) {
   return 'lineLinks/' + crypto.createHash('sha256').update(String(lineUserId), 'utf8').digest('hex').slice(0, 32);
 }
 
+function conversationPathOf(lineUserId) {
+  return 'conversations/' + crypto.createHash('sha256').update('line:' + String(lineUserId), 'utf8').digest('hex').slice(0, 40);
+}
+
 function defaultValidateCustomer(c) {
   if (!c || typeof c !== 'object') fail('invalid_customer');
   const name = typeof c.name === 'string' ? c.name.normalize('NFKC').trim() : '';
@@ -97,14 +101,18 @@ function createBookingService({
   const dayPath = date => 'days/' + date;
   const resPath = id => 'reservations/' + id;
   const opPath = id => 'operations/' + id;
+  const notifPath = id => 'notifications/' + id;
+  const deletionPath = id => 'deletions/' + id;
   const limitPath = date => 'limits/' + date;
   const hashKey = value => crypto.createHash('sha256').update(value).digest('hex').slice(0, 24);
   const SETTINGS = 'settings/specialDays';
   const OVERRIDES = 'settings/overrides';
   const customerPath = id => 'customers/' + id;
   const lineLinkPath = lineLinkPathOf;
+  const convPath = conversationPathOf;
   const normName = s => String(s || '').normalize('NFKC').replace(/\s+/g, '');
   const normPhone = s => String(s || '').normalize('NFKC').replace(/[-\s()]/g, '');
+  const normEmail = s => (s === undefined || s === null || s === '' ? '' : String(s).trim().toLowerCase());
 
   // Effective config = config.json + settings/overrides (single-entry cache keyed by canonical values).
   let cachedOvKey = '';
@@ -993,106 +1001,610 @@ function createBookingService({
     return { ok: true, targetId: tId, sourceId: sId, rewrittenReservations: rewritten, resumed: !!phase1.resumed };
   }
 
-  // このお客様を削除: refuses if any active upcoming reservation exists.
-  // Anonymizes customer PII on all past/inactive reservations (preserving date/menu/pricing as sales records),
-  // deletes the karte (and any merged-into-it source kartes) and deletes lineLinks.
-  async function deleteCustomer({ customerId, confirmName }, actorInput) {
-    karteActor(actorInput);
-    const cid = String(customerId || '');
-    if (!cid) fail('customer_not_found');
-    const cDoc = await store.get(customerPath(cid));
-    if (!cDoc.exists || cDoc.data.mergedInto) fail('customer_not_found');
-    const c = cDoc.data;
+  // ------------------------------------------------------------------ お客様データ削除（カルテON/OFF両対応・再開可能・冪等）
+  function storeActor(actorInput) {
+    const actor = actorOf(actorInput);
+    if (actor.kind !== 'store') fail('unauthorized_store_operation');
+    return actor;
+  }
 
-    if (confirmName !== undefined && normName(confirmName) !== normName(c.name)) {
-      return { ok: false, code: 'confirm_name_mismatch' };
+  function isUpcomingActive(r, nowKey) {
+    return !!(r && r.kind === 'reservation' && ACTIVE.includes(r.status) && (r.start.date + ' ' + r.start.time) >= nowKey);
+  }
+
+  function formatMenusOf(r) {
+    return (r.pricing?.items || []).map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name);
+  }
+
+  function formatUpcomingItem(r) {
+    return {
+      id: r.id,
+      date: r.start.date,
+      startTime: r.start.time,
+      endTime: r.end.time,
+      status: r.status,
+      menus: formatMenusOf(r)
+    };
+  }
+
+  function anonymizeReservationDoc(r, nowIso) {
+    const next = {
+      ...r,
+      customer: { name: '削除済みのお客様', deleted: true },
+      note: null,
+      updatedAt: nowIso
+    };
+    delete next.customerId;
+    delete next.staffNote;
+    delete next.reminder;
+    delete next.history;
+    return next;
+  }
+
+  function anonymizeOperationReservation(r) {
+    const next = { ...r, note: null };
+    if ('customer' in next && next.customer !== null) {
+      next.customer = { name: '削除済みのお客様', deleted: true };
     }
+    delete next.customerId;
+    delete next.staffNote;
+    delete next.reminder;
+    delete next.history;
+    return next;
+  }
+
+  function phoneNameKey(phone, name) {
+    const p = normPhone(phone);
+    const n = normName(name);
+    return p && n ? `${p}:${n}` : '';
+  }
+
+  function reservationMatchesFingerprints(r, fp) {
+    if (!r || r.kind !== 'reservation' || r.customer?.deleted) return false;
+    if (r.customerId && fp.customerIds.includes(r.customerId)) return true;
+    const c = r.customer;
+    if (!c) return false;
+    if (c.lineUserId && fp.lineHashes.includes(sha256('delmatch:line:' + String(c.lineUserId)))) return true;
+    const pn = phoneNameKey(c.phone, c.name);
+    if (pn && fp.phoneNameHashes.includes(sha256('delmatch:pn:' + pn))) return true;
+    const em = normEmail(c.email);
+    if (em && fp.emailHashes.includes(sha256('delmatch:email:' + em))) return true;
+    return false;
+  }
+
+  // Search non-deleted reservations by phone, email, or name (works even when features.karte is OFF).
+  // Expands candidates to also include any other reservations matching the phone or email of direct hits.
+  async function searchReservationsForDeletion({ query = '', limit = 200 } = {}, actorInput) {
+    storeActor(actorInput);
+    const rawQ = String(query || '').normalize('NFKC').trim();
+    if (!rawQ) return { ok: true, candidates: [] };
+    const qLower = rawQ.toLowerCase();
+    const qNoSpace = qLower.replace(/\s+/g, '');
+    const qDigits = rawQ.replace(/[-\s()]/g, '');
+    const isPhoneQ = /^\d{3,}$/.test(qDigits);
+    const lim = Math.min(Math.max(Math.floor(Number(limit) || 200), 1), 500);
 
     const cNow = clock();
     const nowKey = cNow.date + ' ' + cNow.time;
-    const allCustomers = (await store.list('customers/')).map(x => x.data).filter(Boolean);
-    const mergedSources = allCustomers.filter(x => x.mergedInto === cid);
-    const lineUserIds = [...new Set([c.lineUserId, ...mergedSources.map(x => x.lineUserId)].filter(Boolean))];
+    const allRes = (await store.list('reservations/'))
+      .map(x => x.data)
+      .filter(r => r && r.kind === 'reservation' && !r.customer?.deleted);
 
-    const allRes = (await store.list('reservations/')).map(x => x.data).filter(Boolean);
-    const linkedIds = new Set(c.reservationIds || []);
-    for (const ms of mergedSources) for (const rid of (ms.reservationIds || [])) linkedIds.add(rid);
-    const relatedRes = allRes.filter(r =>
-      linkedIds.has(r.id) ||
-      r.customerId === cid ||
-      mergedSources.some(ms => r.customerId === ms.id) ||
-      (r.customer?.lineUserId && lineUserIds.includes(r.customer.lineUserId))
-    );
-
-    const upcoming = relatedRes.filter(r =>
-      r.kind === 'reservation' && ACTIVE.includes(r.status) && (r.start.date + ' ' + r.start.time) >= nowKey
-    );
-    if (upcoming.length > 0) {
-      return { ok: false, code: 'has_upcoming_reservations', upcomingCount: upcoming.length };
-    }
-
-    // Anonymize reservations in batches (20 per transaction).
-    const resIdsToClean = [...new Set(relatedRes.map(r => r.id))];
-    let anonymized = 0;
-    const chunkSize = 20;
-    for (let i = 0; i < resIdsToClean.length; i += chunkSize) {
-      const chunk = resIdsToClean.slice(i, i + chunkSize);
-      const out = await store.runTransaction(async tx => {
-        const docs = await tx.getAll([customerPath(cid), ...chunk.map(resPath)]);
-        if (!docs[0].exists) fail('customer_not_found');
-        const nowIso = isoNow();
-        const checkNow = clock();
-        const checkKey = checkNow.date + ' ' + checkNow.time;
-        const toWrite = [];
-        for (let j = 0; j < chunk.length; j++) {
-          const rDoc = docs[j + 1];
-          if (!rDoc.exists || !rDoc.data) continue;
-          const r = rDoc.data;
-          if (r.kind === 'reservation' && ACTIVE.includes(r.status) && (r.start.date + ' ' + r.start.time) >= checkKey) {
-            return { blocked: true };
-          }
-          const next = {
-            ...r,
-            customer: { name: '削除済みのお客様', phone: '', email: null, lineUserId: null },
-            updatedAt: nowIso
-          };
-          delete next.customerId;
-          toWrite.push({ path: resPath(r.id), data: next });
-        }
-        for (const w of toWrite) tx.set(w.path, w.data);
-        return { blocked: false, count: toWrite.length };
-      });
-      if (out.blocked) return { ok: false, code: 'has_upcoming_reservations', upcomingCount: 1 };
-      anonymized += out.count;
-    }
-
-    // Delete karte, any merged source kartes, and associated lineLinks atomically.
-    const linkPaths = lineUserIds.map(lineLinkPath);
-    const delOut = await store.runTransaction(async tx => {
-      const paths = [customerPath(cid), ...mergedSources.map(m => customerPath(m.id)), ...linkPaths];
-      const docs = await tx.getAll(paths);
-      if (!docs[0].exists) fail('customer_not_found');
-      const curIds = docs[0].data.reservationIds || [];
-      const missed = curIds.filter(id => !resIdsToClean.includes(id));
-      if (missed.length) return { retryNeeded: true };
-      tx.delete(customerPath(cid));
-      for (let i = 0; i < mergedSources.length; i++) {
-        if (docs[1 + i].exists) tx.delete(customerPath(mergedSources[i].id));
-      }
-      let deletedLinks = 0;
-      for (let i = 0; i < linkPaths.length; i++) {
-        if (docs[1 + mergedSources.length + i].exists) {
-          tx.delete(linkPaths[i]);
-          deletedLinks++;
-        }
-      }
-      return { retryNeeded: false, deletedLinks };
+    const directHits = allRes.filter(r => {
+      const c = r.customer || {};
+      if (isPhoneQ && normPhone(c.phone).includes(qDigits)) return true;
+      if (c.email && normEmail(c.email).includes(qLower)) return true;
+      if (c.name && normName(c.name).toLowerCase().includes(qNoSpace)) return true;
+      return false;
     });
-    if (delOut.retryNeeded) {
-      return { ok: false, code: 'has_upcoming_reservations', upcomingCount: 1 };
+    if (!directHits.length) return { ok: true, candidates: [] };
+
+    const directSet = new Set(directHits.map(r => r.id));
+    const phones = new Set();
+    const emails = new Set();
+    const lineIds = new Set();
+    const custIds = new Set();
+    for (const r of directHits) {
+      const p = normPhone(r.customer?.phone); if (p) phones.add(p);
+      const e = normEmail(r.customer?.email); if (e) emails.add(e);
+      if (r.customer?.lineUserId) lineIds.add(r.customer.lineUserId);
+      if (r.customerId) custIds.add(r.customerId);
     }
 
-    return { ok: true, deletedCustomerId: cid, anonymizedReservations: anonymized, deletedLineLink: delOut.deletedLinks > 0 };
+    const candidates = allRes
+      .filter(r => {
+        if (directSet.has(r.id)) return true;
+        const c = r.customer || {};
+        if (phones.size && phones.has(normPhone(c.phone))) return true;
+        if (emails.size && emails.has(normEmail(c.email))) return true;
+        if (c.lineUserId && lineIds.has(c.lineUserId)) return true;
+        if (r.customerId && custIds.has(r.customerId)) return true;
+        return false;
+      })
+      .sort((a, b) => (a.start.date + ' ' + a.start.time < b.start.date + ' ' + b.start.time ? 1 : -1))
+      .slice(0, lim)
+      .map(r => ({
+        id: r.id,
+        date: r.start.date,
+        startTime: r.start.time,
+        endTime: r.end.time,
+        status: r.status,
+        cancelReason: r.cancelReason || null,
+        upcoming: isUpcomingActive(r, nowKey),
+        menus: formatMenusOf(r),
+        total: r.pricing?.total || null,
+        customer: {
+          name: r.customer?.name || '',
+          phone: r.customer?.phone || '',
+          email: r.customer?.email || null,
+          line: !!r.customer?.lineUserId
+        },
+        customerId: r.customerId || null,
+        directMatch: directSet.has(r.id)
+      }));
+
+    return { ok: true, candidates };
+  }
+
+  function normalizeDeletionTarget({ customerId = null, reservationIds = null } = {}) {
+    const cid = customerId ? String(customerId).trim() : null;
+    const rids = Array.isArray(reservationIds)
+      ? [...new Set(reservationIds.map(x => String(x || '').trim()).filter(Boolean))].sort()
+      : null;
+    if (!cid && (!rids || !rids.length)) fail('invalid_deletion_target');
+    return { cid, rids: rids && rids.length ? rids : null };
+  }
+
+  async function collectDeletionPlan({ cid, rids, confirmName = undefined }) {
+    const [rawCustomers, rawReservations, rawOps, rawNotifs] = await Promise.all([
+      store.list('customers/'),
+      store.list('reservations/'),
+      store.list('operations/'),
+      store.list('notifications/')
+    ]);
+    const allCustomers = rawCustomers.map(x => x.data).filter(Boolean);
+    const custById = new Map(allCustomers.map(c => [c.id, c]));
+    const allRes = rawReservations.map(x => x.data).filter(Boolean);
+    const activeNonDeletedRes = allRes.filter(r => r.kind === 'reservation' && !r.customer?.deleted);
+    const resById = new Map(activeNonDeletedRes.map(r => [r.id, r]));
+
+    const collectMergedChain = seedIds => {
+      const set = new Set(seedIds);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const c of allCustomers) {
+          if (c.mergedInto && set.has(c.mergedInto) && !set.has(c.id)) {
+            set.add(c.id);
+            grew = true;
+          }
+        }
+      }
+      return set;
+    };
+
+    const targetCustIdSet = new Set();
+    const referencedCustIds = new Set();
+    const lineUserIdSet = new Set();
+    const phoneNamePairs = new Set();
+    const emailSet = new Set();
+    const targetResIdSet = new Set();
+    let primaryCustomerId = null;
+
+    if (cid) {
+      const primary = custById.get(cid);
+      if (!primary || primary.mergedInto) fail('customer_not_found');
+      if (confirmName !== undefined && normName(confirmName) !== normName(primary.name)) {
+        return { ok: false, code: 'confirm_name_mismatch' };
+      }
+      primaryCustomerId = primary.id;
+      for (const id of collectMergedChain([primary.id])) {
+        targetCustIdSet.add(id);
+        referencedCustIds.add(id);
+      }
+      const linkedResIds = new Set();
+      for (const id of targetCustIdSet) {
+        const c = custById.get(id);
+        if (!c) continue;
+        if (c.lineUserId) lineUserIdSet.add(c.lineUserId);
+        const pn = phoneNameKey(c.phone, c.name); if (pn) phoneNamePairs.add(pn);
+        const em = normEmail(c.email); if (em) emailSet.add(em);
+        for (const rid of (c.reservationIds || [])) linkedResIds.add(rid);
+      }
+      // Two passes so any lineUserId discovered on a linked reservation also pulls in other bookings by that LINE user.
+      for (let pass = 0; pass < 2; pass++) {
+        for (const r of activeNonDeletedRes) {
+          const matchById = linkedResIds.has(r.id) || (r.customerId && targetCustIdSet.has(r.customerId));
+          const matchByLine = !!(r.customer?.lineUserId && lineUserIdSet.has(r.customer.lineUserId));
+          const pn = phoneNameKey(r.customer?.phone, r.customer?.name);
+          const matchByPN = !!(pn && phoneNamePairs.has(pn) && (!r.customerId || targetCustIdSet.has(r.customerId)));
+          if (matchById || matchByLine || matchByPN) {
+            targetResIdSet.add(r.id);
+            if (r.customer?.lineUserId) lineUserIdSet.add(r.customer.lineUserId);
+            if (pn) phoneNamePairs.add(pn);
+            const em = normEmail(r.customer?.email); if (em) emailSet.add(em);
+          }
+        }
+      }
+      if (rids) {
+        for (const id of rids) {
+          const r = resById.get(id);
+          if (!r) continue;
+          targetResIdSet.add(r.id);
+          if (r.customer?.lineUserId) lineUserIdSet.add(r.customer.lineUserId);
+          const pn = phoneNameKey(r.customer?.phone, r.customer?.name); if (pn) phoneNamePairs.add(pn);
+          const em = normEmail(r.customer?.email); if (em) emailSet.add(em);
+        }
+      }
+    } else {
+      // Mode B: target selected by reservationIds (works with karte OFF or ON).
+      for (const id of rids) {
+        const r = resById.get(id);
+        if (!r) continue;
+        targetResIdSet.add(r.id);
+        if (r.customerId) referencedCustIds.add(r.customerId);
+        if (r.customer?.lineUserId) lineUserIdSet.add(r.customer.lineUserId);
+        const pn = phoneNameKey(r.customer?.phone, r.customer?.name); if (pn) phoneNamePairs.add(pn);
+        const em = normEmail(r.customer?.email); if (em) emailSet.add(em);
+      }
+      if (!targetResIdSet.size) fail('reservation_not_found');
+
+      // Find any kartes that belong to these selected reservations (e.g. if karte was previously ON).
+      // Only delete a karte if no unselected non-deleted reservation still belongs to it.
+      for (const c of allCustomers) {
+        if (c.mergedInto) continue;
+        const chain = collectMergedChain([c.id]);
+        const chainResIds = new Set();
+        for (const mid of chain) {
+          const mc = custById.get(mid);
+          if (!mc) continue;
+          for (const rid of (mc.reservationIds || [])) chainResIds.add(rid);
+        }
+        const belongsToSelected = referencedCustIds.has(c.id) ||
+          (c.lineUserId && lineUserIdSet.has(c.lineUserId)) ||
+          [...chainResIds].some(rid => targetResIdSet.has(rid));
+        if (!belongsToSelected) continue;
+        referencedCustIds.add(c.id);
+
+        const remainingForCust = activeNonDeletedRes.filter(r =>
+          !targetResIdSet.has(r.id) &&
+          (chain.has(r.customerId) || chainResIds.has(r.id) || (c.lineUserId && r.customer?.lineUserId === c.lineUserId))
+        );
+        if (remainingForCust.length === 0) {
+          for (const mid of chain) {
+            targetCustIdSet.add(mid);
+            const mc = custById.get(mid);
+            if (!mc) continue;
+            if (mc.lineUserId) lineUserIdSet.add(mc.lineUserId);
+            const pn = phoneNameKey(mc.phone, mc.name); if (pn) phoneNamePairs.add(pn);
+            const em = normEmail(mc.email); if (em) emailSet.add(em);
+          }
+        }
+      }
+    }
+
+    // Check for ANY upcoming active reservations for this customer (selected or linked).
+    const cNow = clock();
+    const nowKey = cNow.date + ' ' + cNow.time;
+    const upcomingMap = new Map();
+    for (const r of activeNonDeletedRes) {
+      if (!isUpcomingActive(r, nowKey)) continue;
+      const inTarget = targetResIdSet.has(r.id);
+      const byCust = !!(r.customerId && (targetCustIdSet.has(r.customerId) || referencedCustIds.has(r.customerId)));
+      const byLine = !!(r.customer?.lineUserId && lineUserIdSet.has(r.customer.lineUserId));
+      const pn = phoneNameKey(r.customer?.phone, r.customer?.name);
+      const byPN = !!(pn && phoneNamePairs.has(pn));
+      if (inTarget || byCust || byLine || byPN) {
+        upcomingMap.set(r.id, r);
+      }
+    }
+    const upcomingReservations = [...upcomingMap.values()]
+      .sort((a, b) => (a.start.date + ' ' + a.start.time < b.start.date + ' ' + b.start.time ? -1 : 1))
+      .map(formatUpcomingItem);
+
+    const reservationIds = [...targetResIdSet].sort();
+    const customerIds = [...targetCustIdSet].sort();
+
+    // Find operations/{requestId} carrying a copy of any target reservation.
+    const operationIds = rawOps
+      .filter(x => x.data && x.data.result && x.data.result.reservation && targetResIdSet.has(x.data.result.reservation.id))
+      .map(x => x.path.slice('operations/'.length))
+      .sort();
+
+    // Find notifications/{id} tied to any target reservation, customerId, or lineUserId.
+    const notificationIds = rawNotifs
+      .filter(x => {
+        const n = x.data;
+        if (!n) return false;
+        if (n.reservationId && targetResIdSet.has(n.reservationId)) return true;
+        if (n.customerId && targetCustIdSet.has(n.customerId)) return true;
+        if (n.lineUserId && lineUserIdSet.has(n.lineUserId)) return true;
+        return false;
+      })
+      .map(x => x.path.slice('notifications/'.length))
+      .sort();
+
+    // Check lineLinks/{hash} and conversations/{hash} for all associated LINE user IDs.
+    const allLineLinkPaths = [...new Set([...lineUserIdSet].map(lineLinkPath))].sort();
+    const allConvPaths = [...new Set([...lineUserIdSet].map(convPath))].sort();
+    const [linkSnaps, convSnaps] = await Promise.all([
+      Promise.all(allLineLinkPaths.map(p => store.get(p))),
+      Promise.all(allConvPaths.map(p => store.get(p)))
+    ]);
+    const existingLineLinkPaths = allLineLinkPaths.filter((_, i) => linkSnaps[i].exists);
+    const existingConvPaths = allConvPaths.filter((_, i) => convSnaps[i].exists);
+
+    // One-way SHA-256 fingerprints to detect new bookings entered during deletion without storing PII.
+    const matchFingerprints = {
+      customerIds,
+      lineHashes: [...lineUserIdSet].map(u => sha256('delmatch:line:' + String(u))).sort(),
+      phoneNameHashes: [...phoneNamePairs].map(pn => sha256('delmatch:pn:' + pn)).sort(),
+      emailHashes: [...emailSet].map(e => sha256('delmatch:email:' + e)).sort()
+    };
+
+    return {
+      ok: true,
+      primaryCustomerId,
+      upcomingReservations,
+      customerIds,
+      reservationIds,
+      operationIds,
+      notificationIds,
+      lineLinkPaths: allLineLinkPaths,
+      convPaths: allConvPaths,
+      existingLineLinkPaths,
+      existingConvPaths,
+      matchFingerprints
+    };
+  }
+
+  // Preview what will be deleted/anonymized and whether any upcoming active reservation blocks deletion.
+  async function previewCustomerDeletion({ customerId = null, reservationIds = null } = {}, actorInput) {
+    storeActor(actorInput);
+    const target = normalizeDeletionTarget({ customerId, reservationIds });
+    const plan = await collectDeletionPlan(target);
+    if (!plan.ok) return plan;
+    const canDelete = plan.upcomingReservations.length === 0;
+    return {
+      ok: true,
+      canDelete,
+      blockedReason: canDelete ? null : 'has_upcoming_reservations',
+      upcomingReservations: plan.upcomingReservations,
+      counts: {
+        customers: plan.customerIds.length,
+        reservations: plan.reservationIds.length,
+        operations: plan.operationIds.length,
+        notifications: plan.notificationIds.length,
+        lineLinks: plan.existingLineLinkPaths.length,
+        conversations: plan.existingConvPaths.length
+      },
+      target: {
+        customerId: plan.primaryCustomerId,
+        reservationIds: plan.reservationIds
+      }
+    };
+  }
+
+  // Delete all personal data of a customer (anonymizing reservations & operations, deleting karte, lineLinks,
+  // notifications, conversations). Resumable and idempotent by requestId; records counts-only audit in deletions/{id}.
+  async function deleteCustomerData({ requestId, customerId = null, reservationIds = null, confirmName = undefined, batchSize = 20 } = {}, actorInput) {
+    const actor = storeActor(actorInput);
+    const reqId = requestIdOf(requestId);
+    const target = normalizeDeletionTarget({ customerId, reservationIds });
+    const chunkSize = Math.min(Math.max(Math.floor(Number(batchSize) || 20), 1), 100);
+    const contentHash = sha256({ kind: 'delete_customer_data', customerId: target.cid, reservationIds: target.rids });
+
+    const formatDone = (doc, { replayed, resumed }) => ({
+      ok: true,
+      deletionId: doc.id,
+      requestId: doc.requestId,
+      counts: { ...doc.counts },
+      postStartReservations: doc.postStartReservations || 0,
+      completedAt: doc.completedAt,
+      replayed,
+      resumed
+    });
+
+    // Check existing deletion job for idempotency or resume.
+    const existingDoc = await store.get(deletionPath(reqId));
+    let job = null;
+    let resumed = false;
+
+    if (existingDoc.exists && existingDoc.data) {
+      if (existingDoc.data.contentHash !== contentHash) fail('request_id_reused');
+      if (existingDoc.data.status === 'completed') {
+        return formatDone(existingDoc.data, { replayed: true, resumed: false });
+      }
+      job = existingDoc.data;
+      resumed = true;
+    } else {
+      const plan = await collectDeletionPlan({ ...target, confirmName });
+      if (!plan.ok) return plan;
+      if (plan.upcomingReservations.length > 0) {
+        return {
+          ok: false,
+          code: 'has_upcoming_reservations',
+          upcomingCount: plan.upcomingReservations.length,
+          upcomingReservations: plan.upcomingReservations
+        };
+      }
+
+      // Phase 1: record the deletion plan atomically in deletions/{requestId}.
+      const init = await store.runTransaction(async tx => {
+        const cur = await tx.get(deletionPath(reqId));
+        if (cur.exists && cur.data) {
+          if (cur.data.contentHash !== contentHash) fail('request_id_reused');
+          return { existing: cur.data };
+        }
+        const nowIso = isoNow();
+        const fresh = {
+          id: reqId,
+          requestId: reqId,
+          contentHash,
+          status: 'in_progress',
+          staffId: actor.staffId,
+          startedAt: nowIso,
+          updatedAt: nowIso,
+          counts: {
+            customers: 0,
+            reservations: 0,
+            operations: 0,
+            notifications: 0,
+            lineLinks: 0,
+            conversations: 0
+          },
+          pending: {
+            reservations: [...plan.reservationIds],
+            operations: [...plan.operationIds],
+            notifications: [...plan.notificationIds],
+            lineLinks: [...plan.lineLinkPaths],
+            conversations: [...plan.convPaths],
+            customers: [...plan.customerIds]
+          },
+          knownReservationIds: [...plan.reservationIds],
+          matchFingerprints: plan.matchFingerprints
+        };
+        tx.set(deletionPath(reqId), fresh);
+        return { created: fresh };
+      });
+      if (init.existing) {
+        if (init.existing.status === 'completed') return formatDone(init.existing, { replayed: true, resumed: false });
+        job = init.existing;
+        resumed = true;
+      } else {
+        job = init.created;
+      }
+    }
+
+    // Phase 2: execute each pending bucket in transactional batches so interruption is always safely resumable.
+    async function drainBucket(bucketKey, toPath, applyDoc) {
+      let remaining = Array.isArray(job.pending?.[bucketKey]) ? [...job.pending[bucketKey]] : [];
+      while (remaining.length > 0) {
+        const chunk = remaining.slice(0, chunkSize);
+        const batchOut = await store.runTransaction(async tx => {
+          const docs = await tx.getAll([deletionPath(reqId), ...chunk.map(toPath)]);
+          const delDoc = docs[0];
+          if (!delDoc.exists || !delDoc.data) fail('deletion_state_missing');
+          if (delDoc.data.status === 'completed') return { completed: delDoc.data, nextPending: [] };
+          const cur = delDoc.data;
+          const nowIso = isoNow();
+          const checkNow = clock();
+          const checkKey = checkNow.date + ' ' + checkNow.time;
+          let countDelta = 0;
+          for (let i = 0; i < chunk.length; i++) {
+            const d = docs[i + 1];
+            if (applyDoc(tx, chunk[i], toPath(chunk[i]), d, { nowIso, checkKey })) countDelta++;
+          }
+          const doneSet = new Set(chunk);
+          const curPending = Array.isArray(cur.pending?.[bucketKey]) ? cur.pending[bucketKey] : remaining;
+          const nextPending = curPending.filter(x => !doneSet.has(x));
+          const nextJob = {
+            ...cur,
+            updatedAt: nowIso,
+            counts: { ...cur.counts, [bucketKey]: (cur.counts?.[bucketKey] || 0) + countDelta },
+            pending: { ...cur.pending, [bucketKey]: nextPending }
+          };
+          tx.set(deletionPath(reqId), nextJob);
+          return { job: nextJob, nextPending };
+        });
+        if (batchOut.completed) return batchOut.completed;
+        job = batchOut.job;
+        remaining = batchOut.nextPending;
+      }
+      return null;
+    }
+
+    const doneEarly1 = await drainBucket('reservations', resPath, (tx, id, p, d, { nowIso, checkKey }) => {
+      if (!d.exists || !d.data || d.data.customer?.deleted) return false;
+      if (isUpcomingActive(d.data, checkKey)) return false;
+      tx.set(p, anonymizeReservationDoc(d.data, nowIso));
+      return true;
+    });
+    if (doneEarly1) return formatDone(doneEarly1, { replayed: true, resumed: false });
+
+    const doneEarly2 = await drainBucket('operations', opPath, (tx, id, p, d) => {
+      if (!d.exists || !d.data || !d.data.result || !d.data.result.reservation) return false;
+      const nextRes = anonymizeOperationReservation(d.data.result.reservation);
+      tx.set(p, { ...d.data, result: { ...d.data.result, reservation: nextRes } });
+      return true;
+    });
+    if (doneEarly2) return formatDone(doneEarly2, { replayed: true, resumed: false });
+
+    const doneEarly3 = await drainBucket('notifications', notifPath, (tx, id, p, d) => {
+      if (!d.exists) return false;
+      tx.delete(p);
+      return true;
+    });
+    if (doneEarly3) return formatDone(doneEarly3, { replayed: true, resumed: false });
+
+    const doneEarly4 = await drainBucket('lineLinks', p => p, (tx, id, p, d) => {
+      if (!d.exists) return false;
+      tx.delete(p);
+      return true;
+    });
+    if (doneEarly4) return formatDone(doneEarly4, { replayed: true, resumed: false });
+
+    const doneEarly5 = await drainBucket('conversations', p => p, (tx, id, p, d) => {
+      if (!d.exists) return false;
+      tx.delete(p);
+      return true;
+    });
+    if (doneEarly5) return formatDone(doneEarly5, { replayed: true, resumed: false });
+
+    const doneEarly6 = await drainBucket('customers', customerPath, (tx, id, p, d) => {
+      if (!d.exists) return false;
+      tx.delete(p);
+      return true;
+    });
+    if (doneEarly6) return formatDone(doneEarly6, { replayed: true, resumed: false });
+
+    // Phase 3: detect any reservations created for this customer AFTER deletion started (never delete them),
+    // and finalize deletions/{requestId} with counts and timestamp only (no PII, no pending lists).
+    const knownSet = new Set(job.knownReservationIds || []);
+    const fp = job.matchFingerprints || { customerIds: [], lineHashes: [], phoneNameHashes: [], emailHashes: [] };
+    const allResNow = (await store.list('reservations/')).map(x => x.data).filter(Boolean);
+    const postStartCount = allResNow.filter(r => !knownSet.has(r.id) && reservationMatchesFingerprints(r, fp)).length;
+
+    const finalDoc = await store.runTransaction(async tx => {
+      const cur = await tx.get(deletionPath(reqId));
+      if (!cur.exists || !cur.data) fail('deletion_state_missing');
+      if (cur.data.status === 'completed') return cur.data;
+      const nowIso = isoNow();
+      const completed = {
+        id: cur.data.id,
+        requestId: cur.data.requestId,
+        contentHash: cur.data.contentHash,
+        status: 'completed',
+        staffId: cur.data.staffId,
+        startedAt: cur.data.startedAt,
+        completedAt: nowIso,
+        counts: { ...cur.data.counts },
+        postStartReservations: postStartCount
+      };
+      tx.set(deletionPath(reqId), completed);
+      return completed;
+    });
+
+    return formatDone(finalDoc, { replayed: false, resumed });
+  }
+
+  // Legacy karte-specific delete entrypoint (requires features.karte: true) delegating to deleteCustomerData.
+  async function deleteCustomer({ customerId, confirmName, requestId = null } = {}, actorInput) {
+    karteActor(actorInput);
+    const cid = String(customerId || '');
+    if (!cid) fail('customer_not_found');
+    const out = await deleteCustomerData({
+      requestId: requestId || ('del-' + uuid()),
+      customerId: cid,
+      confirmName
+    }, actorInput);
+    if (!out.ok) return out;
+    return {
+      ...out,
+      deletedCustomerId: cid,
+      anonymizedReservations: out.counts.reservations,
+      deletedLineLink: out.counts.lineLinks > 0
+    };
   }
 
   // ------------------------------------------------------------------ 店舗設定（settings/overrides）
@@ -1409,7 +1921,8 @@ function createBookingService({
     availability, getReservation, listReservations, listBusinessDays, setSpecialDay,
     getEffectiveConfig, getSettings, previewBusinessHoursChange, updateSettings,
     getLineLink, unlinkLine, listLineReservations,
-    searchCustomers, createCustomer, getCustomer, addCustomerNote, setCustomerProfileNote, setCustomerVisitRecord, mergeCustomers, deleteCustomer });
+    searchCustomers, createCustomer, getCustomer, addCustomerNote, setCustomerProfileNote, setCustomerVisitRecord, mergeCustomers, deleteCustomer,
+    searchReservationsForDeletion, previewCustomerDeletion, deleteCustomerData });
 }
 
-module.exports = { createBookingService, defaultValidateCustomer, customerKeyOf, maskPhone, lineLinkPathOf, canonical, sha256 };
+module.exports = { createBookingService, defaultValidateCustomer, customerKeyOf, maskPhone, lineLinkPathOf, conversationPathOf, canonical, sha256 };

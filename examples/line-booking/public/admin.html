@@ -118,6 +118,12 @@
   .karte-search-row { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; }
   .karte-search-row input { flex: 1; min-width: 0; margin-top: 0; }
   .karte-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+  .karte-danger-footer { margin-top: 20px; padding-top: 14px; border-top: 1px solid #f0d0d0; }
+  .del-cand-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 0; border-bottom: 1px solid #eee; font-size: .88rem; }
+  .del-cand-row:last-child { border-bottom: 0; }
+  .del-cand-row input[type=checkbox] { width: auto; margin: 3px 0 0; flex-shrink: 0; }
+  .del-upcoming-list { margin: 6px 0 0 18px; padding: 0; font-size: .88rem; }
+  .del-upcoming-list li { margin: 4px 0; }
   .karte-stats { margin: 6px 0 8px; padding: 8px 10px; background: #fafaf8; border: 1px solid #e6e6e0; border-radius: 6px; font-size: .9rem; }
   .k-before-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0 12px; }
   .k-before-row input { width: auto; flex: 1; min-width: 140px; max-width: 240px; margin-top: 0; }
@@ -247,7 +253,6 @@
       <div class="karte-actions">
         <button id="k-add-booking" type="button" class="btn-primary">この方の予約を追加</button>
         <button id="k-merge" type="button">別のカルテと統合</button>
-        <button id="k-delete" type="button" class="danger">このお客様を削除</button>
       </div>
       <p id="k-msg" class="note" role="status"></p>
 
@@ -265,6 +270,10 @@
       <label>新しいメモ（会話の内容・気づきなど） <textarea id="k-note" rows="3" maxlength="2000"></textarea></label>
       <button id="k-note-add" type="button">メモを追加</button>
       <div id="k-notes"></div>
+
+      <div class="karte-danger-footer">
+        <button id="k-delete" type="button" class="danger">このお客様のデータを削除</button>
+      </div>
     </div>
   </section>
 
@@ -452,6 +461,8 @@
       customer_already_exists: '同じお名前・電話番号のカルテがすでにあります。',
       has_upcoming_reservations: '今後の予約があるため削除できません。先に予約をキャンセルしてください。',
       confirm_name_mismatch: '入力されたお名前が一致しません。',
+      invalid_deletion_target: '削除する対象を選んでください。',
+      deletion_state_missing: '削除の処理状態が見つかりませんでした。もう一度お試しください。',
       ai_not_available: '必要な環境変数が設定されていないため、AI受付をONにできません。',
       invalid_config: '設定の値を確認してください。'
     }[code] || ('操作できませんでした（' + (code || 'error') + '）');
@@ -871,7 +882,8 @@
         if (r.kind === 'block') {
           btn.append(el('span', 'ev-name', `（予定）${r.title || ''}`));
         } else {
-          btn.append(el('span', 'ev-name', `${r.customer?.name || ''} 様`));
+          const dispName = r.customer?.deleted ? (r.customer.name || '削除済みのお客様') : `${r.customer?.name || ''} 様`;
+          btn.append(el('span', 'ev-name', dispName));
           const mText = formatMenus(r);
           if (mText) btn.append(el('span', 'ev-menu', mText));
         }
@@ -1201,7 +1213,7 @@
         dl.append(d);
       };
       addRow('日時', `${longLabel(r.start.date)} ${r.start.time}〜${r.end.time}（${r.durationMinutes}分）`);
-      addRow('お名前', (r.customer?.name || '') + ' 様');
+      addRow('お名前', r.customer?.deleted ? (r.customer.name || '削除済みのお客様') : ((r.customer?.name || '') + ' 様'));
       addRow('電話番号', r.customer?.phone || '');
       addRow('メールアドレス', r.customer?.email || '');
       const route = r.source === 'store' ? '店舗登録' : (r.customer?.lineUserId ? 'LINE' : 'WEB');
@@ -2255,52 +2267,134 @@
     });
   }
 
-  function openDeleteCustomerModal(customer) {
-    openModal('このお客様を削除', body => {
-      const warn = el('div', 'inline-confirm');
-      warn.append(
-        el('p', null, `${customer.name} 様（${customer.phone}）のカルテを削除しますか？`),
-        el('p', 'note', 'カルテとLINE連携を削除し、過去の予約のお客様情報（名前・電話・メール・LINE ID）を「削除済みのお客様」に置き換えます。予約の日時・メニュー・料金は売上の記録として残ります。元に戻せません。')
+  function formatDeletionPreviewCounts(counts) {
+    const c = counts || {};
+    const parts = [];
+    if (c.customers > 0) parts.push(`カルテ${c.customers}件`);
+    parts.push(`過去の予約${c.reservations || 0}件`);
+    parts.push(`通知${c.notifications || 0}件`);
+    parts.push(`会話${c.conversations || 0}件`);
+    if (c.lineLinks > 0) parts.push(`LINE連携${c.lineLinks}件`);
+    return parts.join('・');
+  }
+
+  function formatDeletionDoneMessage(out) {
+    const c = out?.counts || {};
+    const parts = [];
+    if (c.customers > 0) parts.push(`カルテ${c.customers}件`);
+    parts.push(`予約${c.reservations || 0}件を匿名化`);
+    parts.push(`通知${c.notifications || 0}件`);
+    parts.push(`会話${c.conversations || 0}件`);
+    if (c.lineLinks > 0) parts.push(`LINE連携${c.lineLinks}件`);
+    let msg = `削除しました（${parts.join('・')}）`;
+    if (out?.postStartReservations > 0) {
+      msg += `\n削除のあとに入った予約：${out.postStartReservations}件（消さずに残しています）`;
+    }
+    return msg;
+  }
+
+  function renderDeletionPreviewBox(container, preview, { heading, payload, onCancel, onDone }) {
+    container.textContent = '';
+    const box = el('div', 'inline-confirm');
+    if (heading) box.append(el('p', null, heading));
+
+    if (!preview.canDelete) {
+      const up = preview.upcomingReservations || [];
+      box.append(
+        el('p', 'error', `先に取り消す予約：${up.length}件`),
+        el('p', 'note', 'これから先の有効な予約（確定・承認待ち）が残っているため削除できません。先にこれらの予約を取り消してから、もう一度お試しください。')
       );
-      const nameRow = el('div', 'form-row');
-      const nameIn = document.createElement('input');
-      nameIn.type = 'text';
-      nameIn.maxLength = 40;
-      nameIn.placeholder = customer.name;
-      nameRow.append(el('label', null, `確認のためお名前「${customer.name}」を入力してください`), nameIn);
-      const feedback = el('div');
+      const ul = el('ul', 'del-upcoming-list');
+      for (const u of up) {
+        const st = u.status === 'pending' ? '（承認待ち）' : '（確定）';
+        const menuTxt = (u.menus && u.menus.length) ? `　${u.menus.join('、')}` : '';
+        ul.append(el('li', null, `${longLabel(u.date)} ${u.startTime}〜${u.endTime}${st}${menuTxt}`));
+      }
+      box.append(ul);
       const actions = el('div', 'panel-actions');
-      const delBtn = el('button', 'danger-solid', '削除を確定する'); delBtn.type = 'button';
-      const cancelBtn = el('button', null, 'やめる'); cancelBtn.type = 'button';
-      cancelBtn.onclick = closeModal;
-      delBtn.onclick = async () => {
-        feedback.textContent = '';
-        if (!nameIn.value.trim()) {
-          feedback.append(el('p', 'error', '確認のためお名前を入力してください。'));
-          return;
-        }
-        delBtn.disabled = true;
-        try {
-          const out = await api(`/api/admin/customers/${encodeURIComponent(customer.id)}/delete`, {
-            confirmName: nameIn.value.trim()
-          });
-          if (!out.ok) {
-            feedback.append(el('p', 'error', errorText(out.code)));
+      const closeBtn = el('button', null, '閉じる'); closeBtn.type = 'button';
+      closeBtn.onclick = onCancel;
+      actions.append(closeBtn);
+      box.append(actions);
+      container.append(box);
+      return;
+    }
+
+    box.append(
+      el('p', null, `対象：${formatDeletionPreviewCounts(preview.counts)}`),
+      el('p', 'note', 'この操作は取り消せません。カルテ・LINE連携・通知・AI会話の記録を削除し、過去の予約のお名前・電話・メール・LINE ID・メモを消して「削除済みのお客様」にします。予約の日時・メニュー・料金はお店の帳簿として残ります。')
+    );
+
+    const feedback = el('div');
+    const actions = el('div', 'panel-actions');
+    const delBtn = el('button', 'danger-solid', '削除する'); delBtn.type = 'button';
+    const cancelBtn = el('button', null, 'やめる'); cancelBtn.type = 'button';
+    cancelBtn.onclick = onCancel;
+
+    const reqId = rid();
+    async function execute() {
+      feedback.textContent = '';
+      delBtn.disabled = true;
+      cancelBtn.disabled = true;
+      try {
+        const out = await api('/api/admin/customers/delete', { ...payload, requestId: reqId });
+        if (!out.ok) {
+          if (out.code === 'has_upcoming_reservations') {
+            renderDeletionPreviewBox(container, {
+              ok: true,
+              canDelete: false,
+              upcomingReservations: out.upcomingReservations || []
+            }, { heading, payload, onCancel, onDone });
             return;
           }
-          currentCustomer = null;
-          $('k-detail').hidden = true;
-          closeModal();
-          await searchCustomers({ reset: true });
-          await loadCalendar();
-        } catch (err) {
-          feedback.append(el('p', 'error', err.message));
-        } finally {
-          delBtn.disabled = false;
+          feedback.append(el('p', 'error', errorText(out.code)));
+          return;
         }
-      };
-      actions.append(delBtn, cancelBtn);
-      body.append(warn, nameRow, feedback, actions);
+        onDone(out);
+      } catch (err) {
+        if (err.network) renderRetryBox(feedback, err.message, execute);
+        else feedback.append(el('p', 'error', err.message));
+      } finally {
+        delBtn.disabled = false;
+        cancelBtn.disabled = false;
+      }
+    }
+
+    delBtn.onclick = execute;
+    actions.append(delBtn, cancelBtn);
+    box.append(feedback, actions);
+    container.append(box);
+  }
+
+  function openDeleteCustomerModal(customer) {
+    openModal('このお客様のデータを削除', body => {
+      const box = el('div');
+      box.append(el('p', 'note', '対象データを確認しています…'));
+      body.append(box);
+      api('/api/admin/customers/delete/preview', { customerId: customer.id }).then(preview => {
+        renderDeletionPreviewBox(box, preview, {
+          heading: `${customer.name} 様（${customer.phone}）の個人情報を削除します。`,
+          payload: { customerId: customer.id },
+          onCancel: closeModal,
+          onDone: async out => {
+            currentCustomer = null;
+            $('k-detail').hidden = true;
+            box.textContent = '';
+            const okEl = el('p', 'settings-ok', formatDeletionDoneMessage(out));
+            okEl.style.whiteSpace = 'pre-line';
+            const actions = el('div', 'panel-actions');
+            const doneBtn = el('button', 'btn-primary', '閉じる'); doneBtn.type = 'button';
+            doneBtn.onclick = closeModal;
+            actions.append(doneBtn);
+            box.append(okEl, actions);
+            await searchCustomers({ reset: true }).catch(() => {});
+            await loadCalendar().catch(() => {});
+          }
+        });
+      }).catch(err => {
+        box.textContent = '';
+        box.append(el('p', 'error', err.message));
+      });
     });
   }
 
@@ -2493,6 +2587,7 @@
         ['notify', '通知'],
         ['ai', 'AI受付'],
         ['faq', 'よくある質問'],
+        ['deleteCustomer', 'お客様データの削除'],
         ['current', '現在の設定値']
       ];
       const tabBtns = {};
@@ -3084,6 +3179,128 @@
         }
       }
 
+      function renderDeleteCustomerTab() {
+        const g = el('div', 'settings-group');
+        g.append(
+          el('h3', null, 'お客様データの削除'),
+          el('p', 'note', 'お客様から削除の依頼があったとき、電話番号・メールアドレス・お名前で過去の予約を検索し、対象を選んで個人情報をまとめて削除できます。予約の日時・メニュー・料金はお店の帳簿として残ります。')
+        );
+
+        const row = el('div', 'karte-search-row');
+        const qIn = document.createElement('input');
+        qIn.type = 'search';
+        qIn.placeholder = '電話番号・メールアドレス・お名前';
+        qIn.setAttribute('aria-label', '電話番号・メールアドレス・お名前で検索');
+        const qBtn = el('button', 'btn-primary', '探す'); qBtn.type = 'button';
+        row.append(qIn, qBtn);
+        g.append(row);
+
+        const listArea = el('div');
+        const previewArea = el('div');
+        const resultArea = el('div');
+        g.append(listArea, previewArea, resultArea);
+        contentBox.append(g);
+
+        async function runSearch() {
+          listArea.textContent = '';
+          previewArea.textContent = '';
+          resultArea.textContent = '';
+          statusBox.textContent = '';
+          const q = qIn.value.trim();
+          if (!q) {
+            listArea.append(el('p', 'note', '電話番号・メールアドレス・お名前のいずれかを入力して検索してください。'));
+            return;
+          }
+          qBtn.disabled = true;
+          try {
+            const res = await api('/api/admin/customers/delete/search?q=' + encodeURIComponent(q));
+            const items = res.candidates || [];
+            if (!items.length) {
+              listArea.append(el('p', 'note', '該当する予約が見つかりませんでした。'));
+              return;
+            }
+            listArea.append(el('p', 'note', `${items.length}件の予約が見つかりました（同じ電話・メールの候補も含みます）。削除するお客様の予約にチェックを入れてください。`));
+
+            const checks = [];
+            const selBar = el('div', 'panel-actions');
+            const allOn = el('button', null, 'すべて選択'); allOn.type = 'button';
+            const allOff = el('button', null, 'すべて解除'); allOff.type = 'button';
+            allOn.onclick = () => { for (const c of checks) c.cb.checked = true; previewArea.textContent = ''; };
+            allOff.onclick = () => { for (const c of checks) c.cb.checked = false; previewArea.textContent = ''; };
+            selBar.append(allOn, allOff);
+            listArea.append(selBar);
+
+            const statusLabels = { confirmed: '確定', pending: '承認待ち', cancelled: 'キャンセル', rejected: 'お断り' };
+            for (const item of items) {
+              const rEl = el('label', 'del-cand-row');
+              const cb = document.createElement('input');
+              cb.type = 'checkbox';
+              cb.checked = !!item.directMatch;
+              cb.addEventListener('change', () => { previewArea.textContent = ''; });
+              const info = el('div');
+              const head = el('div');
+              head.append(el('strong', null, `${longLabel(item.date)} ${item.startTime}〜${item.endTime}　${item.customer?.name || ''} 様`));
+              if (item.upcoming) head.append(el('span', 'settings-badge', '今後の予約'));
+              if (!item.directMatch) head.append(el('span', 'settings-badge', '同じ電話・メール'));
+              const subParts = [];
+              if (item.customer?.phone) subParts.push(item.customer.phone);
+              if (item.customer?.email) subParts.push(item.customer.email);
+              if (item.customer?.line) subParts.push('LINE連携');
+              subParts.push(statusLabels[item.status] || item.status);
+              if (item.menus && item.menus.length) subParts.push(item.menus.join('、'));
+              info.append(head, el('div', 'note', subParts.join(' / ')));
+              rEl.append(cb, info);
+              listArea.append(rEl);
+              checks.push({ id: item.id, cb });
+            }
+
+            const pBar = el('div', 'panel-actions');
+            const prevBtn = el('button', 'danger', '消える内容を確認する'); prevBtn.type = 'button';
+            prevBtn.onclick = async () => {
+              previewArea.textContent = '';
+              resultArea.textContent = '';
+              const chosen = checks.filter(c => c.cb.checked).map(c => c.id);
+              if (!chosen.length) {
+                previewArea.append(el('p', 'error', '削除する予約を1件以上選んでください。'));
+                return;
+              }
+              prevBtn.disabled = true;
+              try {
+                const preview = await api('/api/admin/customers/delete/preview', { reservationIds: chosen });
+                renderDeletionPreviewBox(previewArea, preview, {
+                  heading: `選んだ予約（${chosen.length}件）のお客様データを削除します。`,
+                  payload: { reservationIds: chosen },
+                  onCancel: () => { previewArea.textContent = ''; },
+                  onDone: async out => {
+                    previewArea.textContent = '';
+                    listArea.textContent = '';
+                    resultArea.textContent = '';
+                    const okEl = el('p', 'settings-ok', formatDeletionDoneMessage(out));
+                    okEl.style.whiteSpace = 'pre-line';
+                    resultArea.append(okEl);
+                    await loadCalendar().catch(() => {});
+                    if (state.features.karte) await searchCustomers({ reset: true }).catch(() => {});
+                  }
+                });
+              } catch (err) {
+                previewArea.append(el('p', 'error', err.message));
+              } finally {
+                prevBtn.disabled = false;
+              }
+            };
+            pBar.append(prevBtn);
+            listArea.append(pBar);
+          } catch (err) {
+            listArea.append(el('p', 'error', err.message));
+          } finally {
+            qBtn.disabled = false;
+          }
+        }
+
+        qBtn.onclick = runSearch;
+        qIn.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); runSearch(); } });
+      }
+
       function renderTab() {
         for (const [key, b] of Object.entries(tabBtns)) {
           b.setAttribute('aria-pressed', String(activeTab === key));
@@ -3094,6 +3311,7 @@
         else if (activeTab === 'notify') renderNotifyTab();
         else if (activeTab === 'ai') renderAiTab();
         else if (activeTab === 'faq') renderFaqTab();
+        else if (activeTab === 'deleteCustomer') renderDeleteCustomerTab();
         else renderCurrentTab();
       }
 

@@ -497,7 +497,7 @@ test('createCustomer duplicate check, booking from karte, and deleteCustomer (bl
   const pastStored = (await s.store.get('reservations/' + pastResId)).data;
   assert.equal(pastStored.start.date, '2026-12-02');
   assert.equal(pastStored.pricing.total.minYen, 4000);
-  assert.deepEqual(pastStored.customer, { name: '削除済みのお客様', phone: '', email: null, lineUserId: null });
+  assert.deepEqual(pastStored.customer, { name: '削除済みのお客様', deleted: true });
   assert.equal(pastStored.customerId, undefined);
   assert.doesNotMatch(JSON.stringify(pastStored), /削除 テスト|09077778888|del@example|Uaaaaa/);
 });
@@ -549,7 +549,7 @@ test('pagination (20 per page), features.karte:false returns 404 on every karte 
   assert.match(html, /この方の予約を追加/);
   assert.match(html, /別のカルテと統合/);
   assert.match(html, /統合する（元に戻せません）/);
-  assert.match(html, /このお客様を削除/);
+  assert.match(html, /このお客様のデータを削除/);
   assert.match(html, /施術記録を書く/);
   assert.match(html, /もっと見る/);
 

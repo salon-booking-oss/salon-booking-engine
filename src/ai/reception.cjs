@@ -19,6 +19,7 @@
 const crypto = require('node:crypto');
 const T = require('../time.cjs');
 const { BookingError } = require('../errors.cjs');
+const { conversationPathOf } = require('../booking.cjs');
 
 // Models the owner can pick (config "ai": {"model": ...}). Sonnet is the recommended balance of
 // accuracy and cost; Opus is the most accurate; Haiku is the cheapest.
@@ -200,7 +201,7 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
   const system = SYSTEM_PROMPT(config.salon.name, config.faq || []);
   const effectiveConfig = async () => (typeof service.getEffectiveConfig === 'function' ? await service.getEffectiveConfig() : service.config);
   const toVariants = list => Object.fromEntries((list || []).map(v => [v.menuId, v.variant]));
-  const convPath = userId => 'conversations/' + crypto.createHash('sha256').update('line:' + userId).digest('hex').slice(0, 40);
+  const convPath = conversationPathOf;
   const wdOf = date => '日月火水木金土'[T.WEEKDAYS.indexOf(T.weekday(date))];
   const menusOf = r => (r.pricing?.items || []).map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name).join('、');
   const short = r => `${Number(r.start.date.slice(5, 7))}/${Number(r.start.date.slice(8))}（${wdOf(r.start.date)}）${r.start.time}`;
