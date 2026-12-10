@@ -20,7 +20,9 @@
     "test": "node --test test/*.test.cjs",
     "test:tz": "for tz in Asia/Tokyo UTC America/New_York; do TZ=$tz node --test test/*.test.cjs || exit 1; done",
     "start": "node examples/line-booking/server.cjs",
-    "check-config": "node scripts/check-config.cjs"
+    "check-config": "node scripts/check-config.cjs",
+    "backup": "node scripts/backup.cjs",
+    "restore": "node scripts/restore.cjs"
   },
   "keywords": [
     "booking",

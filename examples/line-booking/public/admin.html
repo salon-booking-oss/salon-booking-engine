@@ -124,6 +124,8 @@
   .del-cand-row input[type=checkbox] { width: auto; margin: 3px 0 0; flex-shrink: 0; }
   .del-upcoming-list { margin: 6px 0 0 18px; padding: 0; font-size: .88rem; }
   .del-upcoming-list li { margin: 4px 0; }
+  .backup-action-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
+  .backup-warn { font-size: .84rem; color: #8a2c2c; flex: 1 1 220px; }
   .karte-stats { margin: 6px 0 8px; padding: 8px 10px; background: #fafaf8; border: 1px solid #e6e6e0; border-radius: 6px; font-size: .9rem; }
   .k-before-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0 12px; }
   .k-before-row input { width: auto; flex: 1; min-width: 140px; max-width: 240px; margin-top: 0; }
@@ -2587,6 +2589,7 @@
         ['notify', '通知'],
         ['ai', 'AI受付'],
         ['faq', 'よくある質問'],
+        ['backup', 'バックアップ'],
         ['deleteCustomer', 'お客様データの削除'],
         ['current', '現在の設定値']
       ];
@@ -3301,6 +3304,92 @@
         qIn.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); runSearch(); } });
       }
 
+      function formatBackupDateTime(iso) {
+        if (!iso) return 'まだダウンロードしていません';
+        const d = new Date(iso);
+        if (!Number.isFinite(d.getTime())) return 'まだダウンロードしていません';
+        try {
+          return new Intl.DateTimeFormat('ja-JP', {
+            timeZone: state.timeZone || 'Asia/Tokyo',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit'
+          }).format(d);
+        } catch (_) {
+          return iso.slice(0, 16).replace('T', ' ');
+        }
+      }
+
+      function renderBackupTab() {
+        const g = el('div', 'settings-group');
+        g.append(
+          el('h3', null, 'バックアップ'),
+          el('p', 'note', '月に1回はダウンロードしておくと安心です。万が一データを消してしまったときは、このファイルから元に戻せます。')
+        );
+
+        const lastEl = el('p', null, `最後にダウンロードした日時：${formatBackupDateTime(settingsData.backupInfo?.lastDownloadedAt)}`);
+        g.append(lastEl);
+
+        const actionRow = el('div', 'backup-action-row');
+        const dlBtn = el('button', 'btn-primary', 'バックアップをダウンロード');
+        dlBtn.type = 'button';
+        const warnText = el('span', 'backup-warn', 'お客様の個人情報が入っています。人に送らない・共有フォルダに置かないでください');
+        actionRow.append(dlBtn, warnText);
+        g.append(actionRow);
+
+        const msgArea = el('div');
+        g.append(msgArea);
+        contentBox.append(g);
+
+        dlBtn.onclick = async () => {
+          msgArea.textContent = '';
+          statusBox.textContent = '';
+          dlBtn.disabled = true;
+          try {
+            const headers = {};
+            if (fallbackToken) headers.Authorization = 'Bearer ' + fallbackToken;
+            const res = await fetch('/api/admin/backup', {
+              method: 'GET',
+              credentials: 'same-origin',
+              headers
+            });
+            if (res.status === 401) {
+              closeModal();
+              await setLoggedOut('ログインが切れました。もう一度ログインしてください。');
+              return;
+            }
+            if (!res.ok) {
+              const errData = await res.json().catch(() => ({}));
+              msgArea.append(el('p', 'error', errData.message || errorText(errData.code)));
+              return;
+            }
+            const disp = res.headers.get('content-disposition') || '';
+            const fnMatch = disp.match(/filename="([^"]+)"/i);
+            const filename = fnMatch ? fnMatch[1] : 'salon-backup.json';
+            const text = await res.text();
+            const blob = new Blob([text], { type: 'application/json; charset=utf-8' });
+            const objUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = objUrl;
+            a.download = filename;
+            document.body.append(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+
+            settingsData = await api('/api/admin/settings');
+            lastEl.textContent = `最後にダウンロードした日時：${formatBackupDateTime(settingsData.backupInfo?.lastDownloadedAt)}`;
+            msgArea.append(el('p', 'settings-ok', `バックアップをダウンロードしました（${filename}）。`));
+          } catch (_) {
+            msgArea.append(el('p', 'error', '通信に失敗しました。電波を確認してもう一度お試しください。'));
+          } finally {
+            dlBtn.disabled = false;
+          }
+        };
+      }
+
       function renderTab() {
         for (const [key, b] of Object.entries(tabBtns)) {
           b.setAttribute('aria-pressed', String(activeTab === key));
@@ -3311,6 +3400,7 @@
         else if (activeTab === 'notify') renderNotifyTab();
         else if (activeTab === 'ai') renderAiTab();
         else if (activeTab === 'faq') renderFaqTab();
+        else if (activeTab === 'backup') renderBackupTab();
         else if (activeTab === 'deleteCustomer') renderDeleteCustomerTab();
         else renderCurrentTab();
       }

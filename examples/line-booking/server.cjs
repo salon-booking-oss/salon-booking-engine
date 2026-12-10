@@ -21,6 +21,7 @@ const { createReception, RECEPTION_ACTOR, RECEPTION_VIA, MAIN_BUTTONS } = requir
 const { renderHomepage } = require('./homepage.cjs');
 const { browserConfigScript, customerAvailability } = require('./public-api.cjs');
 const { checkEnv } = require('./env-check.cjs');
+const { exportBackup, backupFilename, BACKUP_INFO_PATH, BACKUP_COOLDOWN_MS } = require('../../scripts/backup-lib.cjs');
 
 function loadEnv(file) {
   if (!fs.existsSync(file)) return;
@@ -442,10 +443,15 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         const effConfig = await svc.getEffectiveConfig();
         return sendAdmin(200, { ...effConfig.features, aiReceptionRunning: !!(effConfig.features.aiReception && ensureReception()) });
       }
+      const readBackupInfo = async () => {
+        const d = await store.get(BACKUP_INFO_PATH);
+        return { lastDownloadedAt: d.exists && d.data && typeof d.data.lastDownloadedAt === 'string' ? d.data.lastDownloadedAt : null };
+      };
       if (req.method === 'GET' && p === '/api/admin/settings') {
-        const data = await svc.getSettings(STAFF);
+        const [data, backupInfo] = await Promise.all([svc.getSettings(STAFF), readBackupInfo()]);
         return sendAdmin(200, {
           ...data,
+          backupInfo,
           aiAvailability: checkAiAvailability(),
           channelStatus: {
             customerEmailReady: !!customerMailer,
@@ -455,6 +461,39 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
           }
         });
       }
+      if (req.method === 'GET' && p === '/api/admin/backup') {
+        if (auth.via === 'cookie' && !adminAuth.sameOriginAllowed(req)) {
+          return sendAdmin(403, { ok: false, code: 'invalid_origin' });
+        }
+        const nowDate = now ? now() : new Date();
+        const nowMs = nowDate.getTime();
+        const nowIso = nowDate.toISOString();
+        const gate = await store.runTransaction(async tx => {
+          const cur = await tx.get(BACKUP_INFO_PATH);
+          const lastMs = cur.exists && cur.data?.lastDownloadedAt ? Date.parse(cur.data.lastDownloadedAt) : 0;
+          if (Number.isFinite(lastMs) && lastMs > 0 && (nowMs - lastMs) < BACKUP_COOLDOWN_MS) {
+            const retryAfterSec = Math.max(1, Math.ceil((BACKUP_COOLDOWN_MS - (nowMs - lastMs)) / 1000));
+            return { limited: true, retryAfterSec };
+          }
+          tx.set(BACKUP_INFO_PATH, { lastDownloadedAt: nowIso });
+          return { limited: false };
+        });
+        if (gate.limited) {
+          return sendAdmin(429, {
+            ok: false,
+            code: 'backup_rate_limited',
+            message: 'バックアップは1分に1回までです。少し待ってからもう一度お試しください。',
+            retryAfterSec: gate.retryAfterSec
+          }, { 'Retry-After': String(gate.retryAfterSec) });
+        }
+        const backup = await exportBackup({ store, root: env.FIRESTORE_ROOT || '', now: () => nowDate, env });
+        const filename = backupFilename(nowDate, svc.config.salon.timeZone, 'salon-backup');
+        save();
+        return sendAdmin(200, JSON.stringify(backup, null, 2), {
+          'Content-Disposition': `attachment; filename="${filename}"`,
+          'Cache-Control': 'no-store'
+        });
+      }
       if (req.method === 'POST' && p === '/api/admin/settings/preview-business-hours') {
         const out = await svc.previewBusinessHoursChange(await readBody(req), STAFF);
         return sendAdmin(200, out);
@@ -462,10 +501,12 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       if (req.method === 'POST' && p === '/api/admin/settings') {
         const out = await svc.updateSettings({ ...(await readBody(req)), aiAvailability: checkAiAvailability() }, STAFF);
         if (out.ok) save();
+        const backupInfo = out.ok ? await readBackupInfo() : null;
         return sendAdmin(out.ok ? 200 : 409, out.ok ? {
           ...out,
           settings: {
             ...out.settings,
+            backupInfo,
             aiAvailability: checkAiAvailability(),
             channelStatus: {
               customerEmailReady: !!customerMailer,

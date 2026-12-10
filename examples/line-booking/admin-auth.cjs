@@ -92,12 +92,33 @@ function createAdminAuth({ env = {}, store, publicUrl = '', now = () => new Date
     return safeEqual(adminToken, auth.slice(7));
   }
 
+  function expectedOriginOf(req) {
+    if (configuredOrigin) return configuredOrigin;
+    if (req.headers.host) return `http://${req.headers.host}`;
+    return null;
+  }
+
   function originMatches(req) {
     const origin = req.headers.origin;
     if (!origin || typeof origin !== 'string') return false;
-    if (configuredOrigin) return origin === configuredOrigin;
-    if (req.headers.host) return origin === `http://${req.headers.host}`;
-    return false;
+    const expected = expectedOriginOf(req);
+    return !!expected && origin === expected;
+  }
+
+  // For sensitive Cookie-authenticated GET endpoints (e.g. GET /api/admin/backup):
+  // rejects cross-site/cross-origin requests via Origin, Referer, or Sec-Fetch-Site.
+  function sameOriginAllowed(req) {
+    const expected = expectedOriginOf(req);
+    const secFetch = typeof req.headers['sec-fetch-site'] === 'string' ? req.headers['sec-fetch-site'].toLowerCase() : '';
+    if (secFetch && secFetch !== 'same-origin' && secFetch !== 'none') return false;
+    if (typeof req.headers.origin === 'string' && req.headers.origin) {
+      if (!expected || req.headers.origin !== expected) return false;
+    }
+    if (typeof req.headers.referer === 'string' && req.headers.referer) {
+      const refOrigin = parseOrigin(req.headers.referer);
+      if (!expected || !refOrigin || refOrigin !== expected) return false;
+    }
+    return true;
   }
 
   function clearCookieHeader() {
@@ -291,6 +312,7 @@ function createAdminAuth({ env = {}, store, publicUrl = '', now = () => new Date
     startupWarnings,
     login,
     authenticate,
+    sameOriginAllowed,
     logout,
     listSessions,
     revokeSession
