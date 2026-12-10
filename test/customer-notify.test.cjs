@@ -240,7 +240,7 @@ test('store cancel reason (store vs customer_request) changes customer message; 
   const badReason = await s.call(`/api/admin/reservations/${r1.body.reservation.id}/cancel`, {
     method: 'POST',
     headers: ADMIN_HDR,
-    body: { requestId: 'res-bad-reason1', expectedRevision: 2, reason: 'weather' }
+    body: { requestId: 'res-bad-reason1', expectedRevision: 2, reason: 'unknown_reason' }
   });
   assert.equal(badReason.status, 400);
   assert.equal(badReason.body.code, 'invalid_cancel_reason');

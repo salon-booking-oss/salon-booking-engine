@@ -9,7 +9,8 @@
 </head>
 <body>
 <main>
-  <h1>ご予約のキャンセル</h1>
+  <h1 id="title">ご予約のキャンセル</h1>
+  <p id="status" class="note" hidden></p>
   <p id="info">読み込んでいます…</p>
   <button id="cancel" type="button" hidden>この予約をキャンセルする</button>
   <p id="error" class="error" role="alert"></p>
@@ -20,20 +21,69 @@
   // The id and token are in the URL fragment (#...), which browsers never send to servers.
   const params = new URLSearchParams(location.hash.slice(1));
   const id = params.get('id'), token = params.get('token');
+  const titleEl = document.getElementById('title');
+  const statusEl = document.getElementById('status');
   const info = document.getElementById('info'), btn = document.getElementById('cancel'), err = document.getElementById('error');
-  const res = await fetch('/api/reservations/' + encodeURIComponent(id || 'x'), { headers: { 'X-Cancel-Token': token || '' } });
-  if (!res.ok) { info.textContent = 'ご予約が見つかりません。リンクをご確認ください。'; return; }
-  const r = await res.json();
-  if (!['confirmed', 'pending'].includes(r.status)) { info.textContent = 'このご予約はキャンセル済みです。'; return; }
-  info.textContent = `${r.start.date} ${r.start.time}〜 のご予約`;
-  btn.hidden = false;
-  const requestId = 'cancel-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now());
+  const newReqId = () => 'cancel-' + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+
+  async function loadReservation() {
+    const res = await fetch('/api/reservations/' + encodeURIComponent(id || 'x'), { headers: { 'X-Cancel-Token': token || '' } });
+    if (!res.ok) return null;
+    return res.json();
+  }
+
+  let current = await loadReservation();
+  if (!current) { info.textContent = 'ご予約が見つかりません。リンクをご確認ください。'; return; }
+
+  let requestId = newReqId();
+  function render(r) {
+    if (!['confirmed', 'pending'].includes(r.status)) {
+      statusEl.hidden = true;
+      btn.hidden = true;
+      info.textContent = r.cancelReason === 'customer_withdrawn'
+        ? 'このご予約リクエストは取り下げ済みです。'
+        : 'このご予約はキャンセル済みです。';
+      return;
+    }
+    const isPending = r.status === 'pending';
+    titleEl.textContent = isPending ? 'ご予約リクエストの取り下げ' : 'ご予約のキャンセル';
+    document.title = titleEl.textContent;
+    statusEl.textContent = isPending ? '状態：お店の確認待ち' : '状態：確定';
+    statusEl.hidden = false;
+    info.textContent = `${r.start.date} ${r.start.time}〜 のご予約`;
+    btn.textContent = isPending ? 'リクエストを取り下げる' : 'この予約をキャンセルする';
+    btn.hidden = false;
+    btn.disabled = false;
+  }
+
+  render(current);
   btn.onclick = async () => {
+    err.textContent = '';
     btn.disabled = true;
-    const out = await fetch('/api/reservations/' + encodeURIComponent(id) + '/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requestId, cancelToken: token }) }).then(x => x.json());
-    if (out.ok) { info.textContent = 'キャンセルしました。またのご利用をお待ちしております。'; btn.hidden = true; }
-    else { err.textContent = out.code === 'cancel_deadline_passed' ? 'WEBでのキャンセル期限を過ぎています。お店にお電話ください。' : 'キャンセルできませんでした。'; btn.disabled = false; }
+    const expectedStatus = current.status === 'pending' ? 'pending' : 'confirmed';
+    const out = await fetch('/api/reservations/' + encodeURIComponent(id) + '/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId, cancelToken: token, expectedStatus })
+    }).then(x => x.json());
+    if (out.ok) {
+      info.textContent = out.withdrawn
+        ? 'ご予約リクエストを取り下げました。またのご利用をお待ちしております。'
+        : 'キャンセルしました。またのご利用をお待ちしております。';
+      statusEl.hidden = true;
+      btn.hidden = true;
+      return;
+    }
+    if (out.code === 'already_confirmed') {
+      err.textContent = out.message || 'すでに確定しています。キャンセルの場合は通常のキャンセルになります。';
+      const fresh = await loadReservation();
+      if (fresh) { current = fresh; requestId = newReqId(); render(current); }
+      return;
+    }
+    err.textContent = out.code === 'cancel_deadline_passed'
+      ? 'WEBでのキャンセル期限を過ぎています。お店にお電話ください。'
+      : 'キャンセルできませんでした。';
+    btn.disabled = false;
   };
 })();
 </script>

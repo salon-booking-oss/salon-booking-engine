@@ -148,18 +148,19 @@
       const feedback = el('div');
       card.append(feedback);
 
-      if (r.canCancel === false) {
+      const isPending = r.status === 'pending';
+      if (!isPending && r.canCancel === false) {
         card.append(el('p', 'hint', 'キャンセルの受付時間を過ぎています。お店に直接ご連絡ください。'));
       } else {
         const actions = el('div', 'mypage-actions');
-        const btn = el('button', 'mypage-danger', 'この予約をキャンセルする');
+        const btn = el('button', 'mypage-danger', isPending ? 'リクエストを取り下げる' : 'この予約をキャンセルする');
         btn.type = 'button';
         btn.onclick = () => {
           feedback.textContent = '';
           const boxConfirm = el('div', 'mypage-confirm');
-          boxConfirm.append(el('p', null, 'この予約をキャンセルしますか？'));
+          boxConfirm.append(el('p', null, isPending ? 'このリクエストを取り下げますか？' : 'この予約をキャンセルしますか？'));
           const row = el('div', 'mypage-actions');
-          const okBtn = el('button', 'mypage-danger-solid', 'キャンセルを確定する');
+          const okBtn = el('button', 'mypage-danger-solid', isPending ? '取り下げを確定する' : 'キャンセルを確定する');
           okBtn.type = 'button';
           const noBtn = el('button', null, 'やめる');
           noBtn.type = 'button';
@@ -171,10 +172,18 @@
             try {
               const out = await postJson(`/api/line/my-reservations/${encodeURIComponent(r.id)}/cancel`, {
                 lineIdToken: idToken,
-                requestId: reqId
+                requestId: reqId,
+                expectedStatus: isPending ? 'pending' : 'confirmed'
               });
               if (out.ok && out.data.ok) {
-                $('statusMsg').textContent = 'ご予約をキャンセルしました。';
+                $('statusMsg').textContent = out.data.withdrawn
+                  ? 'ご予約リクエストを取り下げました。'
+                  : 'ご予約をキャンセルしました。';
+                await loadAll();
+                return;
+              }
+              if (out.data.code === 'already_confirmed') {
+                $('error').textContent = out.data.message || 'すでに確定しています。キャンセルの場合は通常のキャンセルになります。';
                 await loadAll();
                 return;
               }

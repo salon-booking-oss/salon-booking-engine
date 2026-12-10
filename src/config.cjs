@@ -5,6 +5,35 @@
 const { fail } = require('./errors.cjs');
 const T = require('./time.cjs');
 
+const DEFAULT_CANCEL_REASONS = Object.freeze([
+  Object.freeze({
+    id: 'customer_request',
+    label: 'お客様のご都合',
+    customerMessage: 'ご予約のキャンセルを承りました。',
+    notifyCustomer: true
+  }),
+  Object.freeze({
+    id: 'store',
+    label: '店舗都合',
+    customerMessage: '店舗都合により、ご予約を取り消しました。ご迷惑をおかけし申し訳ありません。',
+    notifyCustomer: true
+  }),
+  Object.freeze({
+    id: 'weather',
+    label: '天候・災害',
+    customerMessage: '天候・災害のため、ご予約を取り消しました。改めてのご予約をお待ちしております。',
+    notifyCustomer: true
+  }),
+  Object.freeze({
+    id: 'no_show',
+    label: '無断キャンセル',
+    customerMessage: '',
+    notifyCustomer: false
+  })
+]);
+
+const REQUIRED_CANCEL_REASON_IDS = Object.freeze(['customer_request', 'store']);
+
 const DEFAULT_BOOKING = Object.freeze({
   slotMinutes: 10,                    // every start and duration is a multiple of this
   customerStartIntervalMinutes: 30,   // customers pick starts on this grid (plus gap-fill starts)
@@ -14,8 +43,60 @@ const DEFAULT_BOOKING = Object.freeze({
   customerCancelMinutesBefore: 0,     // customers can cancel online until this many minutes before the start
   sameDay: { enabled: true, leadMinutes: 60 },
   approval: { enabled: false, autoConfirmMinutesBefore: 60 },
-  dailyLimits: Object.freeze({ perPhone: 3, perEmail: 3, total: 30 })
+  dailyLimits: Object.freeze({ perPhone: 3, perEmail: 3, total: 30 }),
+  cancelReasons: DEFAULT_CANCEL_REASONS
 });
+
+function normalizeCancelReasons(input) {
+  if (input === undefined || input === null) return DEFAULT_CANCEL_REASONS;
+  if (!Array.isArray(input)) fail('invalid_config', 'booking.cancelReasons は配列で書いてください');
+  if (input.length > 10) fail('invalid_config', 'booking.cancelReasons は最大10件までです');
+  const seen = new Set();
+  const ALLOWED_KEYS = ['id', 'label', 'customerMessage', 'notifyCustomer'];
+  const out = input.map((item, i) => {
+    const where = `booking.cancelReasons[${i}]`;
+    if (!isObj(item)) fail('invalid_config', `${where} はオブジェクトで書いてください`);
+    for (const k of Object.keys(item)) {
+      if (!ALLOWED_KEYS.includes(k)) fail('invalid_config', `${where}.${k} は使えません（id / label / customerMessage / notifyCustomer）`);
+    }
+    if (typeof item.id !== 'string' || !/^[a-z0-9_]{1,30}$/.test(item.id)) {
+      fail('invalid_config', `${where}.id は英小文字・数字・アンダースコア（1〜30文字）で書いてください`);
+    }
+    if (item.id === 'customer_withdrawn') {
+      fail('invalid_config', 'booking.cancelReasons に "customer_withdrawn" は使えません（取り下げ専用の予約IDです）');
+    }
+    if (seen.has(item.id)) fail('invalid_config', `booking.cancelReasons の id（${item.id}）が重複しています`);
+    seen.add(item.id);
+    const label = typeof item.label === 'string' ? item.label.trim() : '';
+    if (!label || [...label].length > 40 || /[\u0000-\u001f\u007f]/.test(label)) {
+      fail('invalid_config', `booking.cancelReasons.${item.id}.label（表示名）は1〜40文字で書いてください`);
+    }
+    if (typeof item.notifyCustomer !== 'boolean') {
+      fail('invalid_config', `booking.cancelReasons.${item.id}.notifyCustomer は true か false で指定してください`);
+    }
+    const rawMsg = item.customerMessage === undefined || item.customerMessage === null ? '' : item.customerMessage;
+    if (typeof rawMsg !== 'string') {
+      fail('invalid_config', `booking.cancelReasons.${item.id}.customerMessage は文字列で書いてください`);
+    }
+    const msg = rawMsg.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+    if (/[\u0000-\u0009\u000b-\u001f\u007f]/.test(msg)) {
+      fail('invalid_config', `booking.cancelReasons.${item.id}.customerMessage に使えない文字が含まれています`);
+    }
+    if ([...msg].length > 200) {
+      fail('invalid_config', `booking.cancelReasons.${item.id}.customerMessage は200文字以内で書いてください`);
+    }
+    if (item.notifyCustomer && !msg) {
+      fail('invalid_config', `booking.cancelReasons.${item.id}.customerMessage（お客様への文面）を書いてください`);
+    }
+    return Object.freeze({ id: item.id, label, customerMessage: msg, notifyCustomer: item.notifyCustomer });
+  });
+  for (const reqId of REQUIRED_CANCEL_REASON_IDS) {
+    if (!seen.has(reqId)) {
+      fail('invalid_config', `booking.cancelReasons には必須の理由（${REQUIRED_CANCEL_REASON_IDS.join(' と ')}）を残してください`);
+    }
+  }
+  return Object.freeze(out);
+}
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isInt = (v, min = 0) => Number.isSafeInteger(v) && v >= min;
@@ -51,11 +132,13 @@ function normalizeConfig(input) {
   for (const k of ['perPhone', 'perEmail', 'total']) {
     if (!isInt(dailyLimits[k], 0)) fail('invalid_config', `booking.dailyLimits.${k} は0以上の整数（0は上限なし）`);
   }
+  const cancelReasons = normalizeCancelReasons(b.cancelReasons);
   const booking = {
     ...DEFAULT_BOOKING, ...b,
     sameDay: { ...DEFAULT_BOOKING.sameDay, ...(b.sameDay || {}) },
     approval: { ...DEFAULT_BOOKING.approval, ...(b.approval || {}) },
-    dailyLimits: Object.freeze(dailyLimits)
+    dailyLimits: Object.freeze(dailyLimits),
+    cancelReasons
   };
   const slot = booking.slotMinutes;
   if (!isInt(slot, 1) || 1440 % slot !== 0) fail('invalid_config', 'booking.slotMinutes must divide 1440');
@@ -356,7 +439,7 @@ function normalizeBusinessHoursSchedule(input) {
 }
 
 const ALLOWED_OVERRIDE_TOP = ['booking', 'notify', 'features', 'businessHoursSchedule', 'faq'];
-const ALLOWED_OVERRIDE_BOOKING = ['sameDay', 'customerCancelMinutesBefore', 'maxDaysAhead', 'approval', 'dailyLimits'];
+const ALLOWED_OVERRIDE_BOOKING = ['sameDay', 'customerCancelMinutesBefore', 'maxDaysAhead', 'approval', 'dailyLimits', 'cancelReasons'];
 const ALLOWED_OVERRIDE_NOTIFY = ['owner', 'customer', 'reminder'];
 const ALLOWED_OVERRIDE_FEATURES = ['aiReception'];
 
@@ -418,6 +501,11 @@ function normalizeOverrides(input) {
         }
       }
       if (Object.keys(next).length) b.dailyLimits = next;
+    }
+    if (input.booking.cancelReasons !== undefined) {
+      b.cancelReasons = normalizeCancelReasons(input.booking.cancelReasons).map(r => ({
+        id: r.id, label: r.label, customerMessage: r.customerMessage, notifyCustomer: r.notifyCustomer
+      }));
     }
     if (Object.keys(b).length) out.booking = b;
   }
@@ -497,7 +585,8 @@ function applyConfigOverrides(rawConfig, overrideValues) {
         ...(ov.booking.maxDaysAhead !== undefined ? { maxDaysAhead: ov.booking.maxDaysAhead } : {}),
         ...(ov.booking.sameDay ? { sameDay: { ...(rawConfig.booking?.sameDay || {}), ...ov.booking.sameDay } } : {}),
         ...(ov.booking.approval ? { approval: { ...(rawConfig.booking?.approval || {}), ...ov.booking.approval } } : {}),
-        ...(ov.booking.dailyLimits ? { dailyLimits: { ...(rawConfig.booking?.dailyLimits || {}), ...ov.booking.dailyLimits } } : {})
+        ...(ov.booking.dailyLimits ? { dailyLimits: { ...(rawConfig.booking?.dailyLimits || {}), ...ov.booking.dailyLimits } } : {}),
+        ...(ov.booking.cancelReasons !== undefined ? { cancelReasons: ov.booking.cancelReasons } : {})
       } : {})
     },
     notify: {
@@ -600,6 +689,6 @@ function dayHours(config, date, extraSpecialDays = {}) {
 }
 
 module.exports = {
-  normalizeConfig, normalizeSpecialDays, normalizeBusinessHoursSchedule, normalizeFaq, normalizeOverrides,
-  applyConfigOverrides, businessHoursForDate, dayHours, DEFAULT_BOOKING
+  normalizeConfig, normalizeSpecialDays, normalizeBusinessHoursSchedule, normalizeFaq, normalizeCancelReasons, normalizeOverrides,
+  applyConfigOverrides, businessHoursForDate, dayHours, DEFAULT_BOOKING, DEFAULT_CANCEL_REASONS, REQUIRED_CANCEL_REASON_IDS
 };

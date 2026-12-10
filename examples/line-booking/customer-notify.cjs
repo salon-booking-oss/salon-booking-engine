@@ -124,8 +124,27 @@ function customerNoticeFor(event, config, { publicUrl = '', liffId = '', cancelT
         details: buildDetails(r, config, { includePrice: true, includeLocation: true, cancelUrl, includeDeadline: true })
       });
     case 'cancelled': {
-      const reason = event.actor?.kind === 'store' ? (event.cancelReason || r.cancelReason || 'customer_request') : 'customer_request';
-      const heading = event.actor?.kind === 'store' && reason === 'store'
+      const reasonId = event.cancelReason || r.cancelReason || 'customer_request';
+      if (reasonId === 'customer_withdrawn') {
+        return formatMessage({
+          salonName, customerName,
+          subject: `【${salonName}】ご予約リクエスト取り下げのお知らせ`,
+          heading: 'ご予約リクエストを取り下げました。',
+          details: buildDetails(r, config)
+        });
+      }
+      const reasons = config.booking?.cancelReasons || [];
+      const matched = reasons.find(x => x.id === reasonId);
+      if (matched) {
+        if (!matched.notifyCustomer) return null;
+        return formatMessage({
+          salonName, customerName,
+          subject: `【${salonName}】ご予約キャンセルのお知らせ`,
+          heading: matched.customerMessage,
+          details: buildDetails(r, config)
+        });
+      }
+      const heading = reasonId === 'store'
         ? '店舗都合により、ご予約を取り消しました。ご迷惑をおかけし申し訳ありません。'
         : 'ご予約のキャンセルを承りました。';
       return formatMessage({
