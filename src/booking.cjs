@@ -153,6 +153,7 @@ function createBookingService({
     if (input.kind === 'block' && actor.kind !== 'store') fail('unauthorized_store_operation');
     const content = {
       kind: input.kind === 'block' ? 'block' : 'reservation', menuIds: input.menuIds || null, variants: input.variants || null,
+      couponId: input.couponId || null,
       date: input.date, time: input.time, customer, note: typeof input.note === 'string' ? input.note.slice(0, 500) : null,
       title: input.kind === 'block' ? String(input.title || '').slice(0, 80) : null,
       endTime: input.kind === 'block' ? input.endTime : null,
@@ -171,7 +172,7 @@ function createBookingService({
         if (!T.isDate(content.date) || !T.isTime(content.time) || !T.isTime(content.endTime) || content.endTime <= content.time) fail('invalid_block');
         start = { date: content.date, time: content.time }; end = { date: content.date, time: content.endTime };
       } else {
-        evaluation = evaluator.evaluate({ menuIds: content.menuIds, variants: content.variants, date: content.date, time: content.time,
+        evaluation = evaluator.evaluate({ menuIds: content.menuIds, variants: content.variants, couponId: content.couponId, date: content.date, time: content.time,
           durationOverrideMinutes: content.durationOverrideMinutes, force: content.force }, snapshot, actor.kind);
         if (!evaluation.bookable) {
           const result = evaluationFailure(evaluation);
@@ -206,7 +207,8 @@ function createBookingService({
       const nowIso = isoNow();
       const reservation = {
         id, kind: content.kind, revision: 1, status: needsApproval ? 'pending' : 'confirmed', source: actor.kind,
-        menuIds: content.menuIds, effectiveMenuIds: evaluation ? evaluation.effectiveMenuIds : null, variants: content.variants,
+        menuIds: evaluation ? evaluation.inputMenuIds : content.menuIds, effectiveMenuIds: evaluation ? evaluation.effectiveMenuIds : null,
+        variants: content.variants, couponId: evaluation && evaluation.pricing?.coupon ? evaluation.pricing.coupon.id : null,
         start, end, durationMinutes: evaluation ? evaluation.durationMinutes : T.toMinutes(end.time) - T.toMinutes(start.time),
         pricing: evaluation ? evaluation.pricing : null, customer, note: content.note, title: content.title,
         approvalDeadline: needsApproval ? { date: T.addDays(start.date, Math.floor((T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) / 1440)), time: T.toTime(T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) } : null,
@@ -240,8 +242,11 @@ function createBookingService({
     const actor = actorOf(actorInput);
     if (actor.kind !== 'store') fail('unauthorized_store_operation');
     const requestId = requestIdOf(input.requestId);
+    const hasCouponField = 'couponId' in input;
     const content = { reservationId: input.reservationId, expectedRevision: input.expectedRevision, date: input.date, time: input.time,
-      menuIds: input.menuIds || null, variants: input.variants || null, durationOverrideMinutes: input.durationOverrideMinutes, force: input.force === true };
+      menuIds: input.menuIds || null, variants: input.variants || null,
+      ...(hasCouponField ? { couponId: input.couponId || null } : {}),
+      durationOverrideMinutes: input.durationOverrideMinutes, force: input.force === true };
     const events = [];
     const out = await store.runTransaction(async tx => {
       events.length = 0;
@@ -257,12 +262,14 @@ function createBookingService({
       const oldRead = await tx.getAll([T.addDays(old.start.date, -1), old.start.date, old.end.date].map(dayPath));
       const days = { ...newDays };
       [T.addDays(old.start.date, -1), old.start.date, old.end.date].forEach((d, i) => { if (!(d in days)) days[d] = oldRead[i].exists ? oldRead[i].data.items : []; });
-      const evaluation = evaluator.evaluate({ menuIds: content.menuIds || old.menuIds, variants: content.variants || old.variants, date: content.date, time: content.time,
+      const nextCouponId = hasCouponField ? content.couponId : (old.couponId || null);
+      const evaluation = evaluator.evaluate({ menuIds: content.menuIds || old.menuIds, variants: content.variants || old.variants, couponId: nextCouponId, date: content.date, time: content.time,
         excludeReservationId: old.id, durationOverrideMinutes: content.durationOverrideMinutes, force: content.force }, snapshot, 'store');
       if (!evaluation.bookable) return evaluationFailure(evaluation);
       const nowIso = isoNow();
       const timeChanged = old.start.date !== evaluation.scheduling.start.date || old.start.time !== evaluation.scheduling.start.time;
-      const next = { ...old, revision: old.revision + 1, menuIds: content.menuIds || old.menuIds, variants: content.variants || old.variants,
+      const next = { ...old, revision: old.revision + 1, menuIds: evaluation.inputMenuIds, variants: content.variants || old.variants,
+        couponId: evaluation.pricing?.coupon ? evaluation.pricing.coupon.id : null,
         effectiveMenuIds: evaluation.effectiveMenuIds, start: evaluation.scheduling.start, end: evaluation.scheduling.end,
         durationMinutes: evaluation.durationMinutes, pricing: evaluation.pricing, warnings: evaluation.warnings,
         scheduledAt: timeChanged ? nowIso : (old.scheduledAt || old.createdAt), updatedAt: nowIso };
@@ -413,7 +420,7 @@ function createBookingService({
 
   // ------------------------------------------------------------------ reads
   // excludeReservationId: leave one booking out of the occupancy (moving that booking to another time).
-  async function availability({ menuIds, variants, startDate, days = 7, excludeReservationId = null }, actorInput) {
+  async function availability({ menuIds, variants, couponId = null, startDate, days = 7, excludeReservationId = null }, actorInput) {
     const actor = actorOf(actorInput);
     if (!T.isDate(startDate) || !Number.isSafeInteger(days) || days < 1 || days > 31) fail('invalid_range');
     const dates = Array.from({ length: days + 2 }, (_, i) => T.addDays(startDate, i - 1));
@@ -421,7 +428,7 @@ function createBookingService({
     const settings = await store.get(SETTINGS);
     const occupancy = docs.flatMap(d => d.exists ? d.data.items : []).filter((r, i, all) => all.findIndex(x => x.id === r.id) === i && r.id !== excludeReservationId);
     const snapshot = { now: clock(), occupancy, specialDays: settings.exists ? settings.data.days : {} };
-    return evaluator.evaluateDays({ menuIds, variants, startDate }, snapshot, days, actor.kind);
+    return evaluator.evaluateDays({ menuIds, variants, couponId, startDate }, snapshot, days, actor.kind);
   }
 
   async function getReservation(id, actorInput, cancelToken) {
@@ -496,7 +503,7 @@ function createBookingService({
     const res = await Promise.all(c.reservationIds.map(id => store.get(resPath(id))));
     const history = res.filter(x => x.exists).map(x => x.data).sort((a, b) => (a.start.date + a.start.time < b.start.date + b.start.time ? 1 : -1))
       .map(r => ({ id: r.id, date: r.start.date, time: r.start.time, status: r.status, menus: (r.pricing?.items || []).map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name),
-        total: r.pricing?.total || null, note: r.note || null }));
+        coupon: r.pricing?.coupon || null, total: r.pricing?.total || null, note: r.note || null }));
     return { ...customerSummary(c), email: c.email || null, profileNote: c.profileNote || '', notes: [...c.notes].reverse(), history };
   }
 
@@ -531,7 +538,7 @@ function createBookingService({
     });
   }
 
-  return Object.freeze({ config, evaluator, listMenus: evaluator.listMenus, create, reschedule, cancel, approve, reject,
+  return Object.freeze({ config, evaluator, listMenus: evaluator.listMenus, listCoupons: evaluator.listCoupons, create, reschedule, cancel, approve, reject,
     autoConfirmDue, claimDueReminders, recordReminderResult, cancelTokenFor: tokenFor,
     availability, getReservation, listReservations, listBusinessDays, setSpecialDay,
     searchCustomers, getCustomer, addCustomerNote, setCustomerProfileNote });

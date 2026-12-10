@@ -58,6 +58,7 @@ body.booking { --accent: #234f43; --accent-soft: color-mix(in srgb, var(--accent
 .booking .menu-selection-heading { display: block; font-size: 13px; line-height: 1.35; font-weight: 700; margin-bottom: 5px; color: #222; }
 .booking .menu-selection-chips { display: flex; flex-wrap: wrap; gap: 5px; max-height: 74px; overflow: hidden; margin-bottom: 4px; }
 .booking .menu-selection-chip { display: inline-block; max-width: 100%; padding: 2px 8px; border: 1px solid #9b9b91; border-radius: 999px; background: #fff; color: #222; font-size: 14px; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.booking .menu-selection-chip.coupon-chip { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 700; }
 .booking .dock-total { display: block; color: #222; font-weight: 700; }
 .booking .dock-status { display: block; }
 .booking .menu-dock, .booking .date-dock { position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: var(--base); border-top: 1px solid var(--rule); }

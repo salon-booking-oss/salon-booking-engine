@@ -127,6 +127,90 @@ function normalizeConfig(input) {
       return { a: x.a.map(known), b: x.b.map(known), discountYen: x.discountYen, label: x.label || '' };
     })
   };
+  // Optional coupons: set-price (priceYen) or fixed-discount (discountYen) offers selectable by customers or staff.
+  const coupons = new Map();
+  if (input.coupons !== undefined && input.coupons !== null) {
+    if (!Array.isArray(input.coupons)) fail('invalid_config', 'coupons は配列で書いてください');
+    const menuHasRange = m => m.variants
+      ? Object.values(m.variants).some(v => v.priceMaxYen > v.priceYen)
+      : m.priceMaxYen > m.priceYen;
+    const COUPON_KEYS = ['id', 'name', 'description', 'menuIds', 'priceYen', 'discountYen', 'durationMinutes', 'validFrom', 'validUntil', 'weekdays', 'online', 'sortOrder'];
+    for (let i = 0; i < input.coupons.length; i++) {
+      const c = input.coupons[i];
+      if (!isObj(c)) fail('invalid_config', `coupons[${i}] はオブジェクトで書いてください`);
+      for (const k of Object.keys(c)) {
+        if (!COUPON_KEYS.includes(k)) fail('invalid_config', `coupons[${i}].${k} は使えません`);
+      }
+      if (typeof c.id !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(c.id) || coupons.has(c.id)) {
+        fail('invalid_config', `coupons[${i}].id は英数字・ハイフン・アンダースコア（1〜40文字、重複不可）で書いてください`);
+      }
+      if (typeof c.name !== 'string' || !c.name.trim()) {
+        fail('invalid_config', `coupons.${c.id}.name（クーポン名）を書いてください`);
+      }
+      if (c.description !== undefined && c.description !== null && typeof c.description !== 'string') {
+        fail('invalid_config', `coupons.${c.id}.description は文字列で書いてください`);
+      }
+      if (!Array.isArray(c.menuIds) || !c.menuIds.length || new Set(c.menuIds).size !== c.menuIds.length) {
+        fail('invalid_config', `coupons.${c.id}.menuIds は重複のない1つ以上のメニューIDの配列で書いてください`);
+      }
+      for (const mid of c.menuIds) {
+        if (typeof mid !== 'string' || !menus.has(mid)) {
+          fail('invalid_config', `coupons.${c.id}.menuIds に存在しないメニューID（${mid}）が含まれています`);
+        }
+      }
+      const hasPrice = c.priceYen !== undefined && c.priceYen !== null;
+      const hasDiscount = c.discountYen !== undefined && c.discountYen !== null;
+      if (hasPrice && hasDiscount) {
+        fail('invalid_config', `coupons.${c.id} は priceYen と discountYen のどちらか一方だけを指定してください`);
+      }
+      if (!hasPrice && !hasDiscount) {
+        fail('invalid_config', `coupons.${c.id} は priceYen か discountYen のどちらか一方を指定してください`);
+      }
+      if (hasPrice && !isInt(c.priceYen, 1)) {
+        fail('invalid_config', `coupons.${c.id}.priceYen は1以上の整数にしてください`);
+      }
+      if (hasDiscount && !isInt(c.discountYen, 1)) {
+        fail('invalid_config', `coupons.${c.id}.discountYen は1以上の整数にしてください`);
+      }
+      if (hasPrice && c.menuIds.some(mid => menuHasRange(menus.get(mid)))) {
+        fail('invalid_config', `coupons.${c.id} は料金に幅のあるメニュー（priceMaxYen）を含むため priceYen は使えません。discountYen を使ってください`);
+      }
+      if (c.durationMinutes !== undefined && c.durationMinutes !== null && (!isInt(c.durationMinutes, 1) || c.durationMinutes % slot !== 0)) {
+        fail('invalid_config', `coupons.${c.id}.durationMinutes は ${slot}分単位の正の整数にしてください`);
+      }
+      if (c.validFrom !== undefined && c.validFrom !== null && !T.isDate(c.validFrom)) {
+        fail('invalid_config', `coupons.${c.id}.validFrom は "YYYY-MM-DD" 形式で書いてください`);
+      }
+      if (c.validUntil !== undefined && c.validUntil !== null && !T.isDate(c.validUntil)) {
+        fail('invalid_config', `coupons.${c.id}.validUntil は "YYYY-MM-DD" 形式で書いてください`);
+      }
+      if (c.validFrom && c.validUntil && c.validFrom > c.validUntil) {
+        fail('invalid_config', `coupons.${c.id}.validUntil は validFrom 以降の日付にしてください`);
+      }
+      if (c.weekdays !== undefined && c.weekdays !== null) {
+        if (!Array.isArray(c.weekdays) || !c.weekdays.length || !c.weekdays.every(w => T.WEEKDAYS.includes(w))) {
+          fail('invalid_config', `coupons.${c.id}.weekdays は sun〜sat の配列で書いてください`);
+        }
+      }
+      if (c.online !== undefined && typeof c.online !== 'boolean') {
+        fail('invalid_config', `coupons.${c.id}.online は true か false`);
+      }
+      coupons.set(c.id, Object.freeze({
+        id: c.id,
+        name: c.name.trim(),
+        description: c.description || '',
+        menuIds: Object.freeze([...c.menuIds]),
+        priceYen: hasPrice ? c.priceYen : null,
+        discountYen: hasDiscount ? c.discountYen : null,
+        durationMinutes: c.durationMinutes ?? null,
+        validFrom: c.validFrom || null,
+        validUntil: c.validUntil || null,
+        weekdays: c.weekdays ? Object.freeze([...new Set(c.weekdays)]) : null,
+        online: c.online !== false,
+        sortOrder: isInt(c.sortOrder) ? c.sortOrder : coupons.size + 1
+      }));
+    }
+  }
   // Optional features. All are off unless the config turns them on.
   const FEATURES = ['homepage', 'aiReception', 'karte'];
   const f = input.features === undefined ? {} : input.features;
@@ -189,7 +273,7 @@ function normalizeConfig(input) {
   const calEndMin = calEnd === '24:00' ? 1440 : T.toMinutes(calEnd);
   if (calEndMin <= T.toMinutes(calStart)) fail('invalid_config', 'admin.calendarEnd は admin.calendarStart より後の時刻にしてください');
   const admin = Object.freeze({ calendarStart: calStart, calendarEnd: calEnd });
-  return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, specialDays }, menus, rules, features, site, ai, notify, admin });
+  return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, specialDays }, menus, coupons, rules, features, site, ai, notify, admin });
 }
 
 // Homepage text (features.homepage). Plain text only: the page escapes everything, so no HTML here.

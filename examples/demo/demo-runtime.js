@@ -41,12 +41,13 @@
     if (!p.startsWith('/api/')) return realFetch(input, opts);
     await ready;
     try {
-      if (p === '/api/menus') return json(200, { salon: config.salon.name, menus: svc.listMenus() });
+      if (p === '/api/menus') return json(200, { salon: config.salon.name, menus: svc.listMenus(), coupons: svc.listCoupons() });
       if (p === '/api/availability') {
         const q = url.searchParams;
         const menuIds = (q.get('menuIds') || '').split(',').filter(Boolean);
         const variants = Object.fromEntries((q.get('variants') || '').split(',').filter(Boolean).map(kv => kv.split(':')));
-        const days = await svc.availability({ menuIds, variants, startDate: q.get('startDate'), days: Number(q.get('days') || 7) }, CUSTOMER);
+        const couponId = q.get('couponId') || null;
+        const days = await svc.availability({ menuIds, variants, couponId, startDate: q.get('startDate'), days: Number(q.get('days') || 7) }, CUSTOMER);
         return json(200, customerAvailability(days));
       }
       return json(404, { code: 'not_found' }); // 予約の保存はデモでは行わない

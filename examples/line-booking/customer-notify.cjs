@@ -18,6 +18,12 @@ function formatMenus(r) {
   return (r.pricing?.items || []).map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name).join('、');
 }
 
+function formatCoupon(r) {
+  const c = r.pricing?.coupon;
+  if (!c) return '';
+  return `クーポン：${c.name}（−${c.amountYen.toLocaleString('ja-JP')}円）`;
+}
+
 function formatTotal(r) {
   if (!r.pricing || !r.pricing.total) return '';
   const { minYen, maxYen } = r.pricing.total;
@@ -43,6 +49,8 @@ function buildDetails(r, config, { includePrice = false, includeLocation = false
   const lines = [`日時：${formatWhen(r)}`];
   const menus = formatMenus(r);
   if (menus) lines.push(`メニュー：${menus}`);
+  const coupon = formatCoupon(r);
+  if (coupon) lines.push(coupon);
   if (includePrice) {
     const total = formatTotal(r);
     if (total) lines.push(`合計：${total}`);

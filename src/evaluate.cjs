@@ -20,6 +20,24 @@ function peakOverlap(intervals, start, end) {
 
 function createEvaluator(config) {
   const { booking, menus, rules } = config;
+  const coupons = config.coupons || new Map();
+
+  function normalizeMenuIds(menuIds, normalizationLog = null) {
+    // 1) containment: "カット＋シェービング" already includes "カット".
+    // 2) normalization: "カット" + "シェービング" become "カット＋シェービング".
+    // Repeat until nothing changes, because one step can expose the next.
+    const set = new Set(menuIds);
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const c of rules.contains) {
+        if (set.has(c.container) && set.has(c.included)) { set.delete(c.included); changed = true; if (normalizationLog) normalizationLog.push({ removed: [c.included], kept: c.container }); }
+      }
+      for (const n of rules.normalizations) {
+        if (n.from.every(id => set.has(id))) { n.from.forEach(id => set.delete(id)); set.add(n.to); changed = true; if (normalizationLog) normalizationLog.push({ removed: n.from, kept: n.to }); }
+      }
+    }
+    return [...set].sort((a, b) => menus.get(a).sortOrder - menus.get(b).sortOrder || (a < b ? -1 : 1));
+  }
 
   function selectMenus(menuIds, variants, store, result) {
     if (!Array.isArray(menuIds) || !menuIds.length || menuIds.length > 20 || new Set(menuIds).size !== menuIds.length ||
@@ -31,20 +49,8 @@ function createEvaluator(config) {
     }
     if (result.reasons.length) return null;
 
-    // 1) containment: "カット＋シェービング" already includes "カット".
-    // 2) normalization: "カット" + "シェービング" become "カット＋シェービング".
-    // Repeat until nothing changes, because one step can expose the next.
-    const set = new Set(menuIds);
-    for (let changed = true; changed;) {
-      changed = false;
-      for (const c of rules.contains) {
-        if (set.has(c.container) && set.has(c.included)) { set.delete(c.included); changed = true; result.normalization.push({ removed: [c.included], kept: c.container }); }
-      }
-      for (const n of rules.normalizations) {
-        if (n.from.every(id => set.has(id))) { n.from.forEach(id => set.delete(id)); set.add(n.to); changed = true; result.normalization.push({ removed: n.from, kept: n.to }); }
-      }
-    }
-    const effective = [...set].sort((a, b) => menus.get(a).sortOrder - menus.get(b).sortOrder || (a < b ? -1 : 1));
+    const effective = normalizeMenuIds(menuIds, result.normalization);
+    const set = new Set(effective);
     for (const ex of rules.exclusions) if (ex.every(id => set.has(id))) result.reasons.push({ code: 'excluded_combination', menuIds: ex });
     if (result.reasons.length) return null;
 
@@ -65,21 +71,45 @@ function createEvaluator(config) {
     return { effective, items };
   }
 
-  function priceOf(items, discountDisabled) {
+  function priceOf(items, discountDisabled, coupon = null, couponEffectiveIds = null) {
     const subtotal = { minYen: 0, maxYen: 0 };
     for (const i of items) { subtotal.minYen += i.priceYen; subtotal.maxYen += i.priceMaxYen; }
     let discount = { amountYen: 0, menuIds: [], label: '' };
-    if (!discountDisabled) {
-      const ids = items.map(i => i.menuId);
-      for (const r of rules.pairDiscounts) for (const x of ids) for (const y of ids) {
-        if (x !== y && r.a.includes(x) && r.b.includes(y) && r.discountYen > discount.amountYen) discount = { amountYen: r.discountYen, menuIds: [x, y], label: r.label };
+    let couponOut = null;
+    let total;
+    if (coupon) {
+      // Coupons replace pairDiscounts so discounts are never stacked twice.
+      if (coupon.priceYen !== null) {
+        const covered = new Set(couponEffectiveIds || coupon.menuIds);
+        let couponBaseMin = 0, extraMin = 0, extraMax = 0;
+        for (const i of items) {
+          if (covered.has(i.menuId)) couponBaseMin += i.priceYen;
+          else { extraMin += i.priceYen; extraMax += i.priceMaxYen; }
+        }
+        total = { minYen: coupon.priceYen + extraMin, maxYen: coupon.priceYen + extraMax };
+        couponOut = { id: coupon.id, name: coupon.name, amountYen: Math.max(0, couponBaseMin - coupon.priceYen) };
+      } else {
+        total = { minYen: Math.max(0, subtotal.minYen - coupon.discountYen), maxYen: Math.max(0, subtotal.maxYen - coupon.discountYen) };
+        couponOut = { id: coupon.id, name: coupon.name, amountYen: subtotal.minYen - total.minYen };
       }
+    } else {
+      if (!discountDisabled) {
+        const ids = items.map(i => i.menuId);
+        for (const r of rules.pairDiscounts) for (const x of ids) for (const y of ids) {
+          if (x !== y && r.a.includes(x) && r.b.includes(y) && r.discountYen > discount.amountYen) discount = { amountYen: r.discountYen, menuIds: [x, y], label: r.label };
+        }
+      }
+      total = { minYen: Math.max(0, subtotal.minYen - discount.amountYen), maxYen: Math.max(0, subtotal.maxYen - discount.amountYen) };
     }
-    const total = { minYen: Math.max(0, subtotal.minYen - discount.amountYen), maxYen: Math.max(0, subtotal.maxYen - discount.amountYen) };
-    return { items: items.map(i => ({ ...i })), subtotal, discount, total, certainty: total.minYen === total.maxYen ? 'exact' : 'estimate' };
+    return { items: items.map(i => ({ ...i })), subtotal, discount, coupon: couponOut, total, certainty: total.minYen === total.maxYen ? 'exact' : 'estimate' };
   }
 
-  function durationOf(effective, items) {
+  function durationOf(effective, items, coupon = null, couponEffectiveIds = null) {
+    if (coupon && coupon.durationMinutes) {
+      const covered = new Set(couponEffectiveIds || coupon.menuIds);
+      const rest = items.filter(i => !covered.has(i.menuId)).reduce((s, i) => s + i.durationMinutes, 0);
+      return coupon.durationMinutes + rest;
+    }
     // A dedicated duration for an exact combination wins over the sum (most specific = most menus).
     const match = rules.combinationDurations.filter(c => c.menuIds.every(id => effective.includes(id)))
       .sort((a, b) => b.menuIds.length - a.menuIds.length)[0];
@@ -88,15 +118,41 @@ function createEvaluator(config) {
     return match.durationMinutes + rest;
   }
 
+  function isCouponUnavailableOnDate(coupon, date) {
+    if (!coupon) return false;
+    if (coupon.validFrom && date < coupon.validFrom) return true;
+    if (coupon.validUntil && date > coupon.validUntil) return true;
+    if (coupon.weekdays && !coupon.weekdays.includes(T.weekday(date))) return true;
+    return false;
+  }
+
   // snapshot: { now:{date,time}, occupancy:[{id,startDate,startTime,endDate,endTime}], specialDays?, discountDisabled? }
-  // request:  { menuIds, variants?, date, time?, excludeReservationId?, durationOverrideMinutes?, force? }
+  // request:  { menuIds, variants?, couponId?, date, time?, excludeReservationId?, durationOverrideMinutes?, force? }
   // authority: 'customer' | 'store'
   function evaluate(request, snapshot, authority = 'customer') {
     if (!['customer', 'store'].includes(authority)) fail('invalid_authority');
     const store = authority === 'store';
     if (!snapshot || !snapshot.now || !T.isDate(snapshot.now.date) || !T.isTime(snapshot.now.time)) fail('invalid_snapshot_clock');
+    const hasCouponId = request.couponId !== undefined && request.couponId !== null && request.couponId !== '';
+    const coupon = hasCouponId && typeof request.couponId === 'string' ? (coupons.get(request.couponId) || null) : null;
+    const unknownCoupon = hasCouponId && !coupon;
+    const offlineCouponForCustomer = !!(coupon && !store && !coupon.online);
+
+    let mergedMenuIds = request.menuIds;
+    if (coupon) {
+      if (mergedMenuIds === undefined || mergedMenuIds === null) {
+        mergedMenuIds = [...coupon.menuIds];
+      } else if (Array.isArray(mergedMenuIds)) {
+        if (new Set(mergedMenuIds).size !== mergedMenuIds.length || mergedMenuIds.some(id => typeof id !== 'string')) fail('invalid_menu_ids');
+        const set = new Set(mergedMenuIds);
+        mergedMenuIds = [...mergedMenuIds];
+        for (const id of coupon.menuIds) if (!set.has(id)) mergedMenuIds.push(id);
+      }
+    }
+
     const result = {
-      state: 'needs_information', bookable: null, authority, inputMenuIds: request.menuIds, effectiveMenuIds: null,
+      state: 'needs_information', bookable: null, authority, inputMenuIds: mergedMenuIds, effectiveMenuIds: null,
+      couponId: coupon ? coupon.id : (hasCouponId ? request.couponId : null),
       missingInformation: [], reasons: [], normalization: [], warnings: [], pricing: null, durationMinutes: null, scheduling: null
     };
     const finish = state => {
@@ -106,13 +162,19 @@ function createEvaluator(config) {
       return result;
     };
 
-    const picked = selectMenus(request.menuIds, request.variants, store, result);
+    if (!store && (unknownCoupon || offlineCouponForCustomer)) {
+      result.reasons.push({ code: 'coupon_not_available', couponId: request.couponId });
+      return finish('rejected');
+    }
+
+    const picked = selectMenus(mergedMenuIds, request.variants, store, result);
     if (!picked) return finish('rejected');
     result.effectiveMenuIds = picked.effective;
     if (result.reasons.length) return finish('rejected');
     if (result.missingInformation.length) return finish('needs_information');
-    result.pricing = priceOf(picked.items, snapshot.discountDisabled === true);
-    let duration = durationOf(picked.effective, picked.items);
+    const couponEffectiveIds = coupon ? normalizeMenuIds(coupon.menuIds) : null;
+    result.pricing = priceOf(picked.items, snapshot.discountDisabled === true, coupon, couponEffectiveIds);
+    let duration = durationOf(picked.effective, picked.items, coupon, couponEffectiveIds);
     if (request.durationOverrideMinutes !== undefined) {
       if (!store) fail('unauthorized_store_operation');
       if (!Number.isSafeInteger(request.durationOverrideMinutes) || request.durationOverrideMinutes <= 0) fail('invalid_duration_override');
@@ -137,13 +199,14 @@ function createEvaluator(config) {
     const lead = request.date === snapshot.now.date ? booking.sameDay.leadMinutes : 0;
     const sameDayClosed = !store && !booking.sameDay.enabled && request.date === snapshot.now.date;
     const tooFar = !store && T.dayNumber(request.date) - T.dayNumber(snapshot.now.date) > booking.maxDaysAhead;
+    const couponDateBlocked = isCouponUnavailableOnDate(coupon, request.date);
     const fits = m => {
       const s = origin + m, e = s + duration;
       return peakOverlap(occupied, s, e).peak < booking.capacity;
     };
     // Within hours: start at or after open, at or before lastStart (最終受付) if set, and end by close.
     const inHours = m => !day.closed && m >= T.toMinutes(day.open) && m + duration <= T.toMinutes(day.close) && (!day.lastStart || m <= T.toMinutes(day.lastStart));
-    const customerOk = m => !day.closed && !sameDayClosed && !tooFar && inHours(m) &&
+    const customerOk = m => !day.closed && !sameDayClosed && !tooFar && !couponDateBlocked && inHours(m) &&
       origin + m > nowAbs + (store ? 0 : lead) && fits(m);
 
     let starts = [];
@@ -161,8 +224,11 @@ function createEvaluator(config) {
       slotMinutes: booking.slotMinutes, startIntervalMinutes: step, availableStartTimes: available, start: null, end: null };
 
     if (request.time === undefined || request.time === null) {
-      if (!store && (day.closed || sameDayClosed || tooFar)) {
-        result.reasons.push({ code: day.closed ? 'closed' : sameDayClosed ? 'same_day_closed' : 'too_far_ahead' });
+      if (!store && (day.closed || sameDayClosed || tooFar || couponDateBlocked)) {
+        if (day.closed) result.reasons.push({ code: 'closed' });
+        else if (sameDayClosed) result.reasons.push({ code: 'same_day_closed' });
+        else if (tooFar) result.reasons.push({ code: 'too_far_ahead' });
+        if (couponDateBlocked) result.reasons.push({ code: 'coupon_not_available', couponId: coupon.id });
         return finish('unavailable');
       }
       return finish('ready_for_time_selection');
@@ -175,10 +241,11 @@ function createEvaluator(config) {
     if (!store) {
       if (!available.includes(request.time)) {
         const code = day.closed ? 'closed' : sameDayClosed ? 'same_day_closed' : tooFar ? 'too_far_ahead' :
+          couponDateBlocked ? 'coupon_not_available' :
           start <= nowAbs ? 'past_start' : start <= nowAbs + lead ? 'within_lead_time' :
           m % step !== 0 && !starts.includes(m) ? 'invalid_start_time' :
           !inHours(m) ? 'outside_hours' : 'conflict';
-        result.reasons.push({ code });
+        result.reasons.push(code === 'coupon_not_available' ? { code, couponId: coupon.id } : { code });
         return finish('rejected');
       }
       return finish('allowed');
@@ -186,6 +253,7 @@ function createEvaluator(config) {
 
     // Store: anything goes, but every problem is a warning the staff must confirm (force).
     const w = result.warnings;
+    if (unknownCoupon || couponDateBlocked) w.push({ code: 'coupon_not_available', couponId: request.couponId });
     if (day.closed) w.push({ code: 'closed' });
     if (start <= nowAbs) w.push({ code: 'past_start' });
     if (!day.closed && !inHours(m)) w.push({ code: 'outside_hours' });
@@ -201,7 +269,7 @@ function createEvaluator(config) {
     const out = {};
     for (let i = 0; i < days; i++) {
       const date = T.addDays(request.startDate, i);
-      out[date] = evaluate({ menuIds: request.menuIds, variants: request.variants, date }, snapshot, authority);
+      out[date] = evaluate({ menuIds: request.menuIds, variants: request.variants, couponId: request.couponId, date }, snapshot, authority);
     }
     return out;
   }
@@ -211,7 +279,13 @@ function createEvaluator(config) {
       .map(m => JSON.parse(JSON.stringify(m)));
   }
 
-  return Object.freeze({ evaluate, evaluateDays, listMenus });
+  function listCoupons({ includeOffline = false } = {}) {
+    return [...coupons.values()].filter(c => includeOffline || c.online)
+      .sort((a, b) => a.sortOrder - b.sortOrder || (a.id < b.id ? -1 : 1))
+      .map(c => JSON.parse(JSON.stringify(c)));
+  }
+
+  return Object.freeze({ evaluate, evaluateDays, listMenus, listCoupons });
 }
 
 module.exports = { createEvaluator, peakOverlap };
