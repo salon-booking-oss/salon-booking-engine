@@ -1,0 +1,311 @@
+'use strict';
+// Passphrase login, HttpOnly 90-day sessions, brute-force lockout, and CSRF Origin checks for /api/admin/*.
+// Uses only Node built-in node:crypto. Sessions live in store at adminSessions/<sha256(token)>;
+// brute-force lockout state lives at adminLogin/state (salon-wide).
+
+const crypto = require('node:crypto');
+
+const SESSION_COOKIE_NAME = 'admin_session';
+const MIN_PASSWORD_LENGTH = 8;
+const SESSION_TTL_DAYS = 90;
+const SESSION_TTL_SEC = SESSION_TTL_DAYS * 24 * 60 * 60;
+const SESSION_TTL_MS = SESSION_TTL_SEC * 1000;
+const TOUCH_INTERVAL_MS = 24 * 60 * 60 * 1000; // update lastUsedAt/expiresAt at most once per day
+const MAX_FAILED_ATTEMPTS = 5;
+const LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
+
+const LOGIN_STATE_PATH = 'adminLogin/state';
+const SESSION_PREFIX = 'adminSessions/';
+const SESSION_ID_RE = /^[0-9a-f]{64}$/;
+
+const sha256Hex = s => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
+
+function safeEqual(a, b) {
+  const ha = crypto.createHash('sha256').update(typeof a === 'string' ? a : '', 'utf8').digest();
+  const hb = crypto.createHash('sha256').update(typeof b === 'string' ? b : '', 'utf8').digest();
+  const match = crypto.timingSafeEqual(ha, hb);
+  return typeof a === 'string' && typeof b === 'string' && match;
+}
+
+function deviceLabel(userAgent) {
+  const ua = String(userAgent || '');
+  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/iPad/i.test(ua)) return 'iPad';
+  if (/Android/i.test(ua)) return 'Android';
+  if (/Macintosh|Mac OS X|Windows|Linux|CrOS/i.test(ua)) return 'PC';
+  return '不明な端末';
+}
+
+function parseCookies(header) {
+  const out = {};
+  if (!header || typeof header !== 'string') return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx < 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k && !(k in out)) out[k] = v;
+  }
+  return out;
+}
+
+function formatSessionCookie(value, { maxAge, secure }) {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${value}`,
+    'HttpOnly',
+    'SameSite=Strict',
+    'Path=/api/admin',
+    `Max-Age=${maxAge}`
+  ];
+  if (maxAge === 0) parts.push('Expires=Thu, 01 Jan 1970 00:00:00 GMT');
+  if (secure) parts.push('Secure');
+  return parts.join('; ');
+}
+
+function parseOrigin(urlStr) {
+  if (!urlStr) return null;
+  try {
+    return new URL(urlStr).origin;
+  } catch (_) {
+    return null;
+  }
+}
+
+function createAdminAuth({ env = {}, store, publicUrl = '', now = () => new Date() }) {
+  const rawPassword = typeof env.ADMIN_PASSWORD === 'string' ? env.ADMIN_PASSWORD.trim() : '';
+  const passwordCharLen = Array.from(rawPassword).length;
+  const passwordEnabled = passwordCharLen >= MIN_PASSWORD_LENGTH;
+  const adminToken = typeof env.ADMIN_TOKEN === 'string' ? env.ADMIN_TOKEN : '';
+  const secureCookie = /^https:\/\//i.test(publicUrl);
+  const configuredOrigin = parseOrigin(publicUrl);
+
+  const startupWarnings = [];
+  if (!rawPassword) {
+    startupWarnings.push('ADMIN_PASSWORD が設定されていないため、合言葉ログインは使えません（8文字以上で設定してください）。管理画面は ADMIN_TOKEN でログインできます');
+  } else if (!passwordEnabled) {
+    startupWarnings.push('ADMIN_PASSWORD が短すぎます（8文字以上にしてください）。合言葉ログインは使えません');
+  }
+
+  function bearerMatches(req) {
+    const auth = req.headers.authorization || '';
+    if (!adminToken || adminToken.length < 16 || !auth.startsWith('Bearer ')) return false;
+    return safeEqual(adminToken, auth.slice(7));
+  }
+
+  function originMatches(req) {
+    const origin = req.headers.origin;
+    if (!origin || typeof origin !== 'string') return false;
+    if (configuredOrigin) return origin === configuredOrigin;
+    if (req.headers.host) return origin === `http://${req.headers.host}`;
+    return false;
+  }
+
+  function clearCookieHeader() {
+    return formatSessionCookie('', { maxAge: 0, secure: secureCookie });
+  }
+
+  async function login({ password, userAgent }) {
+    if (!passwordEnabled) {
+      return { ok: false, status: 503, code: 'password_login_disabled', message: '合言葉ログインは設定されていません' };
+    }
+    const candidate = typeof password === 'string' ? password : '';
+    const token = crypto.randomBytes(32).toString('base64url');
+    const hash = sha256Hex(token);
+    const label = deviceLabel(userAgent);
+
+    const outcome = await store.runTransaction(async tx => {
+      const doc = await tx.get(LOGIN_STATE_PATH);
+      const nowMs = now().getTime();
+      const nowIso = new Date(nowMs).toISOString();
+      const st = doc.exists && doc.data ? doc.data : { failedCount: 0, lockedUntil: null };
+      const lockedUntilMs = st.lockedUntil ? Date.parse(st.lockedUntil) : 0;
+
+      if (lockedUntilMs && nowMs < lockedUntilMs) {
+        return { locked: true, retryAfterSec: Math.max(1, Math.ceil((lockedUntilMs - nowMs) / 1000)) };
+      }
+
+      const baseFailedCount = (lockedUntilMs && nowMs >= lockedUntilMs) ? 0 : (st.failedCount || 0);
+      const matched = safeEqual(rawPassword, candidate);
+
+      if (!matched) {
+        const failedCount = baseFailedCount + 1;
+        const lockedUntil = failedCount >= MAX_FAILED_ATTEMPTS ? new Date(nowMs + LOCKOUT_MS).toISOString() : null;
+        tx.set(LOGIN_STATE_PATH, { failedCount, lockedUntil, updatedAt: nowIso });
+        return { ok: false, wrote: true };
+      }
+
+      if (doc.exists || baseFailedCount > 0 || st.lockedUntil) {
+        tx.set(LOGIN_STATE_PATH, { failedCount: 0, lockedUntil: null, updatedAt: nowIso });
+      }
+      const expiresAt = new Date(nowMs + SESSION_TTL_MS).toISOString();
+      tx.set(SESSION_PREFIX + hash, {
+        createdAt: nowIso,
+        lastUsedAt: nowIso,
+        expiresAt,
+        label
+      });
+      return { ok: true, wrote: true, expiresAt };
+    });
+
+    if (outcome.locked) {
+      return {
+        ok: false,
+        status: 429,
+        code: 'login_locked',
+        message: 'しばらくしてからもう一度お試しください',
+        retryAfterSec: outcome.retryAfterSec
+      };
+    }
+    if (!outcome.ok) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'invalid_password',
+        message: '合言葉が違います',
+        wrote: outcome.wrote
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      setCookie: formatSessionCookie(token, { maxAge: SESSION_TTL_SEC, secure: secureCookie }),
+      wrote: true
+    };
+  }
+
+  // Authenticates an /api/admin/* request via Bearer ADMIN_TOKEN or admin_session cookie.
+  // For cookie-authenticated non-GET/HEAD requests, checks Origin before touching the session.
+  async function authenticate(req, { skipTouch = false } = {}) {
+    if (bearerMatches(req)) {
+      return { ok: true, via: 'bearer', sessionId: null, setCookie: null, wrote: false };
+    }
+    const cookies = parseCookies(req.headers.cookie);
+    const token = cookies[SESSION_COOKIE_NAME];
+    if (!token || token.length > 256) {
+      return { ok: false, status: 401, code: 'unauthorized' };
+    }
+    const hash = sha256Hex(token);
+    const sessionPath = SESSION_PREFIX + hash;
+    const doc = await store.get(sessionPath);
+    if (!doc.exists || !doc.data) {
+      return { ok: false, status: 401, code: 'unauthorized' };
+    }
+
+    const nowMs = now().getTime();
+    const expiresMs = Date.parse(doc.data.expiresAt);
+    if (!Number.isFinite(expiresMs) || nowMs >= expiresMs) {
+      return { ok: false, status: 401, code: 'unauthorized' };
+    }
+
+    const isWrite = req.method !== 'GET' && req.method !== 'HEAD';
+    if (isWrite && !originMatches(req)) {
+      return { ok: false, status: 403, code: 'invalid_origin' };
+    }
+
+    let setCookie = null;
+    let wrote = false;
+    const lastUsedMs = Date.parse(doc.data.lastUsedAt);
+    if (!skipTouch && (!Number.isFinite(lastUsedMs) || (nowMs - lastUsedMs) >= TOUCH_INTERVAL_MS)) {
+      const refreshed = await store.runTransaction(async tx => {
+        const cur = await tx.get(sessionPath);
+        if (!cur.exists || !cur.data) return { gone: true };
+        const tMs = now().getTime();
+        const curExpiresMs = Date.parse(cur.data.expiresAt);
+        if (!Number.isFinite(curExpiresMs) || tMs >= curExpiresMs) return { gone: true };
+        const curLastMs = Date.parse(cur.data.lastUsedAt);
+        if (Number.isFinite(curLastMs) && (tMs - curLastMs) < TOUCH_INTERVAL_MS) return { updated: false };
+        const tIso = new Date(tMs).toISOString();
+        const nextExpires = new Date(tMs + SESSION_TTL_MS).toISOString();
+        tx.set(sessionPath, { ...cur.data, lastUsedAt: tIso, expiresAt: nextExpires });
+        return { updated: true };
+      });
+      if (refreshed.gone) {
+        return { ok: false, status: 401, code: 'unauthorized' };
+      }
+      if (refreshed.updated) {
+        wrote = true;
+        setCookie = formatSessionCookie(token, { maxAge: SESSION_TTL_SEC, secure: secureCookie });
+      }
+    }
+
+    return { ok: true, via: 'cookie', sessionId: hash, setCookie, wrote };
+  }
+
+  async function logout(sessionId) {
+    let wrote = false;
+    if (sessionId && SESSION_ID_RE.test(sessionId)) {
+      wrote = await store.runTransaction(async tx => {
+        const cur = await tx.get(SESSION_PREFIX + sessionId);
+        if (!cur.exists) return false;
+        tx.delete(SESSION_PREFIX + sessionId);
+        return true;
+      });
+    }
+    return { ok: true, setCookie: clearCookieHeader(), wrote };
+  }
+
+  async function listSessions(currentSessionId = null) {
+    const nowMs = now().getTime();
+    const entries = await store.list(SESSION_PREFIX);
+    const out = [];
+    for (const { path: p, data } of entries) {
+      if (!data) continue;
+      const expiresMs = Date.parse(data.expiresAt);
+      if (!Number.isFinite(expiresMs) || nowMs >= expiresMs) continue;
+      const id = p.slice(SESSION_PREFIX.length);
+      out.push({
+        id,
+        label: data.label || '不明な端末',
+        createdAt: data.createdAt,
+        lastUsedAt: data.lastUsedAt,
+        expiresAt: data.expiresAt,
+        current: !!currentSessionId && id === currentSessionId
+      });
+    }
+    out.sort((a, b) => {
+      if (a.current !== b.current) return a.current ? -1 : 1;
+      return b.lastUsedAt < a.lastUsedAt ? -1 : b.lastUsedAt > a.lastUsedAt ? 1 : 0;
+    });
+    return out;
+  }
+
+  async function revokeSession(id, currentSessionId = null) {
+    if (!id || !SESSION_ID_RE.test(id)) {
+      return { ok: false, status: 404, code: 'session_not_found', wrote: false };
+    }
+    const deleted = await store.runTransaction(async tx => {
+      const cur = await tx.get(SESSION_PREFIX + id);
+      if (!cur.exists) return false;
+      tx.delete(SESSION_PREFIX + id);
+      return true;
+    });
+    if (!deleted) {
+      return { ok: false, status: 404, code: 'session_not_found', wrote: false };
+    }
+    const isSelf = !!currentSessionId && id === currentSessionId;
+    return { ok: true, status: 200, wrote: true, ...(isSelf ? { setCookie: clearCookieHeader() } : {}) };
+  }
+
+  return {
+    passwordEnabled,
+    startupWarnings,
+    login,
+    authenticate,
+    logout,
+    listSessions,
+    revokeSession
+  };
+}
+
+module.exports = {
+  createAdminAuth,
+  deviceLabel,
+  parseCookies,
+  SESSION_COOKIE_NAME,
+  SESSION_TTL_DAYS,
+  SESSION_TTL_SEC,
+  SESSION_TTL_MS,
+  TOUCH_INTERVAL_MS,
+  MAX_FAILED_ATTEMPTS,
+  LOCKOUT_MS
+};

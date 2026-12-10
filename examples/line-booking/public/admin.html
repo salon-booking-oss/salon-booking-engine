@@ -100,6 +100,12 @@
   .status-pill.cancelled, .status-pill.rejected { background: #eee; color: #555; }
   .r { padding: 10px 0; border-bottom: 1px solid #eee; }
   #karte textarea, #karte input { width: 100%; margin-top: 4px; }
+  .session-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid #eee; }
+  .session-item:last-child { border-bottom: 0; }
+  .session-info { min-width: 0; }
+  .session-label { font-weight: 700; font-size: .95rem; }
+  .session-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 4px; background: #e3f5ea; color: #123f24; font-size: .74rem; font-weight: 700; }
+  .session-meta { font-size: .8rem; color: #666; margin-top: 2px; }
   @media (max-width: 480px) {
     main { padding: 8px; }
     button { padding: 7px 10px; font-size: .88rem; }
@@ -111,9 +117,16 @@
 <main>
   <h1 id="pageTitle">予約カレンダー（お店用）</h1>
 
-  <section id="login">
-    <label>管理用パスワード（ADMIN_TOKEN） <input id="token" type="password" autocomplete="current-password"></label>
-    <button id="enter" type="button" class="btn-primary">表示する</button>
+  <section id="login" hidden>
+    <p id="loginNotice" class="note"></p>
+    <form id="passwordLoginForm" hidden>
+      <label>合言葉 <input id="password" type="password" autocomplete="current-password"></label>
+      <button id="passwordLoginBtn" type="submit" class="btn-primary">ログイン</button>
+    </form>
+    <form id="tokenLoginForm" hidden>
+      <label>管理用パスワード（ADMIN_TOKEN） <input id="token" type="password" autocomplete="current-password"></label>
+      <button id="tokenLoginBtn" type="submit" class="btn-primary">ログイン</button>
+    </form>
   </section>
 
   <section id="calendarSection" hidden>
@@ -168,6 +181,16 @@
     </div>
   </section>
 
+  <section id="account" hidden>
+    <h2>ログイン中の端末</h2>
+    <p class="note">スマホを無くしたときは、その端末を「ログアウトさせる」で止められます。</p>
+    <div id="sessionsList"></div>
+    <div class="panel-actions">
+      <button id="logoutBtn" type="button">ログアウト</button>
+    </div>
+    <p id="accountMsg" class="note"></p>
+  </section>
+
   <p id="error" class="error" role="alert"></p>
 </main>
 
@@ -204,8 +227,11 @@
   const rid = () => 'admin-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(16).slice(2));
   const PX_PER_MIN = 1;
 
+  let fallbackToken = '';
+
   const state = {
-    token: sessionStorage.getItem('adminToken') || '',
+    loggedIn: false,
+    passwordEnabled: null,
     view: 'week',
     timeZone: 'Asia/Tokyo',
     salonName: '',
@@ -219,6 +245,7 @@
     reservations: [],
     pendingList: [],
     openNotifications: [],
+    sessions: [],
     focusedId: '',
     scrolledOnce: false,
     modalTargetId: null
@@ -239,21 +266,46 @@
     return { targetId: r, targetDate: d };
   }
 
-  function setLoggedOut(msg) {
-    sessionStorage.removeItem('adminToken');
-    state.token = '';
-    $('login').hidden = false;
-    $('calendarSection').hidden = $('days').hidden = $('karte').hidden = true;
-    closeModal();
-    if (msg) $('error').textContent = msg;
+  let loginModePromise = null;
+  async function ensureLoginMode() {
+    if (state.passwordEnabled !== null) return state.passwordEnabled;
+    if (!loginModePromise) {
+      loginModePromise = fetch('/api/admin/login-mode', { credentials: 'same-origin' })
+        .then(res => res.json().catch(() => ({})))
+        .then(data => { state.passwordEnabled = !!data.passwordEnabled; return state.passwordEnabled; })
+        .catch(() => { state.passwordEnabled = true; return true; });
+    }
+    return loginModePromise;
   }
 
-  async function api(path, body) {
+  function applyLoginFormVisibility() {
+    const usePw = state.passwordEnabled !== false;
+    $('passwordLoginForm').hidden = !usePw;
+    $('tokenLoginForm').hidden = usePw;
+  }
+
+  async function setLoggedOut(msg, notice) {
+    fallbackToken = '';
+    state.loggedIn = false;
+    state.sessions = [];
+    $('calendarSection').hidden = $('days').hidden = $('karte').hidden = $('account').hidden = true;
+    closeModal();
+    await ensureLoginMode();
+    applyLoginFormVisibility();
+    $('login').hidden = false;
+    $('loginNotice').textContent = notice || '';
+    $('error').textContent = msg || '';
+  }
+
+  async function api(path, body, { silentUnauthorized = false } = {}) {
     let res;
+    const headers = { 'Content-Type': 'application/json' };
+    if (fallbackToken) headers.Authorization = 'Bearer ' + fallbackToken;
     try {
       res = await fetch(path, {
         method: body !== undefined ? 'POST' : 'GET',
-        headers: { Authorization: 'Bearer ' + state.token, 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers,
         body: body !== undefined ? JSON.stringify(body) : undefined
       });
     } catch (err) {
@@ -262,12 +314,15 @@
       throw e;
     }
     if (res.status === 401) {
-      setLoggedOut('パスワードが違います');
-      throw new Error('パスワードが違います');
+      const hadToken = !!fallbackToken;
+      await setLoggedOut(silentUnauthorized ? '' : (hadToken ? '管理用パスワードが違います' : 'ログインし直してください'));
+      const e = new Error(silentUnauthorized ? '' : (hadToken ? '管理用パスワードが違います' : 'ログインし直してください'));
+      e.unauthorized = true;
+      throw e;
     }
     const data = await res.json().catch(() => ({}));
     if (!res.ok && res.status !== 409) {
-      const e = new Error(errorText(data.code));
+      const e = new Error(data.message || errorText(data.code));
       e.code = data.code || 'error';
       e.data = data;
       throw e;
@@ -287,7 +342,9 @@
       invalid_cancel_reason: 'キャンセル理由を選んでください。',
       excluded_combination: 'このメニューの組み合わせは一緒に選べません。',
       revision_conflict: '他の画面で変更されています。最新を読み込みます。',
-      request_id_reused: '同じ送信IDが再利用されました。もう一度お試しください。'
+      request_id_reused: '同じ送信IDが再利用されました。もう一度お試しください。',
+      invalid_origin: '送信元の確認に失敗しました。ページを開き直してください。',
+      session_not_found: 'その端末はすでにログアウトされています。'
     }[code] || ('操作できませんでした（' + (code || 'error') + '）');
   }
 
@@ -310,13 +367,13 @@
   }
 
   // ---- Load calendar data ----
-  async function loadCalendar({ openTargetId = '', autoScroll = false } = {}) {
+  async function loadCalendar({ openTargetId = '', autoScroll = false, silentUnauthorized = false } = {}) {
     $('error').textContent = '';
     const dates = visibleDates();
     const from = dates[0], to = dates[dates.length - 1];
     const [biz, features] = await Promise.all([
-      api(`/api/admin/business-days?from=${from}&to=${to}`),
-      api('/api/admin/features')
+      api(`/api/admin/business-days?from=${from}&to=${to}`, undefined, { silentUnauthorized }),
+      api('/api/admin/features', undefined, { silentUnauthorized })
     ]);
     state.days = biz.days || {};
     state.admin = biz.admin || { calendarStart: '06:00', calendarEnd: '24:00' };
@@ -335,22 +392,28 @@
 
     const needInactive = !!(openTargetId || state.focusedId);
     const today = salonToday();
-    const [weekList, futureList, openNotifs] = await Promise.all([
+    const [weekList, futureList, openNotifs, sessions] = await Promise.all([
       api(`/api/admin/reservations?from=${from}&to=${to}${needInactive ? '&includeInactive=1' : ''}`),
       api(`/api/admin/reservations?from=${today}&to=${addDays(today, 90)}`),
-      api('/api/admin/notifications?status=open')
+      api('/api/admin/notifications?status=open'),
+      api('/api/admin/sessions')
     ]);
+    state.loggedIn = true;
     state.reservations = weekList;
     state.pendingList = futureList.filter(r => r.status === 'pending');
     state.openNotifications = Array.isArray(openNotifs) ? openNotifs : [];
+    state.sessions = Array.isArray(sessions) ? sessions : [];
 
     $('login').hidden = true;
+    $('loginNotice').textContent = '';
     $('calendarSection').hidden = false;
     $('days').hidden = false;
     $('karte').hidden = !state.features.karte;
+    $('account').hidden = false;
 
     renderPendingBar();
     renderNotifBar();
+    renderSessions();
     renderCalendar(dates, { autoScroll: autoScroll || !state.scrolledOnce });
     state.scrolledOnce = true;
 
@@ -358,6 +421,59 @@
     if (openTargetId && targetId) {
       const hit = state.reservations.find(r => r.id === targetId);
       if (hit) openDetailModal(hit);
+    }
+  }
+
+  function formatDateTime(iso) {
+    if (!iso) return '';
+    try {
+      return new Intl.DateTimeFormat('ja-JP', {
+        timeZone: state.timeZone,
+        year: 'numeric',
+        month: 'numeric',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit'
+      }).format(new Date(iso));
+    } catch (_) {
+      return String(iso).slice(0, 16).replace('T', ' ');
+    }
+  }
+
+  function renderSessions() {
+    const listEl = $('sessionsList');
+    listEl.textContent = '';
+    if (!state.sessions.length) {
+      listEl.append(el('p', 'note', 'ログイン中の端末はありません。'));
+      return;
+    }
+    for (const s of state.sessions) {
+      const row = el('div', 'session-item');
+      const info = el('div', 'session-info');
+      const labelRow = el('div', 'session-label', s.label || '不明な端末');
+      if (s.current) labelRow.append(el('span', 'session-badge', 'この端末'));
+      info.append(labelRow);
+      info.append(el('div', 'session-meta', `最終利用: ${formatDateTime(s.lastUsedAt)}　ログイン: ${formatDateTime(s.createdAt)}`));
+      row.append(info);
+      if (!s.current) {
+        const revokeBtn = el('button', 'danger', 'ログアウトさせる');
+        revokeBtn.type = 'button';
+        revokeBtn.onclick = async () => {
+          revokeBtn.disabled = true;
+          $('accountMsg').textContent = '';
+          try {
+            await api(`/api/admin/sessions/${encodeURIComponent(s.id)}/revoke`, {});
+            state.sessions = await api('/api/admin/sessions');
+            renderSessions();
+            $('accountMsg').textContent = `「${s.label || '不明な端末'}」をログアウトさせました。`;
+          } catch (err) {
+            if (!err.unauthorized) $('accountMsg').textContent = err.message;
+            revokeBtn.disabled = false;
+          }
+        };
+        row.append(revokeBtn);
+      }
+      listEl.append(row);
     }
   }
 
@@ -1440,39 +1556,91 @@
   $('sd-clear').onclick = () => special(null).catch(e => { $('sd-result').textContent = e.message; });
 
   // ---- Navigation & Startup ----
-  async function applyHashAndLoad() {
+  async function applyHashAndLoad({ silentUnauthorized = false } = {}) {
     const { targetId, targetDate } = readHashTarget();
     state.focusedId = targetId;
     if (targetDate) state.anchorDate = targetDate;
     else state.anchorDate = salonToday();
-    await loadCalendar({ openTargetId: targetId, autoScroll: !targetId });
+    await loadCalendar({ openTargetId: targetId, autoScroll: !targetId, silentUnauthorized });
   }
 
-  $('enter').onclick = () => {
-    state.token = $('token').value;
-    sessionStorage.setItem('adminToken', state.token);
-    applyHashAndLoad().catch(e => { $('error').textContent = e.message; });
+  $('passwordLoginForm').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const pw = $('password').value;
+    if (!pw) { $('error').textContent = '合言葉を入力してください'; return; }
+    $('error').textContent = '';
+    $('loginNotice').textContent = '';
+    const btn = $('passwordLoginBtn');
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: pw })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        $('error').textContent = data.message || (res.status === 429 ? 'しばらくしてからもう一度お試しください' : '合言葉が違います');
+        return;
+      }
+      $('password').value = '';
+      await applyHashAndLoad();
+    } catch (_) {
+      $('error').textContent = '通信に失敗しました。電波を確認してもう一度お試しください。';
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('tokenLoginForm').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const tok = $('token').value;
+    if (!tok) { $('error').textContent = '管理用パスワードを入力してください'; return; }
+    $('error').textContent = '';
+    $('loginNotice').textContent = '';
+    fallbackToken = tok;
+    $('token').value = '';
+    try {
+      await applyHashAndLoad();
+    } catch (e) {
+      if (!e.unauthorized) $('error').textContent = e.message;
+    }
+  });
+
+  $('logoutBtn').onclick = async () => {
+    const btn = $('logoutBtn');
+    btn.disabled = true;
+    $('accountMsg').textContent = '';
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (fallbackToken) headers.Authorization = 'Bearer ' + fallbackToken;
+      await fetch('/api/admin/logout', { method: 'POST', credentials: 'same-origin', headers, body: '{}' }).catch(() => {});
+      await setLoggedOut('', 'ログアウトしました。');
+    } finally {
+      btn.disabled = false;
+    }
   };
-  $('reloadBtn').onclick = () => loadCalendar().catch(e => { $('error').textContent = e.message; });
+  $('reloadBtn').onclick = () => loadCalendar().catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });
   $('prevBtn').onclick = () => {
     state.anchorDate = addDays(state.anchorDate, state.view === 'week' ? -7 : -1);
-    loadCalendar().catch(e => { $('error').textContent = e.message; });
+    loadCalendar().catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });
   };
   $('nextBtn').onclick = () => {
     state.anchorDate = addDays(state.anchorDate, state.view === 'week' ? 7 : 1);
-    loadCalendar().catch(e => { $('error').textContent = e.message; });
+    loadCalendar().catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });
   };
   $('todayBtn').onclick = () => {
     state.anchorDate = salonToday();
-    loadCalendar({ autoScroll: true }).catch(e => { $('error').textContent = e.message; });
+    loadCalendar({ autoScroll: true }).catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });
   };
   $('viewWeek').onclick = () => {
     state.view = 'week';
-    loadCalendar().catch(e => { $('error').textContent = e.message; });
+    loadCalendar().catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });
   };
   $('viewDay').onclick = () => {
     state.view = 'day';
-    loadCalendar().catch(e => { $('error').textContent = e.message; });
+    loadCalendar().catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });
   };
   $('addBtn').onclick = () => openCreateModal({ date: state.anchorDate });
   $('pendingBar').onclick = () => {
@@ -1480,14 +1648,16 @@
     if (!first) return;
     state.anchorDate = first.start.date;
     state.focusedId = first.id;
-    loadCalendar({ openTargetId: first.id }).catch(e => { $('error').textContent = e.message; });
+    loadCalendar({ openTargetId: first.id }).catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });
   };
   $('notifBar').onclick = () => openNotificationsModal();
   window.addEventListener('hashchange', () => {
-    if (state.token) applyHashAndLoad().catch(e => { $('error').textContent = e.message; });
+    if (state.loggedIn) applyHashAndLoad().catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });
   });
 
-  if (state.token) applyHashAndLoad().catch(e => { $('error').textContent = e.message; });
+  applyHashAndLoad({ silentUnauthorized: true }).catch(e => {
+    if (!e.unauthorized) setLoggedOut(e.message);
+  });
 })();
 </script>
 </body>

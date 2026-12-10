@@ -16,6 +16,7 @@ const { createLine, ownerNoticeFor, verifySignature } = require('./line.cjs');
 const { createOwnerMailer, createMailer } = require('./mail.cjs');
 const { createCustomerNotifier } = require('./customer-notify.cjs');
 const { createNotificationQueue } = require('./notification-queue.cjs');
+const { createAdminAuth } = require('./admin-auth.cjs');
 const { createReception, RECEPTION_ACTOR, RECEPTION_VIA, MAIN_BUTTONS } = require('../../src/ai/reception.cjs');
 const { renderHomepage } = require('./homepage.cjs');
 const { browserConfigScript, customerAvailability } = require('./public-api.cjs');
@@ -118,6 +119,8 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
 
   const startupWarnings = [];
   if (!publicUrl) startupWarnings.push('PUBLIC_URL が設定されていないため、通知にキャンセル用リンクや管理画面リンクは入りません');
+  const adminAuth = createAdminAuth({ env, store, publicUrl, ...(now ? { now } : {}) });
+  startupWarnings.push(...adminAuth.startupWarnings);
 
   // Customer notices: LINE push or e-mail (same Gmail account as owner notices).
   let customerMailer = null;
@@ -259,7 +262,6 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     const a = Buffer.from(crypto.createHash('sha256').update(token).digest()), b = Buffer.from(crypto.createHash('sha256').update(got).digest());
     return crypto.timingSafeEqual(a, b);
   };
-  const isAdmin = req => bearerMatches(req, env.ADMIN_TOKEN, 16);
   const isScheduler = req => bearerMatches(req, env.SCHEDULER_TOKEN, 32);
   const STATUS = { forbidden: 403, karte_disabled: 404, customer_not_found: 404, reservation_not_found: 404, request_id_reused: 409, payload_too_large: 413, transaction_contention: 503 };
   const CUSTOMER = { kind: 'customer' };
@@ -339,25 +341,56 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       });
     }
     if (p.startsWith('/api/admin/')) {
-      if (!isAdmin(req)) return send(res, 401, { code: 'unauthorized' });
+      if (req.method === 'GET' && p === '/api/admin/login-mode') {
+        return send(res, 200, { passwordEnabled: adminAuth.passwordEnabled });
+      }
+      if (req.method === 'POST' && p === '/api/admin/login') {
+        const body = await readBody(req);
+        const out = await adminAuth.login({ password: body.password, userAgent: req.headers['user-agent'] });
+        if (out.wrote) save();
+        if (out.ok) return send(res, 200, { ok: true }, { 'Set-Cookie': out.setCookie });
+        const headers = out.retryAfterSec ? { 'Retry-After': String(out.retryAfterSec) } : {};
+        return send(res, out.status, { ok: false, code: out.code, message: out.message }, headers);
+      }
+      const isLogout = req.method === 'POST' && p === '/api/admin/logout';
+      const auth = await adminAuth.authenticate(req, { skipTouch: isLogout });
+      if (!auth.ok) return send(res, auth.status, { ok: false, code: auth.code });
+      if (auth.wrote) save();
+      const sendAdmin = (status, body, headers = {}) => send(
+        res, status, body,
+        auth.setCookie && !headers['Set-Cookie'] ? { 'Set-Cookie': auth.setCookie, ...headers } : headers
+      );
+      if (isLogout) {
+        const out = await adminAuth.logout(auth.sessionId);
+        if (out.wrote) save();
+        return send(res, 200, { ok: true }, { 'Set-Cookie': out.setCookie });
+      }
+      if (req.method === 'GET' && p === '/api/admin/sessions') {
+        return sendAdmin(200, await adminAuth.listSessions(auth.sessionId));
+      }
+      if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/sessions\/([\w-]+)\/revoke$/))) {
+        const out = await adminAuth.revokeSession(m[1], auth.sessionId);
+        if (out.wrote) save();
+        return sendAdmin(out.status, out.ok ? { ok: true } : { ok: false, code: out.code }, out.setCookie ? { 'Set-Cookie': out.setCookie } : {});
+      }
       const STAFF = { kind: 'store', staffId: 'admin' };
-      if (req.method === 'GET' && p === '/api/admin/features') return send(res, 200, { ...svc.config.features, aiReceptionRunning: !!reception });
-      if (req.method === 'GET' && p === '/api/admin/customers') return send(res, 200, await svc.searchCustomers({ query: url.searchParams.get('q') || '' }, STAFF));
+      if (req.method === 'GET' && p === '/api/admin/features') return sendAdmin(200, { ...svc.config.features, aiReceptionRunning: !!reception });
+      if (req.method === 'GET' && p === '/api/admin/customers') return sendAdmin(200, await svc.searchCustomers({ query: url.searchParams.get('q') || '' }, STAFF));
       if (req.method === 'GET' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)$/))) {
         const c = await svc.getCustomer(m[1], STAFF);
-        return c ? send(res, 200, c) : send(res, 404, { code: 'customer_not_found' });
+        return c ? sendAdmin(200, c) : sendAdmin(404, { code: 'customer_not_found' });
       }
       if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/notes$/))) {
         const out = await svc.addCustomerNote({ ...(await readBody(req)), customerId: m[1] }, STAFF); save();
-        return send(res, 200, out);
+        return sendAdmin(200, out);
       }
       if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/profile$/))) {
         const out = await svc.setCustomerProfileNote({ ...(await readBody(req)), customerId: m[1] }, STAFF); save();
-        return send(res, out.ok ? 200 : 409, out);
+        return sendAdmin(out.ok ? 200 : 409, out);
       }
       if (req.method === 'GET' && p === '/api/admin/business-days') {
         const days = await svc.listBusinessDays({ from: url.searchParams.get('from'), to: url.searchParams.get('to') }, STAFF);
-        return send(res, 200, {
+        return sendAdmin(200, {
           days,
           admin: svc.config.admin,
           slotMinutes: svc.config.booking.slotMinutes,
@@ -367,36 +400,36 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         });
       }
       if (req.method === 'GET' && p === '/api/admin/reservations') {
-        return send(res, 200, await svc.listReservations({ from: url.searchParams.get('from'), to: url.searchParams.get('to'), includeInactive: url.searchParams.get('includeInactive') === '1' }, STAFF));
+        return sendAdmin(200, await svc.listReservations({ from: url.searchParams.get('from'), to: url.searchParams.get('to'), includeInactive: url.searchParams.get('includeInactive') === '1' }, STAFF));
       }
       if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/reservations\/([\w-]+)\/(approve|reject|cancel|reschedule)$/))) {
         const body = await readBody(req);
         const out = await svc[m[2]]({ ...body, reservationId: m[1] }, STAFF);
         save();
-        return send(res, out.ok ? 200 : 409, out);
+        return sendAdmin(out.ok ? 200 : 409, out);
       }
       if (req.method === 'POST' && p === '/api/admin/reservations') {
         const out = await svc.create(await readBody(req), STAFF); save();
-        return send(res, out.ok ? 200 : 409, out);
+        return sendAdmin(out.ok ? 200 : 409, out);
       }
       if (req.method === 'POST' && p === '/api/admin/special-days') {
         const body = await readBody(req); const days = await svc.setSpecialDay(body, STAFF); save();
-        return send(res, 200, days);
+        return sendAdmin(200, days);
       }
       if (req.method === 'GET' && p === '/api/admin/notifications') {
-        return send(res, 200, await notifQueue.list({ status: url.searchParams.get('status') || 'open' }));
+        return sendAdmin(200, await notifQueue.list({ status: url.searchParams.get('status') || 'open' }));
       }
       if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/notifications\/([\w-]+)\/resend$/))) {
         const out = await notifQueue.resend(m[1]); save();
-        return send(res, out.status, out);
+        return sendAdmin(out.status, out);
       }
       if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/notifications\/([\w-]+)\/dismiss$/))) {
         const out = await notifQueue.dismiss(m[1]); save();
-        return send(res, out.status, out);
+        return sendAdmin(out.status, out);
       }
-      if (req.method === 'POST' && p === '/api/admin/auto-confirm') { const ids = await svc.autoConfirmDue(); save(); return send(res, 200, { confirmed: ids }); }
-      if (req.method === 'POST' && p === '/api/admin/run-scheduled') return send(res, 200, await runScheduled());
-      return send(res, 404, { code: 'not_found' });
+      if (req.method === 'POST' && p === '/api/admin/auto-confirm') { const ids = await svc.autoConfirmDue(); save(); return sendAdmin(200, { confirmed: ids }); }
+      if (req.method === 'POST' && p === '/api/admin/run-scheduled') return sendAdmin(200, await runScheduled());
+      return sendAdmin(404, { code: 'not_found' });
     }
     if (req.method === 'GET' && p === '/' && svc.config.features.homepage) {
       // A hand-made public/home.html wins; otherwise the page is built from the config.
