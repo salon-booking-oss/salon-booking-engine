@@ -57,7 +57,6 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
 
   const publicUrl = (env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
   let customerNotifier = { notifyEvent: async () => ({ sent: false, channel: 'none' }), sendReminder: async () => ({ sent: false, channel: 'none' }), channelFor: () => 'none' };
-  let ownerChannel = 'none';
   let sendOwnerNotice = async () => ({ sent: false, channel: 'none' });
   let notifQueue = null;
 
@@ -87,10 +86,10 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         } catch (err) {
           log.error('お客様への通知に失敗しました（予約はできています）:', err.message);
         }
-        // The owner hears about every customer booking, change and cancellation (config "notify": {"owner"}).
+        // The owner hears about every customer booking, change and cancellation (effective notify.owner).
         if (event.actor?.kind === 'customer' || fromAi) {
           const notice = ownerNoticeFor(event, { publicUrl });
-          if (notice && ownerChannel !== 'none') {
+          if (notice) {
             const retryKey = crypto.randomUUID();
             try {
               const res = await sendOwnerNotice(notice, { retryKey });
@@ -122,43 +121,55 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
   const adminAuth = createAdminAuth({ env, store, publicUrl, ...(now ? { now } : {}) });
   startupWarnings.push(...adminAuth.startupWarnings);
 
-  // Customer notices: LINE push or e-mail (same Gmail account as owner notices).
-  let customerMailer = null;
-  if (svc.config.notify.customer.email) {
-    const res = createMailer({ env, transport: mailTransport, fromName: svc.config.salon.name });
-    if (res.mailer) customerMailer = res.mailer;
-    else if (res.noLibrary) startupWarnings.push('お客様へのメール通知はオフです。nodemailer が入っていません（npm install を実行してください）。予約は通常どおり受け付けます');
-    else startupWarnings.push(`お客様へのメール通知はオフです。環境変数 ${res.missing.join(', ')} を設定してください（Gmailのアドレスとアプリパスワード）。予約は通常どおり受け付けます`);
+  // Customer notices: prepare mailer regardless of initial config so toggling ON in settings works without restart.
+  const customerMailInit = createMailer({ env, transport: mailTransport, fromName: svc.config.salon.name });
+  const customerMailer = customerMailInit.mailer || null;
+  if (svc.config.notify.customer.email && !customerMailer) {
+    if (customerMailInit.noLibrary) startupWarnings.push('お客様へのメール通知はオフです。nodemailer が入っていません（npm install を実行してください）。予約は通常どおり受け付けます');
+    else startupWarnings.push(`お客様へのメール通知はオフです。環境変数 ${customerMailInit.missing.join(', ')} を設定してください（Gmailのアドレスとアプリパスワード）。予約は通常どおり受け付けます`);
   }
-  const askEmail = svc.config.notify.customer.email && !!customerMailer;
-  customerNotifier = createCustomerNotifier({ config: svc.config, line, mailer: customerMailer, publicUrl, liffId: env.LIFF_ID || '', cancelTokenFor: svc.cancelTokenFor });
+  customerNotifier = createCustomerNotifier({
+    config: svc.config,
+    getConfig: () => svc.getEffectiveConfig(),
+    line,
+    mailer: customerMailer,
+    publicUrl,
+    liffId: env.LIFF_ID || '',
+    cancelTokenFor: svc.cancelTokenFor
+  });
 
-  // Owner notices: e-mail (default), LINE push, or none. Missing settings never stop bookings, they only turn the notice off.
+  // Owner notices: prepare both email and LINE senders so switching notify.owner in settings works without restart.
+  const ownerMailInit = createOwnerMailer({ env, transport: mailTransport });
+  const ownerMailer = ownerMailInit.mailer || null;
+  const ownerLineMissing = ['OWNER_LINE_USER_ID', 'LINE_CHANNEL_ACCESS_TOKEN'].filter(k => !env[k]);
+  const ownerLineReady = !ownerLineMissing.length;
   const ownerMode = svc.config.notify.owner;
-  if (ownerMode === 'email') {
-    const { mailer, missing, noLibrary } = createOwnerMailer({ env, transport: mailTransport });
-    if (mailer) {
-      ownerChannel = 'email';
-      sendOwnerNotice = async n => {
-        try { await mailer.send(n.subject, n.text); return { sent: true, channel: 'email' }; }
-        catch (err) { return { sent: false, channel: 'email', error: err.message || 'email send failed' }; }
-      };
-    } else if (noLibrary) startupWarnings.push('店主へのメール通知はオフです。nodemailer が入っていません（npm install を実行してください）。予約は通常どおり受け付けます');
-    else startupWarnings.push(`店主へのメール通知はオフです。環境変数 ${missing.join(', ')} を設定してください（Gmailのアドレスとアプリパスワード）。予約は通常どおり受け付けます`);
-  } else if (ownerMode === 'line') {
-    const missing = ['OWNER_LINE_USER_ID', 'LINE_CHANNEL_ACCESS_TOKEN'].filter(k => !env[k]);
-    if (!missing.length) {
-      ownerChannel = 'line';
-      sendOwnerNotice = async (n, { retryKey = null } = {}) => {
-        try {
-          const ok = await line.push(env.OWNER_LINE_USER_ID, n.text, { retryKey });
-          return ok ? { sent: true, channel: 'line' } : { sent: false, channel: 'line', error: 'LINE push failed' };
-        } catch (err) {
-          return { sent: false, channel: 'line', error: err.message || 'LINE push failed' };
-        }
-      };
-    } else startupWarnings.push(`店主へのLINE通知はオフです。環境変数 ${missing.join(', ')} を設定してください。予約は通常どおり受け付けます`);
+  if (ownerMode === 'email' && !ownerMailer) {
+    if (ownerMailInit.noLibrary) startupWarnings.push('店主へのメール通知はオフです。nodemailer が入っていません（npm install を実行してください）。予約は通常どおり受け付けます');
+    else startupWarnings.push(`店主へのメール通知はオフです。環境変数 ${ownerMailInit.missing.join(', ')} を設定してください（Gmailのアドレスとアプリパスワード）。予約は通常どおり受け付けます`);
+  } else if (ownerMode === 'line' && !ownerLineReady) {
+    startupWarnings.push(`店主へのLINE通知はオフです。環境変数 ${ownerLineMissing.join(', ')} を設定してください。予約は通常どおり受け付けます`);
   }
+  sendOwnerNotice = async (n, { retryKey = null } = {}) => {
+    const eff = await svc.getEffectiveConfig();
+    const mode = eff.notify.owner;
+    if (mode === 'none') return { sent: false, channel: 'none' };
+    if (mode === 'email') {
+      if (!ownerMailer) return { sent: false, channel: 'none' };
+      try { await ownerMailer.send(n.subject, n.text); return { sent: true, channel: 'email' }; }
+      catch (err) { return { sent: false, channel: 'email', error: err.message || 'email send failed' }; }
+    }
+    if (mode === 'line') {
+      if (!ownerLineReady) return { sent: false, channel: 'none' };
+      try {
+        const ok = await line.push(env.OWNER_LINE_USER_ID, n.text, { retryKey });
+        return ok ? { sent: true, channel: 'line' } : { sent: false, channel: 'line', error: 'LINE push failed' };
+      } catch (err) {
+        return { sent: false, channel: 'line', error: err.message || 'LINE push failed' };
+      }
+    }
+    return { sent: false, channel: 'none' };
+  };
 
   notifQueue = createNotificationQueue({
     store, config: svc.config, svc, customerNotifier, sendOwnerNotice, publicUrl,
@@ -206,27 +217,46 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     };
   }
 
-  // AI受付 (features.aiReception in the salon config + ANTHROPIC_API_KEY + LINE_CHANNEL_SECRET).
-  // The API key stays on the server: it is read here and never sent to the browser or the model.
-  let reception = null;
-  if (svc.config.features.aiReception) {
+  // AI受付: availability check + lazy initialization so turning features.aiReception ON/OFF in settings works live.
+  function checkAiAvailability() {
     const ai = svc.config.ai;
     const keyName = { anthropic: 'ANTHROPIC_API_KEY', gemini: 'GEMINI_API_KEY', openai: 'OPENAI_API_KEY' }[ai.provider];
     const injected = aiClient || anthropicClient;
     const missing = [keyName, 'LINE_CHANNEL_SECRET', 'LINE_CHANNEL_ACCESS_TOKEN'].filter(k => !env[k] && !(k === keyName && injected));
-    if (missing.length) log.error(`AI受付はオフのままです。.env に ${missing.join(', ')} を入れてください`);
-    else {
-      let client = injected;
-      if (!client && ai.provider === 'gemini') client = require('../../src/ai/gemini.cjs').createGeminiClient({ apiKey: env.GEMINI_API_KEY, fetchImpl });
-      if (!client && ai.provider === 'openai') client = require('../../src/ai/openai.cjs').createOpenAIClient({ apiKey: env.OPENAI_API_KEY, fetchImpl });
-      if (!client) {
-        const Anthropic = require('@anthropic-ai/sdk'); // npm install
-        client = new (Anthropic.default || Anthropic)({ apiKey: env.ANTHROPIC_API_KEY });
-      }
-      const model = { anthropic: env.ANTHROPIC_MODEL, gemini: env.GEMINI_MODEL, openai: env.OPENAI_MODEL }[ai.provider] || ai.model;
-      reception = createReception({ service: svc, store, client, model, dailyLimitPerUser: ai.dailyLimitPerUser, dailyLimitTotal: ai.dailyLimitTotal,
-        ...(now ? { now } : {}), log });
+    if (missing.length) {
+      return { available: false, missing, reason: `環境変数 ${missing.join(', ')} が設定されていないため、AI受付をONにできません。` };
     }
+    if (!injected && ai.provider === 'anthropic') {
+      try { require.resolve('@anthropic-ai/sdk'); }
+      catch (_) { return { available: false, missing: ['@anthropic-ai/sdk'], reason: '@anthropic-ai/sdk が入っていないため、AI受付をONにできません。' }; }
+    }
+    return { available: true, missing: [], reason: null };
+  }
+
+  let reception = null;
+  function ensureReception() {
+    if (reception) return reception;
+    const avail = checkAiAvailability();
+    if (!avail.available) return null;
+    const ai = svc.config.ai;
+    const injected = aiClient || anthropicClient;
+    let client = injected;
+    if (!client && ai.provider === 'gemini') client = require('../../src/ai/gemini.cjs').createGeminiClient({ apiKey: env.GEMINI_API_KEY, fetchImpl });
+    if (!client && ai.provider === 'openai') client = require('../../src/ai/openai.cjs').createOpenAIClient({ apiKey: env.OPENAI_API_KEY, fetchImpl });
+    if (!client) {
+      const Anthropic = require('@anthropic-ai/sdk'); // npm install
+      client = new (Anthropic.default || Anthropic)({ apiKey: env.ANTHROPIC_API_KEY });
+    }
+    const model = { anthropic: env.ANTHROPIC_MODEL, gemini: env.GEMINI_MODEL, openai: env.OPENAI_MODEL }[ai.provider] || ai.model;
+    reception = createReception({ service: svc, store, client, model, dailyLimitPerUser: ai.dailyLimitPerUser, dailyLimitTotal: ai.dailyLimitTotal,
+      ...(now ? { now } : {}), log });
+    return reception;
+  }
+
+  if (svc.config.features.aiReception) {
+    const avail = checkAiAvailability();
+    if (!avail.available) log.error(`AI受付はオフのままです。.env に ${avail.missing.join(', ')} を入れてください`);
+    else ensureReception();
   }
   for (const w of startupWarnings) (log.warn || log.error).call(log, w);
   const readRaw = req => new Promise((resolve, reject) => {
@@ -235,10 +265,10 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
-  async function onLineEvent(ev) {
+  async function onLineEvent(ev, activeReception) {
     if (ev.type !== 'message' || ev.message?.type !== 'text' || ev.source?.type !== 'user' || !ev.source.userId) return;
     if (ev.deliveryContext?.isRedelivery && !ev.webhookEventId) return;
-    const out = await reception.respond({ userId: ev.source.userId, text: ev.message.text, eventId: ev.webhookEventId || null });
+    const out = await activeReception.respond({ userId: ev.source.userId, text: ev.message.text, eventId: ev.webhookEventId || null });
     save();
     if (out) await line.reply(ev.replyToken, out.text, out.quickReply);
   }
@@ -272,16 +302,20 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     let m;
     if (req.method === 'GET' && p === '/config.js') {
       // Values the browser may know. Never put tokens or secrets here.
-      return send(res, 200, browserConfigScript(svc.config, { liffId: env.LIFF_ID, askEmail }), { 'Content-Type': 'text/javascript; charset=utf-8' });
+      const effConfig = await svc.getEffectiveConfig();
+      const liveAskEmail = effConfig.notify.customer.email && !!customerMailer;
+      return send(res, 200, browserConfigScript(effConfig, { liffId: env.LIFF_ID, askEmail: liveAskEmail }), { 'Content-Type': 'text/javascript; charset=utf-8' });
     }
     if (req.method === 'POST' && p === '/api/line/webhook') {
       // LINE Messaging API webhook (AI受付). Only requests signed with the channel secret are accepted.
       const raw = await readRaw(req);
       if (!verifySignature(env.LINE_CHANNEL_SECRET, raw, req.headers['x-line-signature'])) return send(res, 401, { code: 'bad_signature' });
-      if (!reception) return send(res, 200, { ok: true, aiReception: false });
+      const effConfig = await svc.getEffectiveConfig();
+      const activeReception = effConfig.features.aiReception ? ensureReception() : null;
+      if (!activeReception) return send(res, 200, { ok: true, aiReception: false });
       let body; try { body = JSON.parse(raw.toString('utf8')); } catch (_) { return send(res, 400, { code: 'invalid_json' }); }
       for (const ev of body.events || []) {
-        try { await onLineEvent(ev); }
+        try { await onLineEvent(ev, activeReception); }
         catch (err) {
           log.error('AI受付でエラー:', err.status || '', err.message);
           if (ev.replyToken) await line.reply(ev.replyToken, '申し訳ありません、ただいま自動受付が混み合っています。少し時間をおいてお送りいただくか、お店に直接ご連絡ください。', MAIN_BUTTONS).catch(() => {});
@@ -333,7 +367,9 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         customer = { ...customer, lineUserId: who.userId };
       } else {
         delete customer.lineUserId;
-        if (askEmail && !(typeof customer.email === 'string' && customer.email.trim())) {
+        const effConfig = await svc.getEffectiveConfig();
+        const liveAskEmail = effConfig.notify.customer.email && !!customerMailer;
+        if (liveAskEmail && !(typeof customer.email === 'string' && customer.email.trim())) {
           return send(res, 400, { ok: false, code: 'email_required' });
         }
       }
@@ -402,7 +438,44 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         return sendAdmin(out.status, out.ok ? { ok: true } : { ok: false, code: out.code }, out.setCookie ? { 'Set-Cookie': out.setCookie } : {});
       }
       const STAFF = { kind: 'store', staffId: 'admin' };
-      if (req.method === 'GET' && p === '/api/admin/features') return sendAdmin(200, { ...svc.config.features, aiReceptionRunning: !!reception });
+      if (req.method === 'GET' && p === '/api/admin/features') {
+        const effConfig = await svc.getEffectiveConfig();
+        return sendAdmin(200, { ...effConfig.features, aiReceptionRunning: !!(effConfig.features.aiReception && ensureReception()) });
+      }
+      if (req.method === 'GET' && p === '/api/admin/settings') {
+        const data = await svc.getSettings(STAFF);
+        return sendAdmin(200, {
+          ...data,
+          aiAvailability: checkAiAvailability(),
+          channelStatus: {
+            customerEmailReady: !!customerMailer,
+            customerLineReady: !!line.enabled?.push,
+            ownerEmailReady: !!ownerMailer,
+            ownerLineReady
+          }
+        });
+      }
+      if (req.method === 'POST' && p === '/api/admin/settings/preview-business-hours') {
+        const out = await svc.previewBusinessHoursChange(await readBody(req), STAFF);
+        return sendAdmin(200, out);
+      }
+      if (req.method === 'POST' && p === '/api/admin/settings') {
+        const out = await svc.updateSettings({ ...(await readBody(req)), aiAvailability: checkAiAvailability() }, STAFF);
+        if (out.ok) save();
+        return sendAdmin(out.ok ? 200 : 409, out.ok ? {
+          ...out,
+          settings: {
+            ...out.settings,
+            aiAvailability: checkAiAvailability(),
+            channelStatus: {
+              customerEmailReady: !!customerMailer,
+              customerLineReady: !!line.enabled?.push,
+              ownerEmailReady: !!ownerMailer,
+              ownerLineReady
+            }
+          }
+        } : out);
+      }
       if (req.method === 'GET' && p === '/api/admin/customers') {
         const limitParam = url.searchParams.get('limit');
         const offsetParam = url.searchParams.get('offset');
@@ -489,7 +562,8 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       const custom = path.join(PUBLIC, 'home.html');
       if (fs.existsSync(custom)) { res.writeHead(200, { 'Content-Type': TYPES['.html'], 'X-Content-Type-Options': 'nosniff' }); return fs.createReadStream(custom).pipe(res); }
       const sd = await store.get('settings/specialDays');
-      const html = renderHomepage(svc.config, { specialDays: sd.exists ? sd.data.days : {}, liffId: env.LIFF_ID || '', ...(now ? { now: now() } : {}) });
+      const effConfig = await svc.getEffectiveConfig();
+      const html = renderHomepage(effConfig, { specialDays: sd.exists ? sd.data.days : {}, liffId: env.LIFF_ID || '', ...(now ? { now: now() } : {}) });
       res.writeHead(200, { 'Content-Type': TYPES['.html'], 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=300' });
       return res.end(html);
     }
@@ -521,7 +595,13 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
 
   const server = http.createServer((req, res) => {
     handle(req, res).catch(err => {
-      if (err instanceof BookingError || err.code === 'forbidden') return send(res, STATUS[err.code] || 400, { ok: false, code: err.code });
+      if (err instanceof BookingError || err.code === 'forbidden') {
+        return send(res, STATUS[err.code] || 400, {
+          ok: false,
+          code: err.code,
+          ...(typeof err.details === 'string' ? { message: err.details } : {})
+        });
+      }
       log.error(err);
       send(res, 500, { ok: false, code: 'internal_error' });
     });

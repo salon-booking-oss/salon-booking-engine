@@ -139,6 +139,27 @@
   .merge-card.remove { border-color: #e8b4b4; background: #fff8f8; }
   .merge-card h4 { margin: 0 0 6px; font-size: .9rem; }
   .merge-card p { margin: 3px 0; }
+  .settings-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .settings-tabs button { flex: 1 1 auto; font-size: .85rem; padding: 7px 10px; }
+  .settings-group { border: 1px solid #e6e6e0; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; background: #fafaf8; }
+  .settings-group h3 { margin: 0 0 8px; font-size: .95rem; }
+  .settings-check { display: flex; align-items: center; gap: 6px; margin: 6px 0; font-size: .92rem; }
+  .settings-check input[type=checkbox], .settings-check input[type=radio] { width: auto; margin: 0; }
+  .settings-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
+  .settings-inline input[type=text] { width: 90px; }
+  .settings-wd-row { padding: 8px 0; border-bottom: 1px solid #eee; }
+  .settings-wd-row:last-child { border-bottom: 0; }
+  .settings-wd-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .settings-wd-times { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+  .settings-nth-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid #eee; font-size: .88rem; }
+  .settings-nth-row:last-child { border-bottom: 0; }
+  .settings-nth-row label { display: inline-flex; align-items: center; gap: 3px; margin: 0; font-weight: 400; }
+  .settings-nth-row input { width: auto; margin: 0; }
+  .settings-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 0; border-bottom: 1px solid #eee; font-size: .9rem; }
+  .settings-item:last-child { border-bottom: 0; }
+  .settings-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 4px; background: #fff2d6; color: #8a4b00; font-size: .74rem; font-weight: 700; }
+  .settings-sched-card { padding: 8px 10px; border: 1px solid #e2e2dd; border-radius: 6px; background: #fff; margin-bottom: 6px; font-size: .86rem; }
+  .settings-ok { color: #123f24; background: #e3f5ea; border: 1px solid #b7e2c7; border-radius: 6px; padding: 8px 10px; margin: 8px 0; font-size: .88rem; }
   .session-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid #eee; }
   .session-item:last-child { border-bottom: 0; }
   .session-info { min-width: 0; }
@@ -183,6 +204,7 @@
         <button id="viewWeek" type="button" class="btn-toggle" aria-pressed="true">週</button>
         <button id="viewDay" type="button" class="btn-toggle" aria-pressed="false">日</button>
         <button id="addBtn" type="button" class="btn-primary">＋ 予約</button>
+        <button id="settingsBtn" type="button">設定</button>
         <button id="reloadBtn" type="button">更新</button>
       </div>
     </div>
@@ -429,7 +451,9 @@
       same_customer: '同じカルテ同士は統合できません。',
       customer_already_exists: '同じお名前・電話番号のカルテがすでにあります。',
       has_upcoming_reservations: '今後の予約があるため削除できません。先に予約をキャンセルしてください。',
-      confirm_name_mismatch: '入力されたお名前が一致しません。'
+      confirm_name_mismatch: '入力されたお名前が一致しません。',
+      ai_not_available: '必要な環境変数が設定されていないため、AI受付をONにできません。',
+      invalid_config: '設定の値を確認してください。'
     }[code] || ('操作できませんでした（' + (code || 'error') + '）');
   }
 
@@ -2405,7 +2429,555 @@
       btn.disabled = false;
     }
   };
+  // ---- 店舗設定（スマホから変更できる設定画面） ----
+  const CANCEL_DEADLINE_OPTIONS = [
+    [0, '開始時刻まで（0分）'],
+    [60, '1時間前まで（60分）'],
+    [120, '2時間前まで（120分）'],
+    [180, '3時間前まで（180分）'],
+    [360, '6時間前まで（360分）'],
+    [720, '12時間前まで（720分）'],
+    [1440, '24時間前まで（1440分）'],
+    [2880, '48時間前まで（2880分）']
+  ];
+  const SETTINGS_WEEKDAYS = [
+    ['sun', '日'], ['mon', '月'], ['tue', '火'], ['wed', '水'], ['thu', '木'], ['fri', '金'], ['sat', '土']
+  ];
+
+  function parseNonNegInt(str) {
+    const s = String(str ?? '').normalize('NFKC').trim();
+    if (!/^\d+$/.test(s)) return null;
+    const n = Number(s);
+    return Number.isSafeInteger(n) && n >= 0 ? n : null;
+  }
+
+  function formatCancelMinutesLabel(min) {
+    const hit = CANCEL_DEADLINE_OPTIONS.find(x => x[0] === min);
+    if (hit) return hit[1];
+    return `${min}分前まで`;
+  }
+
+  function formatOwnerNotifyLabel(mode) {
+    return { email: 'メール', line: 'LINE', none: 'なし' }[mode] || mode;
+  }
+
+  function summarizeScheduleEntry(entry) {
+    const closedDays = SETTINGS_WEEKDAYS.filter(([k]) => !entry.weekly[k]).map(([, l]) => l);
+    const nthParts = (entry.closedRules || [])
+      .filter(r => r.weeksOfMonth && r.weeksOfMonth.length)
+      .map(r => {
+        const w = SETTINGS_WEEKDAYS.find(([k]) => k === r.weekday);
+        return `第${r.weeksOfMonth.join('・')}${w ? w[1] : r.weekday}曜`;
+      });
+    const parts = [];
+    parts.push('毎週定休：' + (closedDays.length ? closedDays.join('・') : 'なし'));
+    if (nthParts.length) parts.push('第n週定休：' + nthParts.join('、'));
+    return parts.join(' / ');
+  }
+
+  async function openSettingsModal(initialTab = 'rules') {
+    let settingsData;
+    try {
+      settingsData = await api('/api/admin/settings');
+    } catch (e) {
+      if (!e.unauthorized) $('error').textContent = e.message;
+      return;
+    }
+    let activeTab = initialTab;
+
+    openModal('お店の設定', body => {
+      const tabBar = el('div', 'settings-tabs');
+      const tabDefs = [
+        ['rules', '受付ルール'],
+        ['hours', '定休日・営業時間'],
+        ['notify', '通知'],
+        ['ai', 'AI受付'],
+        ['current', '現在の設定値']
+      ];
+      const tabBtns = {};
+      const contentBox = el('div');
+      const statusBox = el('div');
+      for (const [key, label] of tabDefs) {
+        const b = el('button', 'btn-toggle', label);
+        b.type = 'button';
+        b.onclick = () => { activeTab = key; statusBox.textContent = ''; renderTab(); };
+        tabBtns[key] = b;
+        tabBar.append(b);
+      }
+      body.append(tabBar, statusBox, contentBox);
+
+      async function saveSettings(reqBody, okMessage) {
+        statusBox.textContent = '';
+        try {
+          const out = await api('/api/admin/settings', { ...reqBody, expectedRevision: settingsData.revision });
+          if (!out.ok) {
+            if (out.code === 'revision_conflict') {
+              statusBox.append(el('p', 'error', '他の画面で変更されています。最新の設定を読み込みました。'));
+              settingsData = await api('/api/admin/settings');
+              renderTab();
+              return false;
+            }
+            statusBox.append(el('p', 'error', out.message || errorText(out.code)));
+            return false;
+          }
+          settingsData = out.settings;
+          statusBox.append(el('p', 'settings-ok', okMessage));
+          renderTab();
+          loadCalendar().catch(() => {});
+          return true;
+        } catch (err) {
+          statusBox.append(el('p', 'error', err.message));
+          return false;
+        }
+      }
+
+      function renderRulesTab() {
+        const eff = settingsData.effective.booking;
+
+        // 当日予約
+        const gSame = el('div', 'settings-group');
+        gSame.append(el('h3', null, '当日予約'));
+        const sameLb = el('label', 'settings-check');
+        const sameCb = document.createElement('input'); sameCb.type = 'checkbox'; sameCb.checked = !!eff.sameDay.enabled;
+        sameLb.append(sameCb, document.createTextNode('当日予約を受け付ける'));
+        const leadRow = el('div', 'settings-inline');
+        const leadIn = document.createElement('input');
+        leadIn.type = 'text'; leadIn.inputMode = 'numeric'; leadIn.maxLength = 4;
+        leadIn.value = String(eff.sameDay.leadMinutes);
+        leadRow.append(el('span', null, '開始の何分前まで受け付けるか：'), leadIn, el('span', null, '分前まで'));
+        const syncLead = () => { leadIn.disabled = !sameCb.checked; };
+        sameCb.addEventListener('change', syncLead);
+        syncLead();
+        gSame.append(sameLb, leadRow);
+
+        // キャンセル期限
+        const gCancel = el('div', 'settings-group');
+        gCancel.append(el('h3', null, 'お客様のキャンセル期限'));
+        const cancelSel = document.createElement('select');
+        for (const [val, txt] of CANCEL_DEADLINE_OPTIONS) cancelSel.append(new Option(txt, String(val)));
+        if (!CANCEL_DEADLINE_OPTIONS.some(x => x[0] === eff.customerCancelMinutesBefore)) {
+          cancelSel.append(new Option(`${eff.customerCancelMinutesBefore}分前まで`, String(eff.customerCancelMinutesBefore)));
+        }
+        cancelSel.value = String(eff.customerCancelMinutesBefore);
+        gCancel.append(cancelSel);
+
+        // 予約できる先の上限
+        const gMax = el('div', 'settings-group');
+        gMax.append(el('h3', null, '予約できる先の上限'));
+        const maxRow = el('div', 'settings-inline');
+        const maxIn = document.createElement('input');
+        maxIn.type = 'text'; maxIn.inputMode = 'numeric'; maxIn.maxLength = 4;
+        maxIn.value = String(eff.maxDaysAhead);
+        maxRow.append(maxIn, el('span', null, '日先まで'));
+        gMax.append(maxRow);
+
+        // 承認制
+        const gApp = el('div', 'settings-group');
+        gApp.append(el('h3', null, '予約の承認制'));
+        const appLb = el('label', 'settings-check');
+        const appCb = document.createElement('input'); appCb.type = 'checkbox'; appCb.checked = !!eff.approval.enabled;
+        appLb.append(appCb, document.createTextNode('お客様の予約を承認制にする（お店が確認してから確定）'));
+        gApp.append(appLb);
+
+        // 1日の予約上限
+        const gLim = el('div', 'settings-group');
+        gLim.append(el('h3', null, '1日の予約上限（0は上限なし）'));
+        const makeNumRow = (label, val) => {
+          const row = el('div', 'settings-inline');
+          const inp = document.createElement('input');
+          inp.type = 'text'; inp.inputMode = 'numeric'; inp.maxLength = 4; inp.value = String(val);
+          row.append(el('span', null, label), inp, el('span', null, '件'));
+          return { row, inp };
+        };
+        const rPhone = makeNumRow('同じ電話番号：', eff.dailyLimits.perPhone);
+        const rEmail = makeNumRow('同じメールアドレス：', eff.dailyLimits.perEmail);
+        const rTotal = makeNumRow('お店全体：', eff.dailyLimits.total);
+        gLim.append(rPhone.row, rEmail.row, rTotal.row);
+
+        const actions = el('div', 'panel-actions');
+        const saveBtn = el('button', 'btn-primary', '受付ルールを保存'); saveBtn.type = 'button';
+        saveBtn.onclick = async () => {
+          const lead = parseNonNegInt(leadIn.value);
+          const maxDays = parseNonNegInt(maxIn.value);
+          const perPhone = parseNonNegInt(rPhone.inp.value);
+          const perEmail = parseNonNegInt(rEmail.inp.value);
+          const total = parseNonNegInt(rTotal.inp.value);
+          if (lead === null || maxDays === null || perPhone === null || perEmail === null || total === null) {
+            statusBox.textContent = '';
+            statusBox.append(el('p', 'error', '数字の欄には0以上の整数を入力してください。'));
+            return;
+          }
+          saveBtn.disabled = true;
+          try {
+            await saveSettings({
+              patch: {
+                booking: {
+                  sameDay: { enabled: sameCb.checked, leadMinutes: lead },
+                  customerCancelMinutesBefore: Number(cancelSel.value),
+                  maxDaysAhead: maxDays,
+                  approval: { enabled: appCb.checked },
+                  dailyLimits: { perPhone, perEmail, total }
+                }
+              }
+            }, '受付ルールを保存しました。');
+          } finally {
+            saveBtn.disabled = false;
+          }
+        };
+        actions.append(saveBtn);
+        contentBox.append(gSame, gCancel, gMax, gApp, gLim, actions);
+      }
+
+      function renderHoursTab() {
+        const bh = settingsData.effective.businessHours;
+        const activeBh = settingsData.activeBusinessHours || bh;
+
+        // 登録済みスケジュール一覧
+        const sched = bh.schedule || [];
+        if (sched.length) {
+          const gSched = el('div', 'settings-group');
+          gSched.append(el('h3', null, '適用予定・適用中の定休日変更'));
+          for (const entry of sched) {
+            const card = el('div', 'settings-sched-card');
+            card.append(el('div', null, `${longLabel(entry.from)} から適用`));
+            card.append(el('div', 'note', summarizeScheduleEntry(entry)));
+            const delBtn = el('button', 'danger', 'この変更を取り消す');
+            delBtn.type = 'button';
+            delBtn.onclick = async () => {
+              delBtn.disabled = true;
+              try {
+                await saveSettings({ patch: { removeBusinessHoursFrom: entry.from } }, `${entry.from} からの変更を取り消しました。`);
+              } finally {
+                delBtn.disabled = false;
+              }
+            };
+            card.append(delBtn);
+            gSched.append(card);
+          }
+          contentBox.append(gSched);
+        }
+
+        // 新しいスケジュール登録フォーム
+        const gNew = el('div', 'settings-group');
+        gNew.append(el('h3', null, '定休日・営業時間を変更する'));
+        gNew.append(el('p', 'note', '適用開始日より前の日付はこれまでの設定のままです。臨時休業・臨時営業は今まで通り最優先されます。'));
+
+        const fromRow = el('div', 'form-row');
+        const fromIn = document.createElement('input');
+        fromIn.type = 'date';
+        fromIn.min = settingsData.today;
+        fromIn.value = settingsData.today;
+        fromRow.append(el('label', null, '適用開始日（今日以降・必須）'), fromIn);
+        gNew.append(fromRow);
+
+        const baseRule = sched.length ? sched[sched.length - 1] : activeBh;
+        const wdControls = {};
+        for (const [wdKey, wdLabel] of SETTINGS_WEEKDAYS) {
+          const cur = baseRule.weekly[wdKey];
+          const row = el('div', 'settings-wd-row');
+          const head = el('div', 'settings-wd-head');
+          const lb = el('label', 'settings-check');
+          const closedCb = document.createElement('input'); closedCb.type = 'checkbox'; closedCb.checked = !cur;
+          lb.append(closedCb, document.createTextNode(`${wdLabel}曜日を定休にする`));
+          head.append(lb);
+          const times = el('div', 'settings-wd-times');
+          const openWheel = createTimeWheel(cur ? cur.open : '10:00', { ariaPrefix: `${wdLabel}曜 開店` });
+          const closeWheel = createTimeWheel(cur ? cur.close : '19:00', { ariaPrefix: `${wdLabel}曜 閉店` });
+          times.append(el('span', 'note', '開店'), openWheel.el, el('span', null, '〜'), el('span', 'note', '閉店'), closeWheel.el);
+          const syncVis = () => { times.hidden = closedCb.checked; };
+          closedCb.addEventListener('change', syncVis);
+          syncVis();
+          row.append(head, times);
+          gNew.append(row);
+          wdControls[wdKey] = { closedCb, openWheel, closeWheel, lastStart: cur ? cur.lastStart : null };
+        }
+
+        // 第n週の定休
+        const gNth = el('div', 'settings-group');
+        gNth.append(el('h3', null, '第n週の定休日（例：第1・第3日曜）'));
+        const nthMap = new Map();
+        for (const r of (baseRule.closedRules || [])) {
+          nthMap.set(r.weekday, new Set(r.weeksOfMonth || []));
+        }
+        const nthControls = {};
+        for (const [wdKey, wdLabel] of SETTINGS_WEEKDAYS) {
+          const row = el('div', 'settings-nth-row');
+          row.append(el('strong', null, `${wdLabel}曜：`));
+          const cbs = [];
+          const curSet = nthMap.get(wdKey) || new Set();
+          for (let w = 1; w <= 5; w++) {
+            const lb = document.createElement('label');
+            const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = curSet.has(w);
+            lb.append(cb, document.createTextNode(`第${w}`));
+            row.append(lb);
+            cbs.push({ w, cb });
+          }
+          nthControls[wdKey] = cbs;
+          gNth.append(row);
+        }
+
+        const confirmArea = el('div');
+        const actions = el('div', 'panel-actions');
+        const previewBtn = el('button', 'btn-primary', '確認して保存'); previewBtn.type = 'button';
+
+        function collectRule() {
+          const from = fromIn.value;
+          const weekly = {};
+          for (const [wdKey] of SETTINGS_WEEKDAYS) {
+            const c = wdControls[wdKey];
+            if (c.closedCb.checked) {
+              weekly[wdKey] = null;
+            } else {
+              const open = c.openWheel.getValue();
+              const close = c.closeWheel.getValue();
+              weekly[wdKey] = { open, close };
+            }
+          }
+          const closedRules = [];
+          for (const [wdKey] of SETTINGS_WEEKDAYS) {
+            const weeks = nthControls[wdKey].filter(x => x.cb.checked).map(x => x.w);
+            if (weeks.length) closedRules.push({ weekday: wdKey, weeksOfMonth: weeks });
+          }
+          return { from, weekly, closedRules };
+        }
+
+        previewBtn.onclick = async () => {
+          statusBox.textContent = '';
+          confirmArea.textContent = '';
+          const rule = collectRule();
+          if (!rule.from) {
+            statusBox.append(el('p', 'error', '適用開始日を選んでください。'));
+            return;
+          }
+          if (rule.from < settingsData.today) {
+            statusBox.append(el('p', 'error', '適用開始日は今日以降の日付にしてください。'));
+            return;
+          }
+          previewBtn.disabled = true;
+          try {
+            const prev = await api('/api/admin/settings/preview-business-hours', rule);
+            const list = prev.affectedReservations || [];
+            const box = el('div', 'inline-confirm');
+            box.append(el('p', null, `${longLabel(rule.from)} からの定休日・営業時間変更を確認してください。`));
+            box.append(el('p', null, `この変更で休みになる日に入っている予約：${list.length}件`));
+            if (list.length) {
+              box.append(el('p', 'note', '保存してもこれらの予約は自動で取り消されません。必要があれば個別にご連絡・キャンセルしてください。'));
+              const ul = document.createElement('ul');
+              for (const r of list) {
+                ul.append(el('li', null, `${longLabel(r.date)} ${r.startTime}〜${r.endTime}　${r.customerName} 様`));
+              }
+              box.append(ul);
+            }
+            const row = el('div', 'panel-actions');
+            const commitBtn = el('button', 'btn-primary', 'この内容で保存する'); commitBtn.type = 'button';
+            const cancelBtn = el('button', null, 'やめる'); cancelBtn.type = 'button';
+            cancelBtn.onclick = () => { confirmArea.textContent = ''; };
+            commitBtn.onclick = async () => {
+              commitBtn.disabled = true;
+              try {
+                await saveSettings({ patch: { businessHoursRule: rule } }, `${rule.from} からの定休日・営業時間を保存しました。`);
+              } finally {
+                commitBtn.disabled = false;
+              }
+            };
+            row.append(commitBtn, cancelBtn);
+            box.append(row);
+            confirmArea.append(box);
+          } catch (err) {
+            statusBox.append(el('p', 'error', err.message));
+          } finally {
+            previewBtn.disabled = false;
+          }
+        };
+
+        actions.append(previewBtn);
+        contentBox.append(gNew, gNth, confirmArea, actions);
+      }
+
+      function renderNotifyTab() {
+        const eff = settingsData.effective.notify;
+        const ch = settingsData.channelStatus || {};
+
+        const gCust = el('div', 'settings-group');
+        gCust.append(el('h3', null, 'お客様への通知'));
+        const lineLb = el('label', 'settings-check');
+        const lineCb = document.createElement('input'); lineCb.type = 'checkbox'; lineCb.checked = !!eff.customer.line;
+        lineLb.append(lineCb, document.createTextNode('LINEで通知する'));
+        const mailLb = el('label', 'settings-check');
+        const mailCb = document.createElement('input'); mailCb.type = 'checkbox'; mailCb.checked = !!eff.customer.email;
+        mailLb.append(mailCb, document.createTextNode('メールで通知する'));
+        gCust.append(lineLb, mailLb);
+        if (!ch.customerEmailReady) {
+          gCust.append(el('p', 'note', '※ メール送信の環境変数（OWNER_EMAIL / GMAIL_APP_PASSWORD）が未設定のため、メールは送信されません。'));
+        }
+
+        const remLb = el('label', 'settings-check');
+        const remCb = document.createElement('input'); remCb.type = 'checkbox'; remCb.checked = !!eff.reminder.enabled;
+        remLb.append(remCb, document.createTextNode('前日リマインドを送る'));
+        const remTimeRow = el('div', 'settings-inline');
+        const remWheel = createTimeWheel(eff.reminder.time || '19:00', { ariaPrefix: '前日リマインド時刻' });
+        remTimeRow.append(el('span', null, '送信時刻：'), remWheel.el);
+        gCust.append(remLb, remTimeRow);
+
+        const gOwner = el('div', 'settings-group');
+        gOwner.append(el('h3', null, '店主への通知'));
+        const radioName = 'owner-notify-mode';
+        const ownerOpts = {};
+        for (const [val, txt] of [['email', 'メール'], ['line', 'LINE'], ['none', 'なし']]) {
+          const lb = el('label', 'settings-check');
+          const inp = document.createElement('input');
+          inp.type = 'radio'; inp.name = radioName; inp.value = val; inp.checked = eff.owner === val;
+          lb.append(inp, document.createTextNode(txt));
+          gOwner.append(lb);
+          ownerOpts[val] = inp;
+        }
+
+        const actions = el('div', 'panel-actions');
+        const saveBtn = el('button', 'btn-primary', '通知設定を保存'); saveBtn.type = 'button';
+        saveBtn.onclick = async () => {
+          const ownerMode = ownerOpts.line.checked ? 'line' : ownerOpts.none.checked ? 'none' : 'email';
+          saveBtn.disabled = true;
+          try {
+            await saveSettings({
+              patch: {
+                notify: {
+                  owner: ownerMode,
+                  customer: { line: lineCb.checked, email: mailCb.checked },
+                  reminder: { enabled: remCb.checked, time: remWheel.getValue() }
+                }
+              }
+            }, '通知設定を保存しました。');
+          } finally {
+            saveBtn.disabled = false;
+          }
+        };
+        actions.append(saveBtn);
+        contentBox.append(gCust, gOwner, actions);
+      }
+
+      function renderAiTab() {
+        const eff = settingsData.effective.features;
+        const avail = settingsData.aiAvailability || { available: false, reason: 'AI受付を利用できません。' };
+
+        const gAi = el('div', 'settings-group');
+        gAi.append(el('h3', null, 'LINEのAI受付'));
+        const lb = el('label', 'settings-check');
+        const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!eff.aiReception;
+        if (!avail.available && !eff.aiReception) cb.disabled = true;
+        lb.append(cb, document.createTextNode('AI受付をONにする'));
+        gAi.append(lb);
+        if (!avail.available) {
+          gAi.append(el('p', 'error', avail.reason || '必要な環境変数が設定されていないため、AI受付をONにできません。'));
+        }
+
+        const actions = el('div', 'panel-actions');
+        const saveBtn = el('button', 'btn-primary', 'AI受付を保存'); saveBtn.type = 'button';
+        saveBtn.onclick = async () => {
+          saveBtn.disabled = true;
+          try {
+            await saveSettings({
+              patch: { features: { aiReception: cb.checked } }
+            }, 'AI受付の設定を保存しました。');
+          } finally {
+            saveBtn.disabled = false;
+          }
+        };
+        actions.append(saveBtn);
+        contentBox.append(gAi, actions);
+      }
+
+      function renderCurrentTab() {
+        const eff = settingsData.effective;
+        const changed = new Set(settingsData.changedKeys || []);
+        const gList = el('div', 'settings-group');
+        gList.append(el('h3', null, '現在効いている設定値'));
+
+        const rows = [
+          ['当日予約', eff.booking.sameDay.enabled ? `受け付ける（${eff.booking.sameDay.leadMinutes}分前まで）` : '受け付けない', ['booking.sameDay.enabled', 'booking.sameDay.leadMinutes'], ['booking.sameDay']],
+          ['お客様のキャンセル期限', formatCancelMinutesLabel(eff.booking.customerCancelMinutesBefore), ['booking.customerCancelMinutesBefore'], ['booking.customerCancelMinutesBefore']],
+          ['予約できる先の上限', `${eff.booking.maxDaysAhead}日先まで`, ['booking.maxDaysAhead'], ['booking.maxDaysAhead']],
+          ['予約の承認制', eff.booking.approval.enabled ? 'ON（承認制）' : 'OFF（即時確定）', ['booking.approval.enabled'], ['booking.approval']],
+          ['1日の予約上限', `電話 ${eff.booking.dailyLimits.perPhone} / メール ${eff.booking.dailyLimits.perEmail} / 全体 ${eff.booking.dailyLimits.total}`, ['booking.dailyLimits.perPhone', 'booking.dailyLimits.perEmail', 'booking.dailyLimits.total'], ['booking.dailyLimits']],
+          ['お客様への通知', `LINE:${eff.notify.customer.line ? 'ON' : 'OFF'} / メール:${eff.notify.customer.email ? 'ON' : 'OFF'}`, ['notify.customer.line', 'notify.customer.email'], ['notify.customer']],
+          ['前日リマインド', eff.notify.reminder.enabled ? `ON（${eff.notify.reminder.time}）` : 'OFF', ['notify.reminder.enabled', 'notify.reminder.time'], ['notify.reminder']],
+          ['店主への通知', formatOwnerNotifyLabel(eff.notify.owner), ['notify.owner'], ['notify.owner']],
+          ['AI受付', eff.features.aiReception ? 'ON' : 'OFF', ['features.aiReception'], ['features.aiReception']],
+          ['定休日・営業時間スケジュール', (eff.businessHours.schedule || []).length ? `${eff.businessHours.schedule.length}件の変更登録あり` : 'config.json のまま', ['businessHoursSchedule'], ['businessHoursSchedule']]
+        ];
+
+        for (const [label, valText, checkKeys, resetKeys] of rows) {
+          const isChanged = checkKeys.some(k => changed.has(k));
+          const item = el('div', 'settings-item');
+          const left = el('div');
+          const head = el('div');
+          head.append(el('strong', null, label));
+          if (isChanged) head.append(el('span', 'settings-badge', '画面で変更済み'));
+          left.append(head, el('div', 'note', valText));
+          item.append(left);
+          if (isChanged) {
+            const rBtn = el('button', null, '最初の値に戻す');
+            rBtn.type = 'button';
+            rBtn.onclick = async () => {
+              rBtn.disabled = true;
+              try {
+                await saveSettings({ resetKeys }, `${label}を最初の値（config.json）に戻しました。`);
+              } finally {
+                rBtn.disabled = false;
+              }
+            };
+            item.append(rBtn);
+          }
+          gList.append(item);
+        }
+
+        contentBox.append(gList);
+
+        if (changed.size > 0) {
+          const resetConfirmArea = el('div');
+          const resetAllBtn = el('button', 'danger', 'すべて最初の値に戻す');
+          resetAllBtn.type = 'button';
+          resetAllBtn.onclick = () => {
+            resetConfirmArea.textContent = '';
+            const box = el('div', 'inline-confirm');
+            box.append(el('p', null, '画面から変更した設定をすべて最初の値（config.json）に戻しますか？'));
+            const row = el('div', 'panel-actions');
+            const ok = el('button', 'danger-solid', '最初の値に戻す'); ok.type = 'button';
+            const no = el('button', null, 'やめる'); no.type = 'button';
+            no.onclick = () => { resetConfirmArea.textContent = ''; };
+            ok.onclick = async () => {
+              ok.disabled = true;
+              try {
+                await saveSettings({ resetAll: true }, 'すべての設定を最初の値（config.json）に戻しました。');
+              } finally {
+                ok.disabled = false;
+              }
+            };
+            row.append(ok, no);
+            box.append(row);
+            resetConfirmArea.append(box);
+          };
+          contentBox.append(resetAllBtn, resetConfirmArea);
+        }
+      }
+
+      function renderTab() {
+        for (const [key, b] of Object.entries(tabBtns)) {
+          b.setAttribute('aria-pressed', String(activeTab === key));
+        }
+        contentBox.textContent = '';
+        if (activeTab === 'rules') renderRulesTab();
+        else if (activeTab === 'hours') renderHoursTab();
+        else if (activeTab === 'notify') renderNotifyTab();
+        else if (activeTab === 'ai') renderAiTab();
+        else renderCurrentTab();
+      }
+
+      renderTab();
+    });
+  }
+
   $('reloadBtn').onclick = () => loadCalendar().catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });
+  $('settingsBtn').onclick = () => openSettingsModal('rules');
   $('prevBtn').onclick = () => {
     state.anchorDate = addDays(state.anchorDate, state.view === 'week' ? -7 : -1);
     loadCalendar().catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });

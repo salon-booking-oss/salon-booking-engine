@@ -151,17 +151,19 @@ function customerNoticeFor(event, config, { publicUrl = '', liffId = '', cancelT
   }
 }
 
-function createCustomerNotifier({ config, line, mailer = null, publicUrl = '', liffId = '', cancelTokenFor = () => null } = {}) {
-  const customerCfg = config.notify?.customer || { line: true, email: true };
+function createCustomerNotifier({ config, getConfig = null, line, mailer = null, publicUrl = '', liffId = '', cancelTokenFor = () => null } = {}) {
+  const resolveConfig = async () => (typeof getConfig === 'function' ? await getConfig() : config);
 
-  function channelFor(r) {
+  function channelFor(r, cfg = config) {
+    const customerCfg = cfg?.notify?.customer || { line: true, email: true };
     if (!r?.customer) return 'none';
     if (r.customer.lineUserId) return customerCfg.line && line?.enabled?.push ? 'line' : 'none';
     if (r.customer.email) return customerCfg.email && mailer ? 'email' : 'none';
     return 'none';
   }
 
-  async function deliver(r, notice, { retryKey = null } = {}) {
+  async function deliver(r, notice, { retryKey = null, cfg = config } = {}) {
+    const customerCfg = cfg?.notify?.customer || { line: true, email: true };
     if (!notice || !r?.customer) return { sent: false, channel: 'none', applicable: false };
     if (r.customer.lineUserId) {
       if (!customerCfg.line || !line?.enabled?.push) return { sent: false, channel: 'none', applicable: true };
@@ -191,17 +193,19 @@ function createCustomerNotifier({ config, line, mailer = null, publicUrl = '', l
     if (fromAi) return { sent: false, channel: 'none', applicable: false };
     const r = event.reservation;
     if (!r) return { sent: false, channel: 'none', applicable: false };
+    const cfg = await resolveConfig();
     const cancelToken = cancelTokenFor ? cancelTokenFor(r.id) : null;
-    const notice = customerNoticeFor(event, config, { publicUrl, liffId, cancelToken });
+    const notice = customerNoticeFor(event, cfg, { publicUrl, liffId, cancelToken });
     if (!notice) return { sent: false, channel: 'none', applicable: false };
-    return deliver(r, notice, { retryKey });
+    return deliver(r, notice, { retryKey, cfg });
   }
 
   async function sendReminder(reservation, { retryKey = null } = {}) {
+    const cfg = await resolveConfig();
     const cancelToken = cancelTokenFor ? cancelTokenFor(reservation.id) : null;
-    const notice = customerNoticeFor({ type: 'reminder', reservation }, config, { publicUrl, liffId, cancelToken });
+    const notice = customerNoticeFor({ type: 'reminder', reservation }, cfg, { publicUrl, liffId, cancelToken });
     if (!notice) return { sent: false, channel: 'none', applicable: false };
-    return deliver(reservation, notice, { retryKey });
+    return deliver(reservation, notice, { retryKey, cfg });
   }
 
   return { notifyEvent, sendReminder, channelFor };
