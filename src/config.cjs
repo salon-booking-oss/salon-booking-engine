@@ -13,7 +13,8 @@ const DEFAULT_BOOKING = Object.freeze({
   maxDaysAhead: 90,                   // customers cannot book further ahead than this
   customerCancelMinutesBefore: 0,     // customers can cancel online until this many minutes before the start
   sameDay: { enabled: true, leadMinutes: 60 },
-  approval: { enabled: false, autoConfirmMinutesBefore: 60 }
+  approval: { enabled: false, autoConfirmMinutesBefore: 60 },
+  dailyLimits: Object.freeze({ perPhone: 3, perEmail: 3, total: 30 })
 });
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -39,10 +40,22 @@ function normalizeConfig(input) {
   catch (_) { fail('invalid_config', 'salon.timeZone: unknown time zone'); }
 
   const b = input.booking || {};
+  const dlIn = b.dailyLimits === undefined ? {} : b.dailyLimits;
+  if (!isObj(dlIn)) fail('invalid_config', 'booking.dailyLimits は {"perPhone": 3, "perEmail": 3, "total": 30} の形で書いてください');
+  for (const k of Object.keys(dlIn)) if (!['perPhone', 'perEmail', 'total'].includes(k)) fail('invalid_config', `booking.dailyLimits.${k} は使えません（perPhone / perEmail / total）`);
+  const dailyLimits = {
+    perPhone: dlIn.perPhone ?? DEFAULT_BOOKING.dailyLimits.perPhone,
+    perEmail: dlIn.perEmail ?? DEFAULT_BOOKING.dailyLimits.perEmail,
+    total: dlIn.total ?? DEFAULT_BOOKING.dailyLimits.total
+  };
+  for (const k of ['perPhone', 'perEmail', 'total']) {
+    if (!isInt(dailyLimits[k], 0)) fail('invalid_config', `booking.dailyLimits.${k} は0以上の整数（0は上限なし）`);
+  }
   const booking = {
     ...DEFAULT_BOOKING, ...b,
     sameDay: { ...DEFAULT_BOOKING.sameDay, ...(b.sameDay || {}) },
-    approval: { ...DEFAULT_BOOKING.approval, ...(b.approval || {}) }
+    approval: { ...DEFAULT_BOOKING.approval, ...(b.approval || {}) },
+    dailyLimits: Object.freeze(dailyLimits)
   };
   const slot = booking.slotMinutes;
   if (!isInt(slot, 1) || 1440 % slot !== 0) fail('invalid_config', 'booking.slotMinutes must divide 1440');
@@ -165,7 +178,18 @@ function normalizeConfig(input) {
   const reminderNotify = Object.freeze({ enabled: remIn.enabled !== false, daysBefore, time: remTime });
 
   const notify = Object.freeze({ owner: ownerNotify, customer: customerNotify, reminder: reminderNotify });
-  return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, specialDays }, menus, rules, features, site, ai, notify });
+  // Admin calendar display range (optional). Defaults to 06:00-24:00.
+  const adminIn = input.admin === undefined ? {} : input.admin;
+  if (!isObj(adminIn)) fail('invalid_config', 'admin は {"calendarStart": "06:00", "calendarEnd": "24:00"} の形で書いてください');
+  for (const k of Object.keys(adminIn)) if (!['calendarStart', 'calendarEnd'].includes(k)) fail('invalid_config', `admin.${k} は使えません（calendarStart / calendarEnd）`);
+  const calStart = adminIn.calendarStart ?? '06:00';
+  const calEnd = adminIn.calendarEnd ?? '24:00';
+  if (!T.isTime(calStart)) fail('invalid_config', 'admin.calendarStart は "00:00"〜"23:59" の "HH:MM" 形式で書いてください');
+  if (calEnd !== '24:00' && !T.isTime(calEnd)) fail('invalid_config', 'admin.calendarEnd は "00:01"〜"24:00" の "HH:MM" 形式で書いてください');
+  const calEndMin = calEnd === '24:00' ? 1440 : T.toMinutes(calEnd);
+  if (calEndMin <= T.toMinutes(calStart)) fail('invalid_config', 'admin.calendarEnd は admin.calendarStart より後の時刻にしてください');
+  const admin = Object.freeze({ calendarStart: calStart, calendarEnd: calEnd });
+  return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, specialDays }, menus, rules, features, site, ai, notify, admin });
 }
 
 // Homepage text (features.homepage). Plain text only: the page escapes everything, so no HTML here.

@@ -19,6 +19,9 @@ try {
   console.log(`店主への通知: ${{ email: 'メール（OWNER_EMAIL・GMAIL_APP_PASSWORD が必要）', line: 'LINE（OWNER_LINE_USER_ID が必要。LINEの月の通数を使います）', none: '送らない' }[c.notify.owner]}`);
   console.log(`お客様への通知: LINE ${c.notify.customer.line ? '送る' : '送らない'}　メール ${c.notify.customer.email ? '送る（WEB予約でメール必須）' : '送らない'}`);
   console.log(`リマインド: ${c.notify.reminder.enabled ? `${c.notify.reminder.daysBefore === 0 ? '当日' : c.notify.reminder.daysBefore + '日前'}の ${c.notify.reminder.time}` : '送らない'}`);
+  const dl = c.booking.dailyLimits;
+  const lim = n => n === 0 ? '上限なし' : `${n}件`;
+  console.log(`1日の予約上限: 電話番号ごと ${lim(dl.perPhone)}　メールごと ${lim(dl.perEmail)}　全体 ${lim(dl.total)}`);
   console.log(`メニュー ${c.menus.size}件`);
   for (const m of c.menus.values()) {
     const p = m.variants ? Object.values(m.variants).map(v => `${v.label} ${v.priceYen}円/${v.durationMinutes}分`).join('、')

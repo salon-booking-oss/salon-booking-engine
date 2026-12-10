@@ -15,6 +15,8 @@ const { createBookingService, createMemoryStore, createFirestoreStore, BookingEr
 const { createLine, ownerNoticeFor, verifySignature } = require('./line.cjs');
 const { createOwnerMailer, createMailer } = require('./mail.cjs');
 const { createCustomerNotifier } = require('./customer-notify.cjs');
+const { createNotificationQueue } = require('./notification-queue.cjs');
+const { createAdminAuth } = require('./admin-auth.cjs');
 const { createReception, RECEPTION_ACTOR, RECEPTION_VIA, MAIN_BUTTONS } = require('../../src/ai/reception.cjs');
 const { renderHomepage } = require('./homepage.cjs');
 const { browserConfigScript, customerAvailability } = require('./public-api.cjs');
@@ -54,8 +56,10 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
   if (!env.CANCEL_SECRET || env.CANCEL_SECRET.length < 32) throw new Error('CANCEL_SECRET (32+ characters) is required. See .env.example');
 
   const publicUrl = (env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
-  let customerNotifier = { notifyEvent: async () => ({ sent: false, channel: 'none' }), sendReminder: async () => ({ sent: false, channel: 'none' }) };
-  let notifyOwner = async () => {};
+  let customerNotifier = { notifyEvent: async () => ({ sent: false, channel: 'none' }), sendReminder: async () => ({ sent: false, channel: 'none' }), channelFor: () => 'none' };
+  let ownerChannel = 'none';
+  let sendOwnerNotice = async () => ({ sent: false, channel: 'none' });
+  let notifQueue = null;
 
   const svc = createBookingService({
     config, store, cancelSecret: env.CANCEL_SECRET, ...(now ? { now } : {}),
@@ -63,16 +67,50 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       // Runs after the booking is saved. A failure here never cancels the booking.
       onCommitted: async event => {
         const fromAi = event.actor?.via === RECEPTION_VIA || event.actor?.staffId === RECEPTION_ACTOR.staffId;
+        const r = event.reservation;
         try {
-          const res = await customerNotifier.notifyEvent(event);
-          if (res && res.error) log.error('お客様への通知に失敗しました（予約はできています）:', res.error);
+          const retryKey = crypto.randomUUID();
+          const res = await customerNotifier.notifyEvent(event, { retryKey });
+          if (res && res.error) {
+            log.error('お客様への通知に失敗しました（予約はできています）:', res.error);
+            if (notifQueue) {
+              await notifQueue.recordFailure({
+                id: retryKey, reservation: r, target: 'customer', type: event.type,
+                channel: res.channel, error: res.error, actorKind: event.actor?.kind || null
+              });
+            }
+          } else if (res && res.noDestination && r?.source === 'customer' && notifQueue) {
+            await notifQueue.recordNoDestination({
+              reservation: r, type: event.type, actorKind: event.actor?.kind || 'customer'
+            });
+          }
         } catch (err) {
           log.error('お客様への通知に失敗しました（予約はできています）:', err.message);
         }
         // The owner hears about every customer booking, change and cancellation (config "notify": {"owner"}).
         if (event.actor?.kind === 'customer' || fromAi) {
           const notice = ownerNoticeFor(event, { publicUrl });
-          if (notice) await notifyOwner(notice).catch(err => log.error('店主への通知に失敗しました（予約はできています）:', err.message));
+          if (notice && ownerChannel !== 'none') {
+            const retryKey = crypto.randomUUID();
+            try {
+              const res = await sendOwnerNotice(notice, { retryKey });
+              if (res && res.error) {
+                log.error('店主への通知に失敗しました（予約はできています）:', res.error);
+                if (notifQueue) {
+                  const previousStart = event.previous
+                    ? { date: event.previous.start.date, time: event.previous.start.time, endTime: event.previous.end.time }
+                    : null;
+                  await notifQueue.recordFailure({
+                    id: retryKey, reservation: r, target: 'owner', type: event.type,
+                    channel: res.channel, error: res.error, actorKind: event.actor?.kind || 'customer',
+                    fromAi, previousStart
+                  });
+                }
+              }
+            } catch (err) {
+              log.error('店主への通知に失敗しました（予約はできています）:', err.message);
+            }
+          }
         }
       },
       onHookError: err => log.error('hook failed:', err.message)
@@ -81,6 +119,8 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
 
   const startupWarnings = [];
   if (!publicUrl) startupWarnings.push('PUBLIC_URL が設定されていないため、通知にキャンセル用リンクや管理画面リンクは入りません');
+  const adminAuth = createAdminAuth({ env, store, publicUrl, ...(now ? { now } : {}) });
+  startupWarnings.push(...adminAuth.startupWarnings);
 
   // Customer notices: LINE push or e-mail (same Gmail account as owner notices).
   let customerMailer = null;
@@ -97,38 +137,73 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
   const ownerMode = svc.config.notify.owner;
   if (ownerMode === 'email') {
     const { mailer, missing, noLibrary } = createOwnerMailer({ env, transport: mailTransport });
-    if (mailer) notifyOwner = n => mailer.send(n.subject, n.text);
-    else if (noLibrary) startupWarnings.push('店主へのメール通知はオフです。nodemailer が入っていません（npm install を実行してください）。予約は通常どおり受け付けます');
+    if (mailer) {
+      ownerChannel = 'email';
+      sendOwnerNotice = async n => {
+        try { await mailer.send(n.subject, n.text); return { sent: true, channel: 'email' }; }
+        catch (err) { return { sent: false, channel: 'email', error: err.message || 'email send failed' }; }
+      };
+    } else if (noLibrary) startupWarnings.push('店主へのメール通知はオフです。nodemailer が入っていません（npm install を実行してください）。予約は通常どおり受け付けます');
     else startupWarnings.push(`店主へのメール通知はオフです。環境変数 ${missing.join(', ')} を設定してください（Gmailのアドレスとアプリパスワード）。予約は通常どおり受け付けます`);
   } else if (ownerMode === 'line') {
     const missing = ['OWNER_LINE_USER_ID', 'LINE_CHANNEL_ACCESS_TOKEN'].filter(k => !env[k]);
-    if (!missing.length) notifyOwner = async n => { await line.push(env.OWNER_LINE_USER_ID, n.text); };
-    else startupWarnings.push(`店主へのLINE通知はオフです。環境変数 ${missing.join(', ')} を設定してください。予約は通常どおり受け付けます`);
+    if (!missing.length) {
+      ownerChannel = 'line';
+      sendOwnerNotice = async (n, { retryKey = null } = {}) => {
+        try {
+          const ok = await line.push(env.OWNER_LINE_USER_ID, n.text, { retryKey });
+          return ok ? { sent: true, channel: 'line' } : { sent: false, channel: 'line', error: 'LINE push failed' };
+        } catch (err) {
+          return { sent: false, channel: 'line', error: err.message || 'LINE push failed' };
+        }
+      };
+    } else startupWarnings.push(`店主へのLINE通知はオフです。環境変数 ${missing.join(', ')} を設定してください。予約は通常どおり受け付けます`);
   }
+
+  notifQueue = createNotificationQueue({
+    store, config: svc.config, svc, customerNotifier, sendOwnerNotice, publicUrl,
+    ...(now ? { now } : {}), log
+  });
 
   async function runScheduled() {
     const confirmed = await svc.autoConfirmDue();
     const due = await svc.claimDueReminders();
     const reminded = [], failed = [];
     for (const r of due) {
+      const retryKey = crypto.randomUUID();
       try {
-        const res = await customerNotifier.sendReminder(r);
+        const res = await customerNotifier.sendReminder(r, { retryKey });
         if (res.sent) {
           await svc.recordReminderResult(r.id, { forKey: r.reminder.for, sent: true });
           reminded.push(r.id);
         } else if (res.error) {
           log.error('リマインド送信に失敗しました:', res.error);
           await svc.recordReminderResult(r.id, { forKey: r.reminder.for, sent: false, error: res.error });
+          await notifQueue.recordFailure({
+            id: retryKey, reservation: r, target: 'customer', type: 'reminder',
+            channel: res.channel, error: res.error, actorKind: 'system', reminderFor: r.reminder.for
+          });
           failed.push(r.id);
+        } else {
+          await svc.recordReminderResult(r.id, { forKey: r.reminder.for, skipped: true });
         }
       } catch (err) {
         log.error('リマインド送信に失敗しました:', err.message);
         await svc.recordReminderResult(r.id, { forKey: r.reminder.for, sent: false, error: err.message });
+        await notifQueue.recordFailure({
+          id: retryKey, reservation: r, target: 'customer', type: 'reminder',
+          channel: customerNotifier.channelFor(r), error: err.message, actorKind: 'system', reminderFor: r.reminder.for
+        });
         failed.push(r.id);
       }
     }
+    const retryOut = await notifQueue.retryDue();
     save();
-    return { confirmed, reminded, failed };
+    return {
+      confirmed, reminded, failed,
+      notificationsRetried: retryOut.retried,
+      notificationsUnresolved: retryOut.unresolved
+    };
   }
 
   // AI受付 (features.aiReception in the salon config + ANTHROPIC_API_KEY + LINE_CHANNEL_SECRET).
@@ -187,7 +262,6 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     const a = Buffer.from(crypto.createHash('sha256').update(token).digest()), b = Buffer.from(crypto.createHash('sha256').update(got).digest());
     return crypto.timingSafeEqual(a, b);
   };
-  const isAdmin = req => bearerMatches(req, env.ADMIN_TOKEN, 16);
   const isScheduler = req => bearerMatches(req, env.SCHEDULER_TOKEN, 32);
   const STATUS = { forbidden: 403, karte_disabled: 404, customer_not_found: 404, reservation_not_found: 404, request_id_reused: 409, payload_too_large: 413, transaction_contention: 503 };
   const CUSTOMER = { kind: 'customer' };
@@ -236,7 +310,10 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       }
       const out = await svc.create({ requestId: body.requestId, menuIds: body.menuIds, variants: body.variants, date: body.date, time: body.time, customer, note: body.note }, CUSTOMER);
       save();
-      if (!out.ok) return send(res, 409, { ok: false, code: out.code, reasons: out.evaluation?.reasons || [] });
+      if (!out.ok) {
+        if (out.code === 'daily_limit_reached') return send(res, 429, { ok: false, code: 'daily_limit_reached' });
+        return send(res, 409, { ok: false, code: out.code, reasons: out.evaluation?.reasons || [] });
+      }
       const base = (env.PUBLIC_URL || ('https://' + req.headers.host)).replace(/\/$/, '');
       return send(res, 200, { ok: true, reservation: out.reservation,
         cancelUrl: `${base}/cancel.html#id=${encodeURIComponent(out.reservation.id)}&token=${encodeURIComponent(out.cancelToken)}` });
@@ -255,45 +332,104 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     if (req.method === 'POST' && p === '/api/cron/run-scheduled') {
       if (!isScheduler(req)) return send(res, 401, { code: 'unauthorized' });
       const r = await runScheduled();
-      return send(res, 200, { autoConfirmed: r.confirmed.length, remindersSent: r.reminded.length, remindersFailed: r.failed.length });
+      return send(res, 200, {
+        autoConfirmed: r.confirmed.length,
+        remindersSent: r.reminded.length,
+        remindersFailed: r.failed.length,
+        notificationsRetried: r.notificationsRetried,
+        notificationsUnresolved: r.notificationsUnresolved
+      });
     }
     if (p.startsWith('/api/admin/')) {
-      if (!isAdmin(req)) return send(res, 401, { code: 'unauthorized' });
+      if (req.method === 'GET' && p === '/api/admin/login-mode') {
+        return send(res, 200, { passwordEnabled: adminAuth.passwordEnabled });
+      }
+      if (req.method === 'POST' && p === '/api/admin/login') {
+        const body = await readBody(req);
+        const out = await adminAuth.login({ password: body.password, userAgent: req.headers['user-agent'] });
+        if (out.wrote) save();
+        if (out.ok) return send(res, 200, { ok: true }, { 'Set-Cookie': out.setCookie });
+        const headers = out.retryAfterSec ? { 'Retry-After': String(out.retryAfterSec) } : {};
+        return send(res, out.status, { ok: false, code: out.code, message: out.message }, headers);
+      }
+      const isLogout = req.method === 'POST' && p === '/api/admin/logout';
+      const auth = await adminAuth.authenticate(req, { skipTouch: isLogout });
+      if (!auth.ok) return send(res, auth.status, { ok: false, code: auth.code });
+      if (auth.wrote) save();
+      const sendAdmin = (status, body, headers = {}) => send(
+        res, status, body,
+        auth.setCookie && !headers['Set-Cookie'] ? { 'Set-Cookie': auth.setCookie, ...headers } : headers
+      );
+      if (isLogout) {
+        const out = await adminAuth.logout(auth.sessionId);
+        if (out.wrote) save();
+        return send(res, 200, { ok: true }, { 'Set-Cookie': out.setCookie });
+      }
+      if (req.method === 'GET' && p === '/api/admin/sessions') {
+        return sendAdmin(200, await adminAuth.listSessions(auth.sessionId));
+      }
+      if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/sessions\/([\w-]+)\/revoke$/))) {
+        const out = await adminAuth.revokeSession(m[1], auth.sessionId);
+        if (out.wrote) save();
+        return sendAdmin(out.status, out.ok ? { ok: true } : { ok: false, code: out.code }, out.setCookie ? { 'Set-Cookie': out.setCookie } : {});
+      }
       const STAFF = { kind: 'store', staffId: 'admin' };
-      if (req.method === 'GET' && p === '/api/admin/features') return send(res, 200, { ...svc.config.features, aiReceptionRunning: !!reception });
-      if (req.method === 'GET' && p === '/api/admin/customers') return send(res, 200, await svc.searchCustomers({ query: url.searchParams.get('q') || '' }, STAFF));
+      if (req.method === 'GET' && p === '/api/admin/features') return sendAdmin(200, { ...svc.config.features, aiReceptionRunning: !!reception });
+      if (req.method === 'GET' && p === '/api/admin/customers') return sendAdmin(200, await svc.searchCustomers({ query: url.searchParams.get('q') || '' }, STAFF));
       if (req.method === 'GET' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)$/))) {
         const c = await svc.getCustomer(m[1], STAFF);
-        return c ? send(res, 200, c) : send(res, 404, { code: 'customer_not_found' });
+        return c ? sendAdmin(200, c) : sendAdmin(404, { code: 'customer_not_found' });
       }
       if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/notes$/))) {
         const out = await svc.addCustomerNote({ ...(await readBody(req)), customerId: m[1] }, STAFF); save();
-        return send(res, 200, out);
+        return sendAdmin(200, out);
       }
       if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/profile$/))) {
         const out = await svc.setCustomerProfileNote({ ...(await readBody(req)), customerId: m[1] }, STAFF); save();
-        return send(res, out.ok ? 200 : 409, out);
+        return sendAdmin(out.ok ? 200 : 409, out);
+      }
+      if (req.method === 'GET' && p === '/api/admin/business-days') {
+        const days = await svc.listBusinessDays({ from: url.searchParams.get('from'), to: url.searchParams.get('to') }, STAFF);
+        return sendAdmin(200, {
+          days,
+          admin: svc.config.admin,
+          slotMinutes: svc.config.booking.slotMinutes,
+          timeZone: svc.config.salon.timeZone,
+          salonName: svc.config.salon.name,
+          menus: svc.listMenus({ includeOffline: true })
+        });
       }
       if (req.method === 'GET' && p === '/api/admin/reservations') {
-        return send(res, 200, await svc.listReservations({ from: url.searchParams.get('from'), to: url.searchParams.get('to'), includeInactive: url.searchParams.get('includeInactive') === '1' }, STAFF));
+        return sendAdmin(200, await svc.listReservations({ from: url.searchParams.get('from'), to: url.searchParams.get('to'), includeInactive: url.searchParams.get('includeInactive') === '1' }, STAFF));
       }
       if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/reservations\/([\w-]+)\/(approve|reject|cancel|reschedule)$/))) {
         const body = await readBody(req);
         const out = await svc[m[2]]({ ...body, reservationId: m[1] }, STAFF);
         save();
-        return send(res, out.ok ? 200 : 409, out);
+        return sendAdmin(out.ok ? 200 : 409, out);
       }
       if (req.method === 'POST' && p === '/api/admin/reservations') {
         const out = await svc.create(await readBody(req), STAFF); save();
-        return send(res, out.ok ? 200 : 409, out);
+        return sendAdmin(out.ok ? 200 : 409, out);
       }
       if (req.method === 'POST' && p === '/api/admin/special-days') {
         const body = await readBody(req); const days = await svc.setSpecialDay(body, STAFF); save();
-        return send(res, 200, days);
+        return sendAdmin(200, days);
       }
-      if (req.method === 'POST' && p === '/api/admin/auto-confirm') { const ids = await svc.autoConfirmDue(); save(); return send(res, 200, { confirmed: ids }); }
-      if (req.method === 'POST' && p === '/api/admin/run-scheduled') return send(res, 200, await runScheduled());
-      return send(res, 404, { code: 'not_found' });
+      if (req.method === 'GET' && p === '/api/admin/notifications') {
+        return sendAdmin(200, await notifQueue.list({ status: url.searchParams.get('status') || 'open' }));
+      }
+      if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/notifications\/([\w-]+)\/resend$/))) {
+        const out = await notifQueue.resend(m[1]); save();
+        return sendAdmin(out.status, out);
+      }
+      if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/notifications\/([\w-]+)\/dismiss$/))) {
+        const out = await notifQueue.dismiss(m[1]); save();
+        return sendAdmin(out.status, out);
+      }
+      if (req.method === 'POST' && p === '/api/admin/auto-confirm') { const ids = await svc.autoConfirmDue(); save(); return sendAdmin(200, { confirmed: ids }); }
+      if (req.method === 'POST' && p === '/api/admin/run-scheduled') return sendAdmin(200, await runScheduled());
+      return sendAdmin(404, { code: 'not_found' });
     }
     if (req.method === 'GET' && p === '/' && svc.config.features.homepage) {
       // A hand-made public/home.html wins; otherwise the page is built from the config.

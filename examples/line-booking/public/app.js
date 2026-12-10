@@ -375,7 +375,8 @@
         invalid_customer_name: 'お名前を確認してください（40文字まで）。',
         invalid_customer_phone: '電話番号を確認してください。',
         email_required: 'メールアドレスを入力してください。',
-        invalid_customer_email: 'メールアドレスの形を確認してください。'
+        invalid_customer_email: 'メールアドレスの形を確認してください。',
+        daily_limit_reached: '本日のWEBでのご予約の受付上限に達しました。お手数ですがお店に直接ご連絡ください。'
       }[e.message];
       $('error').textContent = msg || '予約できませんでした。時間をおいてもう一度お試しください。';
       // A retry after a network error reuses the same requestId, so it can never book twice.

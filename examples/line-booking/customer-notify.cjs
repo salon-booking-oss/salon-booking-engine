@@ -139,40 +139,57 @@ function customerNoticeFor(event, config, { publicUrl = '', cancelToken = null }
 function createCustomerNotifier({ config, line, mailer = null, publicUrl = '', cancelTokenFor = () => null } = {}) {
   const customerCfg = config.notify?.customer || { line: true, email: true };
 
-  async function deliver(r, notice) {
-    if (!notice || !r?.customer) return { sent: false, channel: 'none' };
+  function channelFor(r) {
+    if (!r?.customer) return 'none';
+    if (r.customer.lineUserId) return customerCfg.line && line?.enabled?.push ? 'line' : 'none';
+    if (r.customer.email) return customerCfg.email && mailer ? 'email' : 'none';
+    return 'none';
+  }
+
+  async function deliver(r, notice, { retryKey = null } = {}) {
+    if (!notice || !r?.customer) return { sent: false, channel: 'none', applicable: false };
     if (r.customer.lineUserId) {
-      if (!customerCfg.line || !line?.enabled?.push) return { sent: false, channel: 'none' };
-      const ok = await line.push(r.customer.lineUserId, notice.lineText);
-      if (!ok) return { sent: false, channel: 'line', error: 'LINE push failed' };
-      return { sent: true, channel: 'line' };
+      if (!customerCfg.line || !line?.enabled?.push) return { sent: false, channel: 'none', applicable: true };
+      try {
+        const ok = await line.push(r.customer.lineUserId, notice.lineText, { retryKey });
+        if (!ok) return { sent: false, channel: 'line', error: 'LINE push failed', applicable: true };
+        return { sent: true, channel: 'line', applicable: true };
+      } catch (err) {
+        return { sent: false, channel: 'line', error: err.message || 'LINE push failed', applicable: true };
+      }
     }
     if (r.customer.email) {
-      if (!customerCfg.email || !mailer) return { sent: false, channel: 'none' };
-      await mailer.sendTo(r.customer.email, notice.subject, notice.text);
-      return { sent: true, channel: 'email' };
+      if (!customerCfg.email || !mailer) return { sent: false, channel: 'none', applicable: true, noDestination: true };
+      try {
+        await mailer.sendTo(r.customer.email, notice.subject, notice.text);
+        return { sent: true, channel: 'email', applicable: true };
+      } catch (err) {
+        return { sent: false, channel: 'email', error: err.message || 'email send failed', applicable: true };
+      }
     }
-    return { sent: false, channel: 'none' };
+    return { sent: false, channel: 'none', applicable: true, noDestination: true };
   }
 
-  async function notifyEvent(event) {
+  async function notifyEvent(event, { retryKey = null } = {}) {
     // AI受付 already answers the customer directly in the LINE chat (free reply), so do not push on top of it.
     const fromAi = event.actor?.via === RECEPTION_VIA || event.actor?.staffId === RECEPTION_ACTOR.staffId;
-    if (fromAi) return { sent: false, channel: 'none' };
+    if (fromAi) return { sent: false, channel: 'none', applicable: false };
     const r = event.reservation;
-    if (!r) return { sent: false, channel: 'none' };
+    if (!r) return { sent: false, channel: 'none', applicable: false };
     const cancelToken = cancelTokenFor ? cancelTokenFor(r.id) : null;
     const notice = customerNoticeFor(event, config, { publicUrl, cancelToken });
-    return deliver(r, notice);
+    if (!notice) return { sent: false, channel: 'none', applicable: false };
+    return deliver(r, notice, { retryKey });
   }
 
-  async function sendReminder(reservation) {
+  async function sendReminder(reservation, { retryKey = null } = {}) {
     const cancelToken = cancelTokenFor ? cancelTokenFor(reservation.id) : null;
     const notice = customerNoticeFor({ type: 'reminder', reservation }, config, { publicUrl, cancelToken });
-    return deliver(reservation, notice);
+    if (!notice) return { sent: false, channel: 'none', applicable: false };
+    return deliver(reservation, notice, { retryKey });
   }
 
-  return { notifyEvent, sendReminder };
+  return { notifyEvent, sendReminder, channelFor };
 }
 
 module.exports = { customerNoticeFor, createCustomerNotifier, formatWhen, formatTotal, formatCancelDeadline };

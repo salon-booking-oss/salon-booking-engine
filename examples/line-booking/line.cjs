@@ -30,11 +30,13 @@ function createLine({ loginChannelId = '', channelAccessToken = '', fetchImpl = 
     return { userId: body.sub, name: typeof body.name === 'string' ? body.name : null };
   }
 
-  async function push(userId, text) {
+  async function push(userId, text, { retryKey = null } = {}) {
     if (!channelAccessToken || !userId) return false;
+    const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + channelAccessToken };
+    if (retryKey) headers['X-Line-Retry-Key'] = String(retryKey);
     const res = await fetchImpl(PUSH_URL, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + channelAccessToken },
+      headers,
       body: JSON.stringify({ to: userId, messages: [{ type: 'text', text: text.slice(0, 5000) }] })
     });
     if (!res.ok) { log.error('LINE push failed', res.status); return false; }

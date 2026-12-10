@@ -18,7 +18,7 @@
 const crypto = require('node:crypto');
 const { fail } = require('./errors.cjs');
 const T = require('./time.cjs');
-const { normalizeConfig, normalizeSpecialDays } = require('./config.cjs');
+const { normalizeConfig, normalizeSpecialDays, dayHours } = require('./config.cjs');
 const { createEvaluator } = require('./evaluate.cjs');
 
 const order = v => Array.isArray(v) ? v.map(order) : v && typeof v === 'object' ?
@@ -84,6 +84,8 @@ function createBookingService({
   const dayPath = date => 'days/' + date;
   const resPath = id => 'reservations/' + id;
   const opPath = id => 'operations/' + id;
+  const limitPath = date => 'limits/' + date;
+  const hashKey = value => crypto.createHash('sha256').update(value).digest('hex').slice(0, 24);
   const SETTINGS = 'settings/specialDays';
   const customerPath = id => 'customers/' + id;
 
@@ -178,6 +180,26 @@ function createBookingService({
         start = evaluation.scheduling.start; end = evaluation.scheduling.end;
         if (end.date > T.addDays(start.date, 1)) fail('duration_too_long');
       }
+      let nextLimits = null;
+      const todayDate = snapshot.now.date;
+      if (actor.kind === 'customer' && content.kind === 'reservation') {
+        const dl = config.booking.dailyLimits;
+        const limDoc = await tx.get(limitPath(todayDate));
+        const base = limDoc.exists ? limDoc.data : { date: todayDate, total: 0, phones: {}, emails: {} };
+        const phones = { ...(base.phones || {}) };
+        const emails = { ...(base.emails || {}) };
+        const total = base.total || 0;
+        const normPhone = String(customer.phone || '').normalize('NFKC').replace(/\D/g, '');
+        const phoneKey = hashKey('phone:' + normPhone);
+        const normEmail = customer.email ? String(customer.email).trim().toLowerCase() : null;
+        const emailKey = normEmail ? hashKey('email:' + normEmail) : null;
+        if (dl.perPhone > 0 && (phones[phoneKey] || 0) >= dl.perPhone) return { ok: false, code: 'daily_limit_reached', limit: 'phone' };
+        if (emailKey && dl.perEmail > 0 && (emails[emailKey] || 0) >= dl.perEmail) return { ok: false, code: 'daily_limit_reached', limit: 'email' };
+        if (dl.total > 0 && total >= dl.total) return { ok: false, code: 'daily_limit_reached', limit: 'total' };
+        phones[phoneKey] = (phones[phoneKey] || 0) + 1;
+        if (emailKey) emails[emailKey] = (emails[emailKey] || 0) + 1;
+        nextLimits = { date: todayDate, total: total + 1, phones, emails };
+      }
       const approval = config.booking.approval;
       const startAbs = T.absolute(start.date, start.time), nowAbs = T.absolute(snapshot.now.date, snapshot.now.time);
       const needsApproval = content.kind === 'reservation' && actor.kind === 'customer' && approval.enabled && startAbs - nowAbs > approval.autoConfirmMinutesBefore;
@@ -190,15 +212,18 @@ function createBookingService({
         approvalDeadline: needsApproval ? { date: T.addDays(start.date, Math.floor((T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) / 1440)), time: T.toTime(T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) } : null,
         warnings: evaluation ? evaluation.warnings : [], scheduledAt: nowIso, createdAt: nowIso, updatedAt: nowIso, requestId
       };
+      let karteWrite = null;
       if (config.features.karte && customer) {
         // Same transaction as the booking: the カルテ never misses a booking and never gets a phantom one.
         const customerId = customerKeyOf(customer);
         const cur = await tx.get(customerPath(customerId));
         const base = cur.exists ? cur.data : { id: customerId, revision: 0, createdAt: isoNow(), notes: [], reservationIds: [] };
         reservation.customerId = customerId;
-        tx.set(customerPath(customerId), { ...base, name: customer.name, phone: customer.phone, email: customer.email || base.email || null,
-          lineUserId: customer.lineUserId || base.lineUserId || null, revision: (base.revision || 0) + 1, reservationIds: [...base.reservationIds, id].slice(-500), updatedAt: isoNow() });
+        karteWrite = { path: customerPath(customerId), data: { ...base, name: customer.name, phone: customer.phone, email: customer.email || base.email || null,
+          lineUserId: customer.lineUserId || base.lineUserId || null, revision: (base.revision || 0) + 1, reservationIds: [...base.reservationIds, id].slice(-500), updatedAt: isoNow() } };
       }
+      if (nextLimits) tx.set(limitPath(todayDate), nextLimits);
+      if (karteWrite) tx.set(karteWrite.path, karteWrite.data);
       tx.set(resPath(id), reservation);
       writeDays(tx, days, id, null, occupancyItem(reservation));
       const result = { ok: true, reservation: view(reservation, actor), cancelToken: actor.kind === 'customer' ? tokenFor(id) : null };
@@ -368,16 +393,18 @@ function createBookingService({
     return claimed;
   }
 
-  // Records whether a claimed reminder succeeded (sentAt) or failed (error). Never increments revision.
-  async function recordReminderResult(reservationId, { forKey, sent = false, error = null } = {}) {
+  // Records whether a claimed reminder succeeded (sentAt), failed (error), or was skipped (skippedAt). Never increments revision.
+  async function recordReminderResult(reservationId, { forKey, sent = false, skipped = false, error = null } = {}) {
     return store.runTransaction(async tx => {
       const cur = await tx.get(resPath(String(reservationId)));
       if (!cur.exists) return null;
       const r = cur.data;
       if (!r.reminder || (forKey && r.reminder.for !== forKey)) return null;
       const reminder = sent
-        ? { ...r.reminder, sentAt: isoNow() }
-        : { ...r.reminder, error: String(error || 'send_failed').slice(0, 500) };
+        ? { for: r.reminder.for, claimedAt: r.reminder.claimedAt, sentAt: isoNow() }
+        : skipped
+          ? { for: r.reminder.for, claimedAt: r.reminder.claimedAt, skippedAt: isoNow() }
+          : { ...r.reminder, error: String(error || 'send_failed').slice(0, 500) };
       const next = { ...r, reminder };
       tx.set(resPath(r.id), next);
       return next;
@@ -412,6 +439,18 @@ function createBookingService({
     return (await store.list('reservations/')).map(x => x.data)
       .filter(r => r.start.date >= from && r.start.date <= to && (includeInactive || ACTIVE.includes(r.status)))
       .sort((a, b) => (a.start.date + a.start.time < b.start.date + b.start.time ? -1 : 1));
+  }
+
+  // Business hours for a date range (store only): merges weekly hours, closedRules, config specialDays and saved specialDays.
+  async function listBusinessDays({ from, to }, actorInput) {
+    const actor = actorOf(actorInput);
+    if (actor.kind !== 'store') fail('unauthorized_store_operation');
+    if (!T.isDate(from) || !T.isDate(to) || to < from || T.dayNumber(to) - T.dayNumber(from) > 90) fail('invalid_range');
+    const settings = await store.get(SETTINGS);
+    const specialDays = settings.exists ? settings.data.days : {};
+    const out = {};
+    for (let d = from; d <= to; d = T.addDays(d, 1)) out[d] = dayHours(config, d, specialDays);
+    return out;
   }
 
   // 臨時休業・臨時営業. value: {closed:true} | {open, close} | null (remove).
@@ -494,7 +533,7 @@ function createBookingService({
 
   return Object.freeze({ config, evaluator, listMenus: evaluator.listMenus, create, reschedule, cancel, approve, reject,
     autoConfirmDue, claimDueReminders, recordReminderResult, cancelTokenFor: tokenFor,
-    availability, getReservation, listReservations, setSpecialDay,
+    availability, getReservation, listReservations, listBusinessDays, setSpecialDay,
     searchCustomers, getCustomer, addCustomerNote, setCustomerProfileNote });
 }
 

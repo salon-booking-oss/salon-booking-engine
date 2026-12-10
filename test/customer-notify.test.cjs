@@ -575,7 +575,7 @@ test('POST /api/cron/run-scheduled: requires SCHEDULER_TOKEN (32+ chars, separat
   s.setNow('2026-12-09T10:00:00Z');
   const res = await s.call('/api/cron/run-scheduled', { method: 'POST', headers: schedHdr });
   assert.equal(res.status, 200);
-  assert.deepEqual(res.body, { autoConfirmed: 1, remindersSent: 1, remindersFailed: 1 });
+  assert.deepEqual(res.body, { autoConfirmed: 1, remindersSent: 1, remindersFailed: 1, notificationsRetried: 0, notificationsUnresolved: 0 });
 
   // Successful booking received reminder; failed booking has reminder.error stored
   assert.ok(mail.sent.some(m => m.to === 'ok@example.invalid' && m.subject.includes('明日のご予約のお知らせ')));
