@@ -62,24 +62,17 @@ function normalizeConfig(input) {
   if (!isInt(booking.customerStartIntervalMinutes, 1) || booking.customerStartIntervalMinutes % slot !== 0) {
     fail('invalid_config', 'booking.customerStartIntervalMinutes must be a multiple of slotMinutes');
   }
-  if (!isInt(booking.capacity, 1)) fail('invalid_config', 'booking.capacity must be >= 1');
-  if (!isInt(booking.maxDaysAhead, 0)) fail('invalid_config', 'booking.maxDaysAhead must be >= 0');
-  if (!isInt(booking.customerCancelMinutesBefore, 0)) fail('invalid_config', 'booking.customerCancelMinutesBefore must be >= 0');
-  if (typeof booking.sameDay.enabled !== 'boolean' || !isInt(booking.sameDay.leadMinutes, 0)) fail('invalid_config', 'booking.sameDay');
-  if (typeof booking.approval.enabled !== 'boolean' || !isInt(booking.approval.autoConfirmMinutesBefore, 0)) fail('invalid_config', 'booking.approval');
+  if (!isInt(booking.capacity, 1)) fail('invalid_config', 'booking.capacity は1以上の整数にしてください');
+  if (!isInt(booking.maxDaysAhead, 0)) fail('invalid_config', '予約できる先の上限（booking.maxDaysAhead）は0以上の整数にしてください');
+  if (!isInt(booking.customerCancelMinutesBefore, 0)) fail('invalid_config', 'お客様のキャンセル期限（booking.customerCancelMinutesBefore）は0以上の整数にしてください');
+  if (typeof booking.sameDay.enabled !== 'boolean' || !isInt(booking.sameDay.leadMinutes, 0)) fail('invalid_config', '当日予約の設定（booking.sameDay）を確認してください（enabled は true/false、leadMinutes は0以上の整数）');
+  if (typeof booking.approval.enabled !== 'boolean' || !isInt(booking.approval.autoConfirmMinutesBefore, 0)) fail('invalid_config', '予約の承認制（booking.approval）を確認してください');
 
   const bh = input.businessHours || {};
   if (!isObj(bh.weekly)) fail('invalid_config', 'businessHours.weekly is required');
-  const weekly = Object.fromEntries(T.WEEKDAYS.map(d => {
-    if (!(d in bh.weekly)) fail('invalid_config', `businessHours.weekly.${d} がありません（定休日は null）`);
-    return [d, hours(bh.weekly[d], 'businessHours.weekly.' + d)];
-  }));
-  const closedRules = (bh.closedRules || []).map((r, i) => {
-    if (!isObj(r) || !T.WEEKDAYS.includes(r.weekday) || !Array.isArray(r.weeksOfMonth) || !r.weeksOfMonth.every(n => isInt(n, 1) && n <= 5)) {
-      fail('invalid_config', `businessHours.closedRules[${i}]: {weekday:"sun", weeksOfMonth:[1,3]}`);
-    }
-    return { weekday: r.weekday, weeksOfMonth: [...r.weeksOfMonth] };
-  });
+  const weekly = normalizeWeekly(bh.weekly, 'businessHours.weekly');
+  const closedRules = normalizeClosedRules(bh.closedRules || [], 'businessHours.closedRules');
+  const schedule = normalizeBusinessHoursSchedule(bh.schedule || []);
   const specialDays = normalizeSpecialDays(bh.specialDays || {});
 
   if (!Array.isArray(input.menus) || !input.menus.length) fail('invalid_config', 'menus must be a non-empty array');
@@ -273,7 +266,221 @@ function normalizeConfig(input) {
   const calEndMin = calEnd === '24:00' ? 1440 : T.toMinutes(calEnd);
   if (calEndMin <= T.toMinutes(calStart)) fail('invalid_config', 'admin.calendarEnd は admin.calendarStart より後の時刻にしてください');
   const admin = Object.freeze({ calendarStart: calStart, calendarEnd: calEnd });
-  return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, specialDays }, menus, coupons, rules, features, site, ai, notify, admin });
+  return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, schedule, specialDays }, menus, coupons, rules, features, site, ai, notify, admin });
+}
+
+function normalizeWeekly(weeklyIn, where = 'businessHours.weekly') {
+  if (!isObj(weeklyIn)) fail('invalid_config', where + ' はオブジェクトで指定してください');
+  return Object.fromEntries(T.WEEKDAYS.map(d => {
+    if (!(d in weeklyIn)) fail('invalid_config', `${where}.${d} がありません（定休日は null）`);
+    return [d, hours(weeklyIn[d], where + '.' + d)];
+  }));
+}
+
+function normalizeClosedRules(rulesIn, where = 'businessHours.closedRules') {
+  if (!Array.isArray(rulesIn)) fail('invalid_config', where + ' は配列で指定してください');
+  return rulesIn.map((r, i) => {
+    if (!isObj(r) || !T.WEEKDAYS.includes(r.weekday) || !Array.isArray(r.weeksOfMonth) || !r.weeksOfMonth.every(n => isInt(n, 1) && n <= 5)) {
+      fail('invalid_config', `${where}[${i}]: {weekday:"sun", weeksOfMonth:[1,3]}`);
+    }
+    return { weekday: r.weekday, weeksOfMonth: [...new Set(r.weeksOfMonth)].sort((a, b) => a - b) };
+  });
+}
+
+// Scheduled changes to weekly hours / closedRules: [{ from: "YYYY-MM-DD", weekly, closedRules }] sorted ascending by from.
+function normalizeBusinessHoursSchedule(input) {
+  if (input === undefined || input === null) return [];
+  if (!Array.isArray(input)) fail('invalid_config', 'businessHoursSchedule は配列で指定してください');
+  const seen = new Set();
+  const out = input.map((entry, i) => {
+    const where = `businessHoursSchedule[${i}]`;
+    if (!isObj(entry)) fail('invalid_config', where + ' はオブジェクトで指定してください');
+    for (const k of Object.keys(entry)) {
+      if (!['from', 'weekly', 'closedRules'].includes(k)) fail('invalid_config', `${where}.${k} は使えません（from / weekly / closedRules）`);
+    }
+    if (!T.isDate(entry.from)) fail('invalid_config', `${where}.from は "YYYY-MM-DD" 形式で指定してください`);
+    if (seen.has(entry.from)) fail('invalid_config', `適用開始日 ${entry.from} が重複しています`);
+    seen.add(entry.from);
+    return {
+      from: entry.from,
+      weekly: normalizeWeekly(entry.weekly, where + '.weekly'),
+      closedRules: normalizeClosedRules(entry.closedRules || [], where + '.closedRules')
+    };
+  });
+  out.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
+  return out;
+}
+
+const ALLOWED_OVERRIDE_TOP = ['booking', 'notify', 'features', 'businessHoursSchedule'];
+const ALLOWED_OVERRIDE_BOOKING = ['sameDay', 'customerCancelMinutesBefore', 'maxDaysAhead', 'approval', 'dailyLimits'];
+const ALLOWED_OVERRIDE_NOTIFY = ['owner', 'customer', 'reminder'];
+const ALLOWED_OVERRIDE_FEATURES = ['aiReception'];
+
+// Validates and normalizes store overrides (settings/overrides.values) so only allowed editable keys are stored.
+function normalizeOverrides(input) {
+  if (input === undefined || input === null) return {};
+  if (!isObj(input)) fail('invalid_config', '設定の上書き値はオブジェクトで指定してください');
+  for (const k of Object.keys(input)) {
+    if (!ALLOWED_OVERRIDE_TOP.includes(k)) fail('invalid_config', `この項目（${k}）は画面から変更できません`);
+  }
+  const out = {};
+  if (input.booking !== undefined) {
+    if (!isObj(input.booking)) fail('invalid_config', 'booking はオブジェクトで指定してください');
+    for (const k of Object.keys(input.booking)) {
+      if (!ALLOWED_OVERRIDE_BOOKING.includes(k)) fail('invalid_config', `この項目（booking.${k}）は画面から変更できません`);
+    }
+    const b = {};
+    if (input.booking.sameDay !== undefined) {
+      const sd = input.booking.sameDay;
+      if (!isObj(sd)) fail('invalid_config', '当日予約の設定はオブジェクトで指定してください');
+      for (const k of Object.keys(sd)) if (!['enabled', 'leadMinutes'].includes(k)) fail('invalid_config', `booking.sameDay.${k} は使えません`);
+      const next = {};
+      if (sd.enabled !== undefined) {
+        if (typeof sd.enabled !== 'boolean') fail('invalid_config', '当日予約の受付（enabled）は true か false で指定してください');
+        next.enabled = sd.enabled;
+      }
+      if (sd.leadMinutes !== undefined) {
+        if (!isInt(sd.leadMinutes, 0)) fail('invalid_config', '当日予約の締切（leadMinutes）は0以上の整数（分）で指定してください');
+        next.leadMinutes = sd.leadMinutes;
+      }
+      if (Object.keys(next).length) b.sameDay = next;
+    }
+    if (input.booking.customerCancelMinutesBefore !== undefined) {
+      if (!isInt(input.booking.customerCancelMinutesBefore, 0)) fail('invalid_config', 'お客様のキャンセル期限は0以上の整数（分）で指定してください');
+      b.customerCancelMinutesBefore = input.booking.customerCancelMinutesBefore;
+    }
+    if (input.booking.maxDaysAhead !== undefined) {
+      if (!isInt(input.booking.maxDaysAhead, 0) || input.booking.maxDaysAhead > 3650) fail('invalid_config', '予約できる先の上限は0〜3650日の整数で指定してください');
+      b.maxDaysAhead = input.booking.maxDaysAhead;
+    }
+    if (input.booking.approval !== undefined) {
+      const ap = input.booking.approval;
+      if (!isObj(ap)) fail('invalid_config', '予約の承認制はオブジェクトで指定してください');
+      for (const k of Object.keys(ap)) if (k !== 'enabled') fail('invalid_config', `booking.approval.${k} は画面から変更できません`);
+      if (ap.enabled !== undefined) {
+        if (typeof ap.enabled !== 'boolean') fail('invalid_config', '予約の承認制（enabled）は true か false で指定してください');
+        b.approval = { enabled: ap.enabled };
+      }
+    }
+    if (input.booking.dailyLimits !== undefined) {
+      const dl = input.booking.dailyLimits;
+      if (!isObj(dl)) fail('invalid_config', '1日の予約上限はオブジェクトで指定してください');
+      for (const k of Object.keys(dl)) if (!['perPhone', 'perEmail', 'total'].includes(k)) fail('invalid_config', `booking.dailyLimits.${k} は使えません`);
+      const next = {};
+      for (const k of ['perPhone', 'perEmail', 'total']) {
+        if (dl[k] !== undefined) {
+          if (!isInt(dl[k], 0)) fail('invalid_config', `1日の予約上限（${k}）は0以上の整数にしてください（0は上限なし）`);
+          next[k] = dl[k];
+        }
+      }
+      if (Object.keys(next).length) b.dailyLimits = next;
+    }
+    if (Object.keys(b).length) out.booking = b;
+  }
+  if (input.notify !== undefined) {
+    if (!isObj(input.notify)) fail('invalid_config', 'notify はオブジェクトで指定してください');
+    for (const k of Object.keys(input.notify)) {
+      if (!ALLOWED_OVERRIDE_NOTIFY.includes(k)) fail('invalid_config', `この項目（notify.${k}）は画面から変更できません`);
+    }
+    const n = {};
+    if (input.notify.owner !== undefined) {
+      if (!['email', 'line', 'none'].includes(input.notify.owner)) fail('invalid_config', '店主への通知（notify.owner）は email / line / none のどれかにしてください');
+      n.owner = input.notify.owner;
+    }
+    if (input.notify.customer !== undefined) {
+      const c = input.notify.customer;
+      if (!isObj(c)) fail('invalid_config', 'お客様への通知はオブジェクトで指定してください');
+      for (const k of Object.keys(c)) if (!['line', 'email'].includes(k)) fail('invalid_config', `notify.customer.${k} は使えません`);
+      const next = {};
+      if (c.line !== undefined) {
+        if (typeof c.line !== 'boolean') fail('invalid_config', 'お客様へのLINE通知は true か false で指定してください');
+        next.line = c.line;
+      }
+      if (c.email !== undefined) {
+        if (typeof c.email !== 'boolean') fail('invalid_config', 'お客様へのメール通知は true か false で指定してください');
+        next.email = c.email;
+      }
+      if (Object.keys(next).length) n.customer = next;
+    }
+    if (input.notify.reminder !== undefined) {
+      const r = input.notify.reminder;
+      if (!isObj(r)) fail('invalid_config', '前日リマインドの設定はオブジェクトで指定してください');
+      for (const k of Object.keys(r)) if (!['enabled', 'time'].includes(k)) fail('invalid_config', `notify.reminder.${k} は画面から変更できません`);
+      const next = {};
+      if (r.enabled !== undefined) {
+        if (typeof r.enabled !== 'boolean') fail('invalid_config', '前日リマインド（enabled）は true か false で指定してください');
+        next.enabled = r.enabled;
+      }
+      if (r.time !== undefined) {
+        if (!T.isTime(r.time)) fail('invalid_config', '前日リマインドの時刻は "00:00"〜"23:59" の "HH:MM" 形式で指定してください');
+        next.time = r.time;
+      }
+      if (Object.keys(next).length) n.reminder = next;
+    }
+    if (Object.keys(n).length) out.notify = n;
+  }
+  if (input.features !== undefined) {
+    if (!isObj(input.features)) fail('invalid_config', 'features はオブジェクトで指定してください');
+    for (const k of Object.keys(input.features)) {
+      if (!ALLOWED_OVERRIDE_FEATURES.includes(k)) fail('invalid_config', `この項目（features.${k}）は画面から変更できません`);
+    }
+    if (input.features.aiReception !== undefined) {
+      if (typeof input.features.aiReception !== 'boolean') fail('invalid_config', 'AI受付（features.aiReception）は true か false で指定してください');
+      out.features = { aiReception: input.features.aiReception };
+    }
+  }
+  if (input.businessHoursSchedule !== undefined) {
+    const sched = normalizeBusinessHoursSchedule(input.businessHoursSchedule);
+    if (sched.length) out.businessHoursSchedule = sched;
+  }
+  return out;
+}
+
+// Applies validated overrides onto raw config.json and runs the full normalizeConfig validation.
+function applyConfigOverrides(rawConfig, overrideValues) {
+  const ov = normalizeOverrides(overrideValues);
+  if (!Object.keys(ov).length) return normalizeConfig(rawConfig);
+  const merged = {
+    ...rawConfig,
+    booking: {
+      ...(rawConfig.booking || {}),
+      ...(ov.booking ? {
+        ...(ov.booking.customerCancelMinutesBefore !== undefined ? { customerCancelMinutesBefore: ov.booking.customerCancelMinutesBefore } : {}),
+        ...(ov.booking.maxDaysAhead !== undefined ? { maxDaysAhead: ov.booking.maxDaysAhead } : {}),
+        ...(ov.booking.sameDay ? { sameDay: { ...(rawConfig.booking?.sameDay || {}), ...ov.booking.sameDay } } : {}),
+        ...(ov.booking.approval ? { approval: { ...(rawConfig.booking?.approval || {}), ...ov.booking.approval } } : {}),
+        ...(ov.booking.dailyLimits ? { dailyLimits: { ...(rawConfig.booking?.dailyLimits || {}), ...ov.booking.dailyLimits } } : {})
+      } : {})
+    },
+    notify: {
+      ...(rawConfig.notify || {}),
+      ...(ov.notify ? {
+        ...(ov.notify.owner !== undefined ? { owner: ov.notify.owner } : {}),
+        ...(ov.notify.customer ? { customer: { ...(rawConfig.notify?.customer || {}), ...ov.notify.customer } } : {}),
+        ...(ov.notify.reminder ? { reminder: { ...(rawConfig.notify?.reminder || {}), ...ov.notify.reminder } } : {})
+      } : {})
+    },
+    features: {
+      ...(rawConfig.features || {}),
+      ...(ov.features || {})
+    },
+    businessHours: {
+      ...(rawConfig.businessHours || {}),
+      ...(ov.businessHoursSchedule ? { schedule: ov.businessHoursSchedule } : {})
+    }
+  };
+  return normalizeConfig(merged);
+}
+
+// Returns the effective { weekly, closedRules } for `date`, honoring businessHours.schedule (latest entry with from <= date).
+function businessHoursForDate(config, date) {
+  const schedule = config.businessHours.schedule || [];
+  let active = null;
+  for (const entry of schedule) {
+    if (entry.from <= date) active = entry;
+    else break;
+  }
+  return active || config.businessHours;
 }
 
 // Homepage text (features.homepage). Plain text only: the page escapes everything, so no HTML here.
@@ -334,13 +541,17 @@ function normalizeSpecialDays(input) {
 function dayHours(config, date, extraSpecialDays = {}) {
   const special = extraSpecialDays[date] || config.businessHours.specialDays[date];
   if (special) return special.closed ? { closed: true, open: null, close: null, reason: 'special_closed' } : { closed: false, open: special.open, close: special.close, lastStart: special.lastStart || null, reason: 'special_open' };
+  const bh = businessHoursForDate(config, date);
   const wd = T.weekday(date);
-  const base = config.businessHours.weekly[wd];
+  const base = bh.weekly[wd];
   if (!base) return { closed: true, open: null, close: null, reason: 'regular_holiday' };
-  if (config.businessHours.closedRules.some(r => r.weekday === wd && r.weeksOfMonth.includes(T.weekOfMonth(date)))) {
+  if (bh.closedRules.some(r => r.weekday === wd && r.weeksOfMonth.includes(T.weekOfMonth(date)))) {
     return { closed: true, open: null, close: null, reason: 'regular_holiday' };
   }
   return { closed: false, open: base.open, close: base.close, lastStart: base.lastStart || null, reason: null };
 }
 
-module.exports = { normalizeConfig, normalizeSpecialDays, dayHours, DEFAULT_BOOKING };
+module.exports = {
+  normalizeConfig, normalizeSpecialDays, normalizeBusinessHoursSchedule, normalizeOverrides,
+  applyConfigOverrides, businessHoursForDate, dayHours, DEFAULT_BOOKING
+};

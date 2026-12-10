@@ -18,7 +18,7 @@
 const crypto = require('node:crypto');
 const { fail } = require('./errors.cjs');
 const T = require('./time.cjs');
-const { normalizeConfig, normalizeSpecialDays, dayHours } = require('./config.cjs');
+const { normalizeConfig, normalizeSpecialDays, normalizeBusinessHoursSchedule, normalizeOverrides, applyConfigOverrides, businessHoursForDate, dayHours } = require('./config.cjs');
 const { createEvaluator } = require('./evaluate.cjs');
 
 const order = v => Array.isArray(v) ? v.map(order) : v && typeof v === 'object' ?
@@ -100,18 +100,35 @@ function createBookingService({
   const limitPath = date => 'limits/' + date;
   const hashKey = value => crypto.createHash('sha256').update(value).digest('hex').slice(0, 24);
   const SETTINGS = 'settings/specialDays';
+  const OVERRIDES = 'settings/overrides';
   const customerPath = id => 'customers/' + id;
   const lineLinkPath = lineLinkPathOf;
   const normName = s => String(s || '').normalize('NFKC').replace(/\s+/g, '');
   const normPhone = s => String(s || '').normalize('NFKC').replace(/[-\s()]/g, '');
 
-  // Reads (inside tx) the occupancy around `date` and returns the evaluation snapshot.
+  // Effective config = config.json + settings/overrides (single-entry cache keyed by canonical values).
+  let cachedOvKey = '';
+  let cachedOvRes = { effConfig: config, effEvaluator: evaluator };
+  function resolveEffective(overrideDoc) {
+    const vals = overrideDoc && overrideDoc.exists && overrideDoc.data && overrideDoc.data.values ? overrideDoc.data.values : null;
+    if (!vals || !Object.keys(vals).length) return { effConfig: config, effEvaluator: evaluator };
+    const key = canonical(vals);
+    if (key === cachedOvKey) return cachedOvRes;
+    const effConfig = applyConfigOverrides(rawConfig, vals);
+    const effEvaluator = createEvaluator(effConfig);
+    cachedOvKey = key;
+    cachedOvRes = { effConfig, effEvaluator };
+    return cachedOvRes;
+  }
+
+  // Reads (inside tx) the occupancy around `date`, specialDays, and overrides so stale settings can never book.
   async function readDays(tx, date) {
     const dates = [T.addDays(date, -1), date, T.addDays(date, 1)];
-    const [prev, cur, next, settings] = await tx.getAll([...dates.map(dayPath), SETTINGS]);
+    const [prev, cur, next, settings, overrides] = await tx.getAll([...dates.map(dayPath), SETTINGS, OVERRIDES]);
     const days = Object.fromEntries([prev, cur, next].map((d, i) => [dates[i], d.exists ? d.data.items : []]));
     const occupancy = Object.values(days).flat().filter((r, i, all) => all.findIndex(x => x.id === r.id) === i);
-    return { days, snapshot: { now: clock(), occupancy, specialDays: settings.exists ? settings.data.days : {} } };
+    const { effConfig, effEvaluator } = resolveEffective(overrides);
+    return { days, snapshot: { now: clock(), occupancy, specialDays: settings.exists ? settings.data.days : {} }, effConfig, effEvaluator };
   }
   function datesOf(start, end) {
     const out = [];
@@ -236,13 +253,13 @@ function createBookingService({
       const r = await receipt(tx, requestId, 'create', content);
       if (r.replay) return { ...r.replay, replayed: true };
       if (!T.isDate(content.date)) return { ok: false, code: 'not_bookable', evaluation: null, reason: 'invalid_date' };
-      const { days, snapshot } = await readDays(tx, content.date);
+      const { days, snapshot, effConfig, effEvaluator } = await readDays(tx, content.date);
       let start, end, evaluation = null;
       if (content.kind === 'block') {
         if (!T.isDate(content.date) || !T.isTime(content.time) || !T.isTime(content.endTime) || content.endTime <= content.time) fail('invalid_block');
         start = { date: content.date, time: content.time }; end = { date: content.date, time: content.endTime };
       } else {
-        evaluation = evaluator.evaluate({ menuIds: content.menuIds, variants: content.variants, couponId: content.couponId, date: content.date, time: content.time,
+        evaluation = effEvaluator.evaluate({ menuIds: content.menuIds, variants: content.variants, couponId: content.couponId, date: content.date, time: content.time,
           durationOverrideMinutes: content.durationOverrideMinutes, force: content.force }, snapshot, actor.kind);
         if (!evaluation.bookable) {
           const result = evaluationFailure(evaluation);
@@ -254,7 +271,7 @@ function createBookingService({
       let nextLimits = null;
       const todayDate = snapshot.now.date;
       if (actor.kind === 'customer' && content.kind === 'reservation') {
-        const dl = config.booking.dailyLimits;
+        const dl = effConfig.booking.dailyLimits;
         const limDoc = await tx.get(limitPath(todayDate));
         const base = limDoc.exists ? limDoc.data : { date: todayDate, total: 0, phones: {}, emails: {} };
         const phones = { ...(base.phones || {}) };
@@ -271,7 +288,7 @@ function createBookingService({
         if (emailKey) emails[emailKey] = (emails[emailKey] || 0) + 1;
         nextLimits = { date: todayDate, total: total + 1, phones, emails };
       }
-      const approval = config.booking.approval;
+      const approval = effConfig.booking.approval;
       const startAbs = T.absolute(start.date, start.time), nowAbs = T.absolute(snapshot.now.date, snapshot.now.time);
       const needsApproval = content.kind === 'reservation' && actor.kind === 'customer' && approval.enabled && startAbs - nowAbs > approval.autoConfirmMinutesBefore;
       const nowIso = isoNow();
@@ -344,12 +361,12 @@ function createBookingService({
       const old = cur.data;
       if (!ACTIVE.includes(old.status) || old.kind !== 'reservation') fail('reservation_not_active');
       if (old.revision !== content.expectedRevision) return { ok: false, code: 'revision_conflict', currentRevision: old.revision };
-      const { days: newDays, snapshot } = await readDays(tx, content.date);
+      const { days: newDays, snapshot, effEvaluator } = await readDays(tx, content.date);
       const oldRead = await tx.getAll([T.addDays(old.start.date, -1), old.start.date, old.end.date].map(dayPath));
       const days = { ...newDays };
       [T.addDays(old.start.date, -1), old.start.date, old.end.date].forEach((d, i) => { if (!(d in days)) days[d] = oldRead[i].exists ? oldRead[i].data.items : []; });
       const nextCouponId = hasCouponField ? content.couponId : (old.couponId || null);
-      const evaluation = evaluator.evaluate({ menuIds: content.menuIds || old.menuIds, variants: content.variants || old.variants, couponId: nextCouponId, date: content.date, time: content.time,
+      const evaluation = effEvaluator.evaluate({ menuIds: content.menuIds || old.menuIds, variants: content.variants || old.variants, couponId: nextCouponId, date: content.date, time: content.time,
         excludeReservationId: old.id, durationOverrideMinutes: content.durationOverrideMinutes, force: content.force }, snapshot, 'store');
       if (!evaluation.bookable) return evaluationFailure(evaluation);
       const nowIso = isoNow();
@@ -388,7 +405,7 @@ function createBookingService({
       events.length = 0;
       const r = await receipt(tx, requestId, kind, content);
       if (r.replay) return { ...r.replay, replayed: true };
-      const cur = await tx.get(resPath(String(content.reservationId)));
+      const [cur, ovDoc] = await tx.getAll([resPath(String(content.reservationId)), OVERRIDES]);
       if (!cur.exists) fail(actor.kind === 'customer' ? 'forbidden' : 'reservation_not_found');
       const old = cur.data;
       if (actor.kind === 'customer') {
@@ -403,7 +420,8 @@ function createBookingService({
       const allowed = { cancel: ACTIVE, approve: ['pending'], reject: ['pending'] }[kind];
       if (!allowed.includes(old.status)) return { ok: false, code: 'invalid_status', status: old.status };
       if (actor.kind === 'customer') {
-        const limit = config.booking.customerCancelMinutesBefore ?? 0, c = clock();
+        const { effConfig } = resolveEffective(ovDoc);
+        const limit = effConfig.booking.customerCancelMinutesBefore ?? 0, c = clock();
         if (T.absolute(old.start.date, old.start.time) - T.absolute(c.date, c.time) < limit) return { ok: false, code: 'cancel_deadline_passed' };
       }
       const status = { cancel: 'cancelled', approve: 'confirmed', reject: 'rejected' }[kind];
@@ -454,7 +472,8 @@ function createBookingService({
   // Claims confirmed reservations due for a reminder (config.notify.reminder).
   // Writes reminder: { for, claimedAt } inside a transaction before sending, without incrementing revision.
   async function claimDueReminders() {
-    const rem = config.notify.reminder;
+    const { effConfig } = resolveEffective(await store.get(OVERRIDES));
+    const rem = effConfig.notify.reminder;
     if (!rem || !rem.enabled) return [];
     const c = clock();
     if (c.time < rem.time) return [];
@@ -514,11 +533,15 @@ function createBookingService({
     const actor = actorOf(actorInput);
     if (!T.isDate(startDate) || !Number.isSafeInteger(days) || days < 1 || days > 31) fail('invalid_range');
     const dates = Array.from({ length: days + 2 }, (_, i) => T.addDays(startDate, i - 1));
-    const docs = await Promise.all(dates.map(d => store.get(dayPath(d))));
-    const settings = await store.get(SETTINGS);
+    const [docs, settings, overrides] = await Promise.all([
+      Promise.all(dates.map(d => store.get(dayPath(d)))),
+      store.get(SETTINGS),
+      store.get(OVERRIDES)
+    ]);
     const occupancy = docs.flatMap(d => d.exists ? d.data.items : []).filter((r, i, all) => all.findIndex(x => x.id === r.id) === i && r.id !== excludeReservationId);
     const snapshot = { now: clock(), occupancy, specialDays: settings.exists ? settings.data.days : {} };
-    return evaluator.evaluateDays({ menuIds, variants, couponId, startDate }, snapshot, days, actor.kind);
+    const { effEvaluator } = resolveEffective(overrides);
+    return effEvaluator.evaluateDays({ menuIds, variants, couponId, startDate }, snapshot, days, actor.kind);
   }
 
   async function getReservation(id, actorInput, cancelToken) {
@@ -543,10 +566,11 @@ function createBookingService({
     const actor = actorOf(actorInput);
     if (actor.kind !== 'store') fail('unauthorized_store_operation');
     if (!T.isDate(from) || !T.isDate(to) || to < from || T.dayNumber(to) - T.dayNumber(from) > 90) fail('invalid_range');
-    const settings = await store.get(SETTINGS);
+    const [settings, overrides] = await Promise.all([store.get(SETTINGS), store.get(OVERRIDES)]);
+    const { effConfig } = resolveEffective(overrides);
     const specialDays = settings.exists ? settings.data.days : {};
     const out = {};
-    for (let d = from; d <= to; d = T.addDays(d, 1)) out[d] = dayHours(config, d, specialDays);
+    for (let d = from; d <= to; d = T.addDays(d, 1)) out[d] = dayHours(effConfig, d, specialDays);
     return out;
   }
 
@@ -586,9 +610,10 @@ function createBookingService({
 
   async function listLineReservations(lineUserId) {
     if (!lineUserId || typeof lineUserId !== 'string') return [];
+    const { effConfig } = resolveEffective(await store.get(OVERRIDES));
     const c = clock();
     const nowKey = c.date + ' ' + c.time;
-    const limit = config.booking.customerCancelMinutesBefore ?? 0;
+    const limit = effConfig.booking.customerCancelMinutesBefore ?? 0;
     const nowAbs = T.absolute(c.date, c.time);
     return (await store.list('reservations/'))
       .map(x => x.data)
@@ -1070,9 +1095,312 @@ function createBookingService({
     return { ok: true, deletedCustomerId: cid, anonymizedReservations: anonymized, deletedLineLink: delOut.deletedLinks > 0 };
   }
 
+  // ------------------------------------------------------------------ 店舗設定（settings/overrides）
+  function extractEditableSettings(cfg) {
+    return {
+      booking: {
+        sameDay: { enabled: cfg.booking.sameDay.enabled, leadMinutes: cfg.booking.sameDay.leadMinutes },
+        customerCancelMinutesBefore: cfg.booking.customerCancelMinutesBefore,
+        maxDaysAhead: cfg.booking.maxDaysAhead,
+        approval: { enabled: cfg.booking.approval.enabled },
+        dailyLimits: {
+          perPhone: cfg.booking.dailyLimits.perPhone,
+          perEmail: cfg.booking.dailyLimits.perEmail,
+          total: cfg.booking.dailyLimits.total
+        }
+      },
+      notify: {
+        owner: cfg.notify.owner,
+        customer: { line: cfg.notify.customer.line, email: cfg.notify.customer.email },
+        reminder: { enabled: cfg.notify.reminder.enabled, time: cfg.notify.reminder.time, daysBefore: cfg.notify.reminder.daysBefore }
+      },
+      features: {
+        aiReception: cfg.features.aiReception
+      },
+      businessHours: {
+        weekly: JSON.parse(JSON.stringify(cfg.businessHours.weekly)),
+        closedRules: JSON.parse(JSON.stringify(cfg.businessHours.closedRules)),
+        schedule: JSON.parse(JSON.stringify(cfg.businessHours.schedule || []))
+      }
+    };
+  }
+
+  function listChangedKeys(ov) {
+    const keys = [];
+    if (!ov || typeof ov !== 'object') return keys;
+    if (ov.booking) {
+      if (ov.booking.sameDay) {
+        if ('enabled' in ov.booking.sameDay) keys.push('booking.sameDay.enabled');
+        if ('leadMinutes' in ov.booking.sameDay) keys.push('booking.sameDay.leadMinutes');
+      }
+      if ('customerCancelMinutesBefore' in ov.booking) keys.push('booking.customerCancelMinutesBefore');
+      if ('maxDaysAhead' in ov.booking) keys.push('booking.maxDaysAhead');
+      if (ov.booking.approval && 'enabled' in ov.booking.approval) keys.push('booking.approval.enabled');
+      if (ov.booking.dailyLimits) {
+        for (const k of ['perPhone', 'perEmail', 'total']) {
+          if (k in ov.booking.dailyLimits) keys.push('booking.dailyLimits.' + k);
+        }
+      }
+    }
+    if (ov.notify) {
+      if ('owner' in ov.notify) keys.push('notify.owner');
+      if (ov.notify.customer) {
+        if ('line' in ov.notify.customer) keys.push('notify.customer.line');
+        if ('email' in ov.notify.customer) keys.push('notify.customer.email');
+      }
+      if (ov.notify.reminder) {
+        if ('enabled' in ov.notify.reminder) keys.push('notify.reminder.enabled');
+        if ('time' in ov.notify.reminder) keys.push('notify.reminder.time');
+      }
+    }
+    if (ov.features && 'aiReception' in ov.features) keys.push('features.aiReception');
+    if (Array.isArray(ov.businessHoursSchedule) && ov.businessHoursSchedule.length) keys.push('businessHoursSchedule');
+    return keys;
+  }
+
+  function pruneMatchingDefaults(ov) {
+    const out = JSON.parse(JSON.stringify(ov || {}));
+    const pruneObj = o => (o && typeof o === 'object' && Object.keys(o).length ? o : undefined);
+    if (out.booking) {
+      if (out.booking.sameDay) {
+        if (out.booking.sameDay.enabled === config.booking.sameDay.enabled) delete out.booking.sameDay.enabled;
+        if (out.booking.sameDay.leadMinutes === config.booking.sameDay.leadMinutes) delete out.booking.sameDay.leadMinutes;
+        if (!pruneObj(out.booking.sameDay)) delete out.booking.sameDay;
+      }
+      if (out.booking.customerCancelMinutesBefore === config.booking.customerCancelMinutesBefore) delete out.booking.customerCancelMinutesBefore;
+      if (out.booking.maxDaysAhead === config.booking.maxDaysAhead) delete out.booking.maxDaysAhead;
+      if (out.booking.approval) {
+        if (out.booking.approval.enabled === config.booking.approval.enabled) delete out.booking.approval.enabled;
+        if (!pruneObj(out.booking.approval)) delete out.booking.approval;
+      }
+      if (out.booking.dailyLimits) {
+        for (const k of ['perPhone', 'perEmail', 'total']) {
+          if (out.booking.dailyLimits[k] === config.booking.dailyLimits[k]) delete out.booking.dailyLimits[k];
+        }
+        if (!pruneObj(out.booking.dailyLimits)) delete out.booking.dailyLimits;
+      }
+      if (!pruneObj(out.booking)) delete out.booking;
+    }
+    if (out.notify) {
+      if (out.notify.owner === config.notify.owner) delete out.notify.owner;
+      if (out.notify.customer) {
+        if (out.notify.customer.line === config.notify.customer.line) delete out.notify.customer.line;
+        if (out.notify.customer.email === config.notify.customer.email) delete out.notify.customer.email;
+        if (!pruneObj(out.notify.customer)) delete out.notify.customer;
+      }
+      if (out.notify.reminder) {
+        if (out.notify.reminder.enabled === config.notify.reminder.enabled) delete out.notify.reminder.enabled;
+        if (out.notify.reminder.time === config.notify.reminder.time) delete out.notify.reminder.time;
+        if (!pruneObj(out.notify.reminder)) delete out.notify.reminder;
+      }
+      if (!pruneObj(out.notify)) delete out.notify;
+    }
+    if (out.features) {
+      if (out.features.aiReception === config.features.aiReception) delete out.features.aiReception;
+      if (!pruneObj(out.features)) delete out.features;
+    }
+    if (Array.isArray(out.businessHoursSchedule) && !out.businessHoursSchedule.length) delete out.businessHoursSchedule;
+    return out;
+  }
+
+  function buildSettingsPayload(overrideDoc) {
+    const ov = overrideDoc && overrideDoc.exists && overrideDoc.data && overrideDoc.data.values ? overrideDoc.data.values : {};
+    const { effConfig } = resolveEffective(overrideDoc);
+    const today = clock().date;
+    const activeBh = businessHoursForDate(effConfig, today);
+    return {
+      revision: overrideDoc && overrideDoc.exists ? (overrideDoc.data.revision || 0) : 0,
+      updatedAt: overrideDoc && overrideDoc.exists ? (overrideDoc.data.updatedAt || null) : null,
+      overrides: JSON.parse(JSON.stringify(ov)),
+      defaults: extractEditableSettings(config),
+      effective: extractEditableSettings(effConfig),
+      activeBusinessHours: {
+        weekly: JSON.parse(JSON.stringify(activeBh.weekly)),
+        closedRules: JSON.parse(JSON.stringify(activeBh.closedRules))
+      },
+      changedKeys: listChangedKeys(ov),
+      today,
+      slotMinutes: config.booking.slotMinutes,
+      calendarStart: config.admin.calendarStart,
+      calendarEnd: config.admin.calendarEnd
+    };
+  }
+
+  async function getEffectiveConfig() {
+    return resolveEffective(await store.get(OVERRIDES)).effConfig;
+  }
+
+  async function getSettings(actorInput) {
+    const actor = actorOf(actorInput);
+    if (actor.kind !== 'store') fail('unauthorized_store_operation');
+    return buildSettingsPayload(await store.get(OVERRIDES));
+  }
+
+  // Preview which existing active reservations fall on a closed day under a proposed scheduled business-hours change.
+  async function previewBusinessHoursChange({ from, weekly, closedRules } = {}, actorInput) {
+    const actor = actorOf(actorInput);
+    if (actor.kind !== 'store') fail('unauthorized_store_operation');
+    const today = clock().date;
+    if (!T.isDate(from)) fail('invalid_config', '適用開始日は "YYYY-MM-DD" 形式で指定してください');
+    if (from < today) fail('invalid_config', '適用開始日は今日以降の日付にしてください');
+    const [normalizedRule] = normalizeBusinessHoursSchedule([{ from, weekly, closedRules }]);
+
+    const [settingsDoc, overridesDoc, allRes] = await Promise.all([
+      store.get(SETTINGS),
+      store.get(OVERRIDES),
+      store.list('reservations/')
+    ]);
+    const specialDays = settingsDoc.exists ? settingsDoc.data.days : {};
+    const curOv = overridesDoc.exists && overridesDoc.data?.values ? JSON.parse(JSON.stringify(overridesDoc.data.values)) : {};
+    const existingSched = Array.isArray(curOv.businessHoursSchedule) ? curOv.businessHoursSchedule.filter(e => e.from !== from) : [];
+    const nextSched = normalizeBusinessHoursSchedule([...existingSched, normalizedRule]);
+    const previewConfig = applyConfigOverrides(rawConfig, { ...curOv, businessHoursSchedule: nextSched });
+
+    const affectedReservations = allRes
+      .map(x => x.data)
+      .filter(r => r && r.kind === 'reservation' && ACTIVE.includes(r.status) && r.start.date >= from)
+      .filter(r => dayHours(previewConfig, r.start.date, specialDays).closed)
+      .sort((a, b) => (a.start.date + a.start.time < b.start.date + b.start.time ? -1 : 1))
+      .map(r => ({
+        id: r.id,
+        date: r.start.date,
+        startTime: r.start.time,
+        endTime: r.end.time,
+        status: r.status,
+        customerName: r.customer?.name || ''
+      }));
+
+    return { ok: true, from, affectedReservations };
+  }
+
+  // Update store overrides atomically with revision conflict check & full normalizeConfig validation.
+  async function updateSettings({ patch = null, resetKeys = null, resetAll = false, expectedRevision, aiAvailability = null } = {}, actorInput) {
+    const actor = actorOf(actorInput);
+    if (actor.kind !== 'store') fail('unauthorized_store_operation');
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) fail('invalid_revision');
+
+    return store.runTransaction(async tx => {
+      const curDoc = await tx.get(OVERRIDES);
+      const curRev = curDoc.exists ? (curDoc.data.revision || 0) : 0;
+      if (curRev !== expectedRevision) {
+        return { ok: false, code: 'revision_conflict', currentRevision: curRev };
+      }
+      const today = clock().date;
+      let nextValues = resetAll ? {} : JSON.parse(JSON.stringify(curDoc.exists && curDoc.data?.values ? curDoc.data.values : {}));
+
+      // Handle explicit key resets
+      if (Array.isArray(resetKeys)) {
+        for (const key of resetKeys) {
+          if (key === 'businessHoursSchedule') delete nextValues.businessHoursSchedule;
+          else if (key === 'features.aiReception' && nextValues.features) delete nextValues.features.aiReception;
+          else if (key === 'notify.owner' && nextValues.notify) delete nextValues.notify.owner;
+          else if (key === 'notify.customer' && nextValues.notify) delete nextValues.notify.customer;
+          else if (key === 'notify.customer.line' && nextValues.notify?.customer) delete nextValues.notify.customer.line;
+          else if (key === 'notify.customer.email' && nextValues.notify?.customer) delete nextValues.notify.customer.email;
+          else if (key === 'notify.reminder' && nextValues.notify) delete nextValues.notify.reminder;
+          else if (key === 'notify.reminder.enabled' && nextValues.notify?.reminder) delete nextValues.notify.reminder.enabled;
+          else if (key === 'notify.reminder.time' && nextValues.notify?.reminder) delete nextValues.notify.reminder.time;
+          else if (key === 'booking.sameDay' && nextValues.booking) delete nextValues.booking.sameDay;
+          else if (key === 'booking.sameDay.enabled' && nextValues.booking?.sameDay) delete nextValues.booking.sameDay.enabled;
+          else if (key === 'booking.sameDay.leadMinutes' && nextValues.booking?.sameDay) delete nextValues.booking.sameDay.leadMinutes;
+          else if (key === 'booking.customerCancelMinutesBefore' && nextValues.booking) delete nextValues.booking.customerCancelMinutesBefore;
+          else if (key === 'booking.maxDaysAhead' && nextValues.booking) delete nextValues.booking.maxDaysAhead;
+          else if (key === 'booking.approval' && nextValues.booking) delete nextValues.booking.approval;
+          else if (key === 'booking.approval.enabled' && nextValues.booking?.approval) delete nextValues.booking.approval.enabled;
+          else if (key === 'booking.dailyLimits' && nextValues.booking) delete nextValues.booking.dailyLimits;
+          else if (key === 'booking.dailyLimits.perPhone' && nextValues.booking?.dailyLimits) delete nextValues.booking.dailyLimits.perPhone;
+          else if (key === 'booking.dailyLimits.perEmail' && nextValues.booking?.dailyLimits) delete nextValues.booking.dailyLimits.perEmail;
+          else if (key === 'booking.dailyLimits.total' && nextValues.booking?.dailyLimits) delete nextValues.booking.dailyLimits.total;
+        }
+      }
+
+      // Apply patch
+      if (patch && typeof patch === 'object') {
+        const cleanPatch = { ...patch };
+        const addRule = cleanPatch.businessHoursRule;
+        const removeFrom = cleanPatch.removeBusinessHoursFrom;
+        delete cleanPatch.businessHoursRule;
+        delete cleanPatch.removeBusinessHoursFrom;
+
+        if (addRule !== undefined) {
+          if (!addRule || typeof addRule !== 'object' || !T.isDate(addRule.from)) {
+            fail('invalid_config', '適用開始日は "YYYY-MM-DD" 形式で指定してください');
+          }
+          if (addRule.from < today) {
+            fail('invalid_config', '適用開始日は今日以降の日付にしてください');
+          }
+          const [normalizedRule] = normalizeBusinessHoursSchedule([{
+            from: addRule.from,
+            weekly: addRule.weekly,
+            closedRules: addRule.closedRules || []
+          }]);
+          const prev = Array.isArray(nextValues.businessHoursSchedule)
+            ? nextValues.businessHoursSchedule.filter(e => e.from !== normalizedRule.from)
+            : [];
+          nextValues.businessHoursSchedule = normalizeBusinessHoursSchedule([...prev, normalizedRule]);
+        }
+
+        if (removeFrom !== undefined) {
+          if (Array.isArray(nextValues.businessHoursSchedule)) {
+            nextValues.businessHoursSchedule = nextValues.businessHoursSchedule.filter(e => e.from !== String(removeFrom));
+            if (!nextValues.businessHoursSchedule.length) delete nextValues.businessHoursSchedule;
+          }
+        }
+
+        if (cleanPatch.businessHoursSchedule !== undefined) {
+          const prevSched = Array.isArray(nextValues.businessHoursSchedule) ? nextValues.businessHoursSchedule : [];
+          const prevMap = new Map(prevSched.map(e => [e.from, canonical(e)]));
+          const nextSched = normalizeBusinessHoursSchedule(cleanPatch.businessHoursSchedule);
+          for (const e of nextSched) {
+            if (prevMap.get(e.from) !== canonical(e) && e.from < today) {
+              fail('invalid_config', '適用開始日は今日以降の日付にしてください');
+            }
+          }
+        }
+
+        const validatedPatch = normalizeOverrides(cleanPatch);
+        if (validatedPatch.booking) {
+          nextValues.booking = nextValues.booking || {};
+          if (validatedPatch.booking.sameDay) nextValues.booking.sameDay = { ...(nextValues.booking.sameDay || {}), ...validatedPatch.booking.sameDay };
+          if (validatedPatch.booking.customerCancelMinutesBefore !== undefined) nextValues.booking.customerCancelMinutesBefore = validatedPatch.booking.customerCancelMinutesBefore;
+          if (validatedPatch.booking.maxDaysAhead !== undefined) nextValues.booking.maxDaysAhead = validatedPatch.booking.maxDaysAhead;
+          if (validatedPatch.booking.approval) nextValues.booking.approval = { ...(nextValues.booking.approval || {}), ...validatedPatch.booking.approval };
+          if (validatedPatch.booking.dailyLimits) nextValues.booking.dailyLimits = { ...(nextValues.booking.dailyLimits || {}), ...validatedPatch.booking.dailyLimits };
+        }
+        if (validatedPatch.notify) {
+          nextValues.notify = nextValues.notify || {};
+          if (validatedPatch.notify.owner !== undefined) nextValues.notify.owner = validatedPatch.notify.owner;
+          if (validatedPatch.notify.customer) nextValues.notify.customer = { ...(nextValues.notify.customer || {}), ...validatedPatch.notify.customer };
+          if (validatedPatch.notify.reminder) nextValues.notify.reminder = { ...(nextValues.notify.reminder || {}), ...validatedPatch.notify.reminder };
+        }
+        if (validatedPatch.features) {
+          nextValues.features = { ...(nextValues.features || {}), ...validatedPatch.features };
+        }
+        if (validatedPatch.businessHoursSchedule !== undefined) {
+          nextValues.businessHoursSchedule = validatedPatch.businessHoursSchedule;
+        }
+      }
+
+      // Check AI availability if AI reception is being enabled
+      const willEnableAi = nextValues.features?.aiReception === true || (nextValues.features?.aiReception === undefined && config.features.aiReception === true);
+      if (patch?.features?.aiReception === true && willEnableAi && aiAvailability && !aiAvailability.available) {
+        return { ok: false, code: 'ai_not_available', message: aiAvailability.reason || '必要な環境変数が設定されていないためAI受付をONにできません。' };
+      }
+
+      nextValues = pruneMatchingDefaults(normalizeOverrides(nextValues));
+      // Run full normalizeConfig validation on the merged result before committing.
+      applyConfigOverrides(rawConfig, nextValues);
+
+      const nextDoc = { revision: curRev + 1, updatedAt: isoNow(), values: nextValues };
+      tx.set(OVERRIDES, nextDoc);
+      return { ok: true, revision: nextDoc.revision, settings: buildSettingsPayload({ exists: true, data: nextDoc }) };
+    });
+  }
+
   return Object.freeze({ config, evaluator, listMenus: evaluator.listMenus, listCoupons: evaluator.listCoupons, create, reschedule, cancel, approve, reject,
     autoConfirmDue, claimDueReminders, recordReminderResult, cancelTokenFor: tokenFor,
     availability, getReservation, listReservations, listBusinessDays, setSpecialDay,
+    getEffectiveConfig, getSettings, previewBusinessHoursChange, updateSettings,
     getLineLink, unlinkLine, listLineReservations,
     searchCustomers, createCustomer, getCustomer, addCustomerNote, setCustomerProfileNote, setCustomerVisitRecord, mergeCustomers, deleteCustomer });
 }
