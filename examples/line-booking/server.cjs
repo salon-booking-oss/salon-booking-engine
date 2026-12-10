@@ -274,6 +274,17 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         const out = await svc.setCustomerProfileNote({ ...(await readBody(req)), customerId: m[1] }, STAFF); save();
         return send(res, out.ok ? 200 : 409, out);
       }
+      if (req.method === 'GET' && p === '/api/admin/business-days') {
+        const days = await svc.listBusinessDays({ from: url.searchParams.get('from'), to: url.searchParams.get('to') }, STAFF);
+        return send(res, 200, {
+          days,
+          admin: svc.config.admin,
+          slotMinutes: svc.config.booking.slotMinutes,
+          timeZone: svc.config.salon.timeZone,
+          salonName: svc.config.salon.name,
+          menus: svc.listMenus({ includeOffline: true })
+        });
+      }
       if (req.method === 'GET' && p === '/api/admin/reservations') {
         return send(res, 200, await svc.listReservations({ from: url.searchParams.get('from'), to: url.searchParams.get('to'), includeInactive: url.searchParams.get('includeInactive') === '1' }, STAFF));
       }

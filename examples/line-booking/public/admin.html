@@ -5,36 +5,132 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
-<title>予約一覧（お店用）</title>
+<title>予約カレンダー（お店用）</title>
 <link rel="stylesheet" href="style.css">
 <style>
+  body { background: #f5f5f3; }
+  main { max-width: 1120px; padding: 12px; }
+  h1 { margin: 4px 0 10px; font-size: 1.25rem; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  .toolbar-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .period-label { font-weight: 700; font-size: .98rem; margin: 0 4px; }
+  .btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+  .btn-toggle[aria-pressed="true"] { background: #222; color: #fff; border-color: #222; }
+  .pending-bar { width: 100%; text-align: left; background: #fff4e0; border: 1px solid #e6a23c; color: #8a4b00; font-weight: 700; margin-bottom: 10px; }
+  .danger { color: #c00; border-color: #e8b4b4; background: #fff; }
+  .danger-solid { background: #c00; color: #fff; border-color: #c00; font-weight: 600; }
+  .warn-box { margin: 10px 0; padding: 10px 12px; border: 1px solid #e6a23c; border-radius: 8px; background: #fff8eb; color: #7a4200; }
+  .warn-box ul { margin: 6px 0 8px 18px; padding: 0; }
+  .retry-box { margin: 10px 0; padding: 10px 12px; border: 1px solid #e8b4b4; border-radius: 8px; background: #fff5f5; color: #900; }
+  .cal-scroll { overflow: auto; max-height: min(68vh, 660px); border: 1px solid var(--line); border-radius: 10px; background: #fff; -webkit-overflow-scrolling: touch; }
+  .cal-grid { display: grid; position: relative; }
+  .cal-grid.week { grid-template-columns: 46px repeat(7, minmax(96px, 1fr)); min-width: 720px; }
+  .cal-grid.day { grid-template-columns: 46px minmax(0, 1fr); min-width: 0; }
+  .cal-corner { position: sticky; top: 0; left: 0; z-index: 6; background: #f8f8f6; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  .cal-head { position: sticky; top: 0; z-index: 5; background: #f8f8f6; border-right: 1px solid #e6e6e2; border-bottom: 1px solid var(--line); padding: 6px 4px; text-align: center; font-size: .82rem; line-height: 1.3; }
+  .cal-head.today { background: #e8f7ee; color: #0a5c2d; }
+  .cal-head.sat { color: #1d57a5; }
+  .cal-head.sun { color: #b42323; }
+  .cal-head.closed { background: #efefef; color: #666; }
+  .cal-head .day-title { font-weight: 700; display: block; }
+  .cal-head .day-sub { font-size: .72rem; color: #666; display: block; }
+  .cal-head .day-badge { display: inline-block; margin-top: 2px; padding: 1px 5px; border-radius: 4px; font-size: .7rem; font-weight: 700; background: #ddd; color: #444; }
+  .cal-head .day-badge.special-open { background: #e1f3e8; color: #0b6130; }
+  .cal-times { position: sticky; left: 0; z-index: 4; background: #fafaf8; border-right: 1px solid var(--line); }
+  .cal-time-mark { position: absolute; left: 0; right: 4px; text-align: right; font-size: .72rem; color: #666; transform: translateY(-50%); pointer-events: none; }
+  .cal-col { position: relative; border-right: 1px solid #ecece8; background: #fff; cursor: pointer; }
+  .cal-col.closed { background: #f2f2f0; }
+  .cal-col-closed-label { position: sticky; top: 56px; margin: 6px; padding: 4px 6px; border-radius: 6px; background: rgba(220,220,216,.85); color: #555; font-size: .76rem; font-weight: 700; text-align: center; pointer-events: none; z-index: 1; }
+  .cal-outside { position: absolute; left: 0; right: 0; background: rgba(0,0,0,.045); pointer-events: none; }
+  .cal-hour-line { position: absolute; left: 0; right: 0; border-top: 1px solid #ecece8; pointer-events: none; }
+  .cal-half-line { position: absolute; left: 0; right: 0; border-top: 1px dashed #f3f3ef; pointer-events: none; }
+  .ev { position: absolute; z-index: 2; padding: 3px 5px; border-radius: 6px; border: 1px solid transparent; overflow: hidden; text-align: left; font-size: .76rem; line-height: 1.25; cursor: pointer; box-sizing: border-box; }
+  .ev.confirmed { background: #e3f5ea; border-color: #6bc48e; color: #123f24; }
+  .ev.pending { background: #fff2d6; border-color: #e69d24; color: #6b3f00; }
+  .ev.block { background: #e8edf3; border-color: #8fa3b8; color: #24374a; }
+  .ev.focused { outline: 3px solid #e0a800; outline-offset: -1px; box-shadow: 0 0 0 3px rgba(224,168,0,.35); z-index: 3; }
+  .ev .ev-time { font-weight: 700; display: block; white-space: nowrap; }
+  .ev .ev-name { font-weight: 700; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ev .ev-menu { display: block; font-size: .72rem; opacity: .9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ev .ev-tag { display: inline-block; padding: 0 4px; margin-right: 3px; border-radius: 3px; background: #d97706; color: #fff; font-size: .68rem; font-weight: 700; }
+  .modal-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.45); display: flex; align-items: flex-end; justify-content: center; padding: 0; }
+  .modal-backdrop[hidden] { display: none !important; }
+  .modal-panel { width: 100%; max-width: 560px; max-height: 90vh; overflow: auto; background: #fff; border-radius: 14px 14px 0 0; padding: 16px; box-shadow: 0 8px 32px rgba(0,0,0,.22); }
+  @media (min-width: 640px) {
+    .modal-backdrop { align-items: center; padding: 16px; }
+    .modal-panel { border-radius: 14px; }
+  }
+  .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; border-bottom: 1px solid #eee; padding-bottom: 8px; }
+  .modal-head h2 { margin: 0; font-size: 1.1rem; }
+  .detail-dl { margin: 0 0 12px; }
+  .detail-dl div { padding: 6px 0; border-bottom: 1px solid #f0f0ec; }
+  .detail-dl dt { font-size: .78rem; color: #666; }
+  .detail-dl dd { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .form-row { margin: 10px 0; }
+  .form-row > label { display: block; margin: 0 0 4px; font-size: .88rem; font-weight: 600; }
+  .form-row input[type=text], .form-row input[type=tel], .form-row input[type=email], .form-row input[type=date], .form-row input[type=number], .form-row select, .form-row textarea { width: 100%; font-size: 16px; }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .menu-pick { border: 1px solid #e2e2dd; border-radius: 8px; padding: 8px; max-height: 220px; overflow: auto; background: #fafaf8; }
+  .menu-opt { padding: 4px 0; border-bottom: 1px solid #efefe9; }
+  .menu-opt:last-child { border-bottom: 0; }
+  .menu-opt label { display: flex; align-items: center; gap: 6px; margin: 0; font-size: .9rem; }
+  .menu-opt input[type=checkbox] { width: 18px; height: 18px; margin: 0; flex: none; }
+  .menu-opt select { margin: 4px 0 0 24px; width: calc(100% - 24px); font-size: 14px; }
+  .panel-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .inline-confirm { margin-top: 10px; padding: 10px; border: 1px solid #e8b4b4; border-radius: 8px; background: #fff8f8; }
+  .inline-confirm p { margin: 0 0 6px; font-weight: 700; font-size: .9rem; }
+  .inline-confirm label { display: inline-flex; align-items: center; gap: 4px; margin: 4px 12px 6px 0; }
+  .inline-confirm input[type=radio] { width: auto; margin: 0; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+  .tabs button { flex: 1; }
+  .karte-pick { border: 1px solid #e2e2dd; border-radius: 8px; padding: 8px; background: #fafaf8; margin-bottom: 10px; }
+  .karte-pick-row { display: flex; gap: 6px; }
+  .karte-pick-row input { flex: 1; min-width: 0; font-size: 16px; }
+  .karte-results { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .status-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: .78rem; font-weight: 700; }
+  .status-pill.confirmed { background: #e3f5ea; color: #123f24; }
+  .status-pill.pending { background: #fff2d6; color: #8a4b00; }
+  .status-pill.cancelled, .status-pill.rejected { background: #eee; color: #555; }
   .r { padding: 10px 0; border-bottom: 1px solid #eee; }
-  .r.focused { background: #fff8dc; border: 2px solid #e0a800; border-radius: 8px; padding: 10px 12px; margin: 6px 0; }
-  .r .when { font-weight: bold; }
-  .r .actions { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
-  .r .cancel-box { margin-top: 8px; padding: 10px; border: 1px solid #e8b4b4; border-radius: 8px; background: #fff8f8; }
-  .r .cancel-box p { margin: 0 0 6px; font-size: .9rem; font-weight: bold; }
-  .r .cancel-box label { display: inline-flex; align-items: center; gap: 4px; margin: 4px 12px 6px 0; }
-  .r .cancel-box input[type=radio] { width: auto; margin: 0; }
-  #filter-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 8px; }
-  .pending { color: #b26a00; font-weight: bold; }
-  .danger { color: #c00; border-color: #e8b4b4; }
   #karte textarea, #karte input { width: 100%; margin-top: 4px; }
+  @media (max-width: 480px) {
+    main { padding: 8px; }
+    button { padding: 7px 10px; font-size: .88rem; }
+    .two-col { grid-template-columns: 1fr; }
+  }
 </style>
 </head>
 <body>
 <main>
-  <h1>予約一覧（お店用）</h1>
+  <h1 id="pageTitle">予約カレンダー（お店用）</h1>
+
   <section id="login">
     <label>管理用パスワード（ADMIN_TOKEN） <input id="token" type="password" autocomplete="current-password"></label>
-    <button id="enter" type="button">表示する</button>
+    <button id="enter" type="button" class="btn-primary">表示する</button>
   </section>
-  <section id="list" hidden>
-    <p class="note">今日から60日分。お客様の名前・電話番号が表示されるので、人に見せないでください。</p>
-    <div id="filter-bar" hidden><strong id="filter-label"></strong><button id="show-all" type="button">今日から60日分を表示</button></div>
-    <button id="reload" type="button">更新</button>
-    <div id="items"></div>
+
+  <section id="calendarSection" hidden>
+    <button id="pendingBar" type="button" class="pending-bar" hidden></button>
+    <div class="toolbar">
+      <div class="toolbar-group">
+        <button id="prevBtn" type="button">‹ 前の週</button>
+        <button id="todayBtn" type="button">今日</button>
+        <button id="nextBtn" type="button">次の週 ›</button>
+        <span id="periodLabel" class="period-label"></span>
+      </div>
+      <div class="toolbar-group">
+        <button id="viewWeek" type="button" class="btn-toggle" aria-pressed="true">週</button>
+        <button id="viewDay" type="button" class="btn-toggle" aria-pressed="false">日</button>
+        <button id="addBtn" type="button" class="btn-primary">＋ 予約</button>
+        <button id="reloadBtn" type="button">更新</button>
+      </div>
+    </div>
+    <p class="note">空き時間を押すと新しい予約・個人予定を登録できます。お客様の名前・電話番号が表示されるので、人に見せないでください。</p>
+    <div id="calScroll" class="cal-scroll">
+      <div id="calGrid" class="cal-grid week"></div>
+    </div>
   </section>
+
   <section id="days" hidden>
     <h2>臨時休業・臨時営業</h2>
     <label>日付 <input id="sd-date" type="date"></label>
@@ -44,6 +140,7 @@
     <button id="sd-clear" type="button">この日の設定を消す</button>
     <p id="sd-result" class="note"></p>
   </section>
+
   <section id="karte" hidden>
     <h2>カルテ</h2>
     <label>お名前か電話番号で探す <input id="k-q" type="search"></label>
@@ -62,23 +159,68 @@
       <div id="k-history"></div>
     </div>
   </section>
+
   <p id="error" class="error" role="alert"></p>
 </main>
+
+<div id="modalBackdrop" class="modal-backdrop" hidden>
+  <div id="modalPanel" class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-head">
+      <h2 id="modalTitle"></h2>
+      <button id="modalClose" type="button">閉じる</button>
+    </div>
+    <div id="modalBody"></div>
+  </div>
+</div>
+
 <script>
 'use strict';
 (function () {
   const $ = id => document.getElementById(id);
+  const el = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  };
   const pad = n => String(n).padStart(2, '0');
-  const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const rid = () => 'admin-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(16).slice(2));
+  const isoLocal = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const addDays = (s, n) => { const d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + n); return isoLocal(d); };
   const WD = ['日', '月', '火', '水', '木', '金', '土'];
-  const label = s => { const d = new Date(s + 'T00:00:00'); return `${d.getMonth() + 1}/${d.getDate()}(${WD[d.getDay()]})`; };
-  let token = sessionStorage.getItem('adminToken') || '';
+  const wdOf = s => new Date(s + 'T00:00:00').getDay();
+  const mondayOf = s => addDays(s, -((wdOf(s) + 6) % 7));
+  const shortLabel = s => { const d = new Date(s + 'T00:00:00'); return `${d.getMonth() + 1}/${d.getDate()}(${WD[d.getDay()]})`; };
+  const longLabel = s => { const d = new Date(s + 'T00:00:00'); return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日(${WD[d.getDay()]})`; };
+  const toMin = t => t === '24:00' ? 1440 : Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const toTime = m => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+  const rid = () => 'admin-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(16).slice(2));
+  const PX_PER_MIN = 1;
 
-  async function call(path, body) {
-    const res = await fetch(path, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
-    if (res.status === 401) { sessionStorage.removeItem('adminToken'); $('login').hidden = false; $('list').hidden = $('days').hidden = $('karte').hidden = true; throw new Error('パスワードが違います'); }
-    return res.json();
+  const state = {
+    token: sessionStorage.getItem('adminToken') || '',
+    view: 'week',
+    timeZone: 'Asia/Tokyo',
+    salonName: '',
+    slotMinutes: 10,
+    calStart: '06:00',
+    calEnd: '24:00',
+    anchorDate: isoLocal(new Date()),
+    features: { karte: false },
+    menus: [],
+    days: {},
+    reservations: [],
+    pendingList: [],
+    focusedId: '',
+    scrolledOnce: false,
+    modalTargetId: null
+  };
+
+  function salonToday() {
+    try {
+      return new Intl.DateTimeFormat('en-CA', { timeZone: state.timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    } catch (_) {
+      return isoLocal(new Date());
+    }
   }
 
   function readHashTarget() {
@@ -88,145 +230,1137 @@
     return { targetId: r, targetDate: d };
   }
 
-  async function load() {
-    $('error').textContent = '';
-    const { targetId, targetDate } = readHashTarget();
-    const today = new Date(), to = new Date(); to.setDate(to.getDate() + 60);
-    const from = targetDate || iso(today);
-    const toDate = targetDate || iso(to);
-    const qs = `from=${from}&to=${toDate}${targetId ? '&includeInactive=1' : ''}`;
-    const rawList = await call(`/api/admin/reservations?${qs}`);
-    const list = rawList.filter(r => r.status === 'confirmed' || r.status === 'pending' || r.id === targetId);
-    $('login').hidden = true; $('list').hidden = $('days').hidden = false;
-    $('filter-bar').hidden = !targetDate;
-    if (targetDate) $('filter-label').textContent = `${label(targetDate)} の予約`;
-    const features = await call('/api/admin/features');
-    $('karte').hidden = !features.karte;
-    const box = $('items'); box.textContent = '';
-    if (!list.length) box.textContent = targetDate ? `${label(targetDate)} の予約はありません。` : '予約はありません。';
-    let focusedEl = null;
-    for (const r of list) {
-      const div = document.createElement('div'); div.className = 'r';
-      div.dataset.id = r.id; div.dataset.date = r.start.date;
-      if (targetId && r.id === targetId) { div.classList.add('focused'); focusedEl = div; }
-      const when = document.createElement('div'); when.className = 'when';
-      when.textContent = `${label(r.start.date)} ${r.start.time}〜${r.end.time}`;
-      if (r.status === 'pending') { const p = document.createElement('span'); p.className = 'pending'; p.textContent = '　承認待ち'; when.append(p); }
-      if (r.status === 'cancelled') { const p = document.createElement('span'); p.className = 'note'; p.textContent = '　キャンセル済み'; when.append(p); }
-      if (r.status === 'rejected') { const p = document.createElement('span'); p.className = 'note'; p.textContent = '　お断り済み'; when.append(p); }
-      const body = document.createElement('div');
-      if (r.kind === 'block') body.textContent = `（予定）${r.title || ''}`;
-      else {
-        const menus = (r.pricing?.items || []).map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name).join('、');
-        const t = r.pricing?.total;
-        body.textContent = `${r.customer?.name || ''} 様　${r.customer?.phone || ''}${r.customer?.lineUserId ? '　LINE' : '　WEB'}${r.customer?.email ? '\nメール：' + r.customer.email : ''}\n${menus}　${t ? (t.minYen === t.maxYen ? t.minYen.toLocaleString() : t.minYen.toLocaleString() + '〜' + t.maxYen.toLocaleString()) + '円' : ''}${r.note ? '\nご要望：' + r.note : ''}`;
-        body.style.whiteSpace = 'pre-line';
-      }
-      const actions = document.createElement('div'); actions.className = 'actions';
-      const active = r.status === 'confirmed' || r.status === 'pending';
-      const act = (text, kind, confirmText, cls) => {
-        const b = document.createElement('button'); b.type = 'button'; b.textContent = text; if (cls) b.className = cls;
-        b.onclick = async () => {
-          if (confirmText && !window.confirm(confirmText)) return;
-          b.disabled = true;
-          const out = await call(`/api/admin/reservations/${encodeURIComponent(r.id)}/${kind}`, { requestId: rid(), expectedRevision: r.revision });
-          if (!out.ok) $('error').textContent = out.code === 'revision_conflict' ? '他の画面で変更されています。更新してからやり直してください。' : '操作できませんでした（' + out.code + '）';
-          load();
-        };
-        actions.append(b);
-      };
-      let cancelBox = null;
-      if (r.status === 'pending') { act('承認する', 'approve'); act('お断りする', 'reject', 'この予約をお断りしますか？', 'danger'); }
-      if (active) {
-        const cb = document.createElement('button'); cb.type = 'button'; cb.textContent = 'キャンセルする'; cb.className = 'danger';
-        cancelBox = document.createElement('div'); cancelBox.className = 'cancel-box'; cancelBox.hidden = true;
-        const p = document.createElement('p'); p.textContent = 'キャンセル理由を選んでください';
-        const radioName = 'reason-' + r.id;
-        const makeOpt = (val, labelText, checked) => {
-          const lb = document.createElement('label');
-          const inp = document.createElement('input'); inp.type = 'radio'; inp.name = radioName; inp.value = val; inp.checked = checked;
-          lb.append(inp, document.createTextNode(labelText));
-          return { lb, inp };
-        };
-        const optCust = makeOpt('customer_request', 'お客様からのご依頼', true);
-        const optStore = makeOpt('store', '店舗都合', false);
-        const confirmRow = document.createElement('div'); confirmRow.className = 'actions';
-        const doCancel = document.createElement('button'); doCancel.type = 'button'; doCancel.textContent = 'キャンセルを確定する'; doCancel.className = 'danger';
-        const abortCancel = document.createElement('button'); abortCancel.type = 'button'; abortCancel.textContent = 'やめる';
-        abortCancel.onclick = () => { cancelBox.hidden = true; };
-        doCancel.onclick = async () => {
-          const reason = optStore.inp.checked ? 'store' : 'customer_request';
-          doCancel.disabled = true;
-          const out = await call(`/api/admin/reservations/${encodeURIComponent(r.id)}/cancel`, { requestId: rid(), expectedRevision: r.revision, reason });
-          if (!out.ok) $('error').textContent = out.code === 'revision_conflict' ? '他の画面で変更されています。更新してからやり直してください。' : '操作できませんでした（' + out.code + '）';
-          load();
-        };
-        confirmRow.append(doCancel, abortCancel);
-        cancelBox.append(p, optCust.lb, optStore.lb, confirmRow);
-        cb.onclick = () => { cancelBox.hidden = !cancelBox.hidden; };
-        actions.append(cb);
-      }
-      if (r.customerId && !$('karte').hidden) {
-        const b = document.createElement('button'); b.type = 'button'; b.textContent = 'カルテ'; b.onclick = () => openCustomer(r.customerId); actions.append(b);
-      }
-      div.append(when, body, actions);
-      if (cancelBox) div.append(cancelBox);
-      box.append(div);
+  function setLoggedOut(msg) {
+    sessionStorage.removeItem('adminToken');
+    state.token = '';
+    $('login').hidden = false;
+    $('calendarSection').hidden = $('days').hidden = $('karte').hidden = true;
+    closeModal();
+    if (msg) $('error').textContent = msg;
+  }
+
+  async function api(path, body) {
+    let res;
+    try {
+      res = await fetch(path, {
+        method: body !== undefined ? 'POST' : 'GET',
+        headers: { Authorization: 'Bearer ' + state.token, 'Content-Type': 'application/json' },
+        body: body !== undefined ? JSON.stringify(body) : undefined
+      });
+    } catch (err) {
+      const e = new Error('通信に失敗しました。電波を確認してもう一度お試しください。');
+      e.network = true;
+      throw e;
     }
-    if (focusedEl && focusedEl.scrollIntoView) focusedEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (res.status === 401) {
+      setLoggedOut('パスワードが違います');
+      throw new Error('パスワードが違います');
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok && res.status !== 409) {
+      const e = new Error(errorText(data.code));
+      e.code = data.code || 'error';
+      e.data = data;
+      throw e;
+    }
+    return data;
+  }
+
+  function errorText(code) {
+    return {
+      invalid_customer_name: 'お名前を確認してください（40文字まで、URLは使えません）。',
+      invalid_customer_phone: '電話番号を確認してください（ハイフンあり・なし可、10〜11桁）。',
+      invalid_customer_email: 'メールアドレスの形を確認してください。',
+      invalid_menu_ids: 'メニューを1つ以上選んでください。',
+      invalid_block: '個人予定の開始・終了時刻を確認してください（終了時刻は開始時刻より後）。',
+      invalid_date: '日付を確認してください。',
+      invalid_duration_override: '所要時間は1以上の整数（分）で入力してください。',
+      invalid_cancel_reason: 'キャンセル理由を選んでください。',
+      excluded_combination: 'このメニューの組み合わせは一緒に選べません。',
+      revision_conflict: '他の画面で変更されています。最新を読み込みます。',
+      request_id_reused: '同じ送信IDが再利用されました。もう一度お試しください。'
+    }[code] || ('操作できませんでした（' + (code || 'error') + '）');
+  }
+
+  function formatPrice(pricing) {
+    if (!pricing || !pricing.total) return '';
+    const t = pricing.total;
+    return t.minYen === t.maxYen
+      ? t.minYen.toLocaleString('ja-JP') + '円'
+      : t.minYen.toLocaleString('ja-JP') + '〜' + t.maxYen.toLocaleString('ja-JP') + '円（目安）';
+  }
+
+  function formatMenus(r) {
+    return (r.pricing?.items || []).map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name).join('、');
+  }
+
+  function visibleDates() {
+    if (state.view === 'day') return [state.anchorDate];
+    const mon = mondayOf(state.anchorDate);
+    return Array.from({ length: 7 }, (_, i) => addDays(mon, i));
+  }
+
+  // ---- Load calendar data ----
+  async function loadCalendar({ openTargetId = '', autoScroll = false } = {}) {
+    $('error').textContent = '';
+    const dates = visibleDates();
+    const from = dates[0], to = dates[dates.length - 1];
+    const [biz, features] = await Promise.all([
+      api(`/api/admin/business-days?from=${from}&to=${to}`),
+      api('/api/admin/features')
+    ]);
+    state.days = biz.days || {};
+    state.admin = biz.admin || { calendarStart: '06:00', calendarEnd: '24:00' };
+    state.calStart = state.admin.calendarStart || '06:00';
+    state.calEnd = state.admin.calendarEnd || '24:00';
+    state.slotMinutes = biz.slotMinutes || 10;
+    state.timeZone = biz.timeZone || 'Asia/Tokyo';
+    state.salonName = biz.salonName || '';
+    state.menus = biz.menus || [];
+    state.features = features || { karte: false };
+
+    if (state.salonName) {
+      $('pageTitle').textContent = state.salonName + ' 予約カレンダー（お店用）';
+      document.title = state.salonName + ' 予約カレンダー';
+    }
+
+    const needInactive = !!(openTargetId || state.focusedId);
+    const today = salonToday();
+    const [weekList, futureList] = await Promise.all([
+      api(`/api/admin/reservations?from=${from}&to=${to}${needInactive ? '&includeInactive=1' : ''}`),
+      api(`/api/admin/reservations?from=${today}&to=${addDays(today, 90)}`)
+    ]);
+    state.reservations = weekList;
+    state.pendingList = futureList.filter(r => r.status === 'pending');
+
+    $('login').hidden = true;
+    $('calendarSection').hidden = false;
+    $('days').hidden = false;
+    $('karte').hidden = !state.features.karte;
+
+    renderPendingBar();
+    renderCalendar(dates, { autoScroll: autoScroll || !state.scrolledOnce });
+    state.scrolledOnce = true;
+
+    const targetId = openTargetId || state.focusedId;
+    if (openTargetId && targetId) {
+      const hit = state.reservations.find(r => r.id === targetId);
+      if (hit) openDetailModal(hit);
+    }
+  }
+
+  function renderPendingBar() {
+    const bar = $('pendingBar');
+    const n = state.pendingList.length;
+    bar.hidden = n === 0;
+    if (n > 0) bar.textContent = `承認待ち ${n}件（押すと確認画面へ移動します）`;
+  }
+
+  // ---- Overlap layout inside a single day column ----
+  function layoutDayEvents(items, startMin, endMin) {
+    const placed = items
+      .map(r => {
+        const s = Math.max(startMin, toMin(r.start.time));
+        const rawEnd = r.end.date > r.start.date ? 1440 : toMin(r.end.time);
+        const e = Math.min(endMin, Math.max(s + 15, rawEnd));
+        return { r, s, e, col: 0, cols: 1 };
+      })
+      .filter(x => x.e > startMin && x.s < endMin)
+      .sort((a, b) => a.s - b.s || b.e - a.e);
+
+    // Group into overlapping clusters so each cluster gets equal column widths.
+    let i = 0;
+    while (i < placed.length) {
+      let clusterEnd = placed[i].e;
+      let j = i + 1;
+      while (j < placed.length && placed[j].s < clusterEnd) {
+        clusterEnd = Math.max(clusterEnd, placed[j].e);
+        j++;
+      }
+      const colsEnd = [];
+      for (let k = i; k < j; k++) {
+        let c = colsEnd.findIndex(endT => endT <= placed[k].s);
+        if (c === -1) { c = colsEnd.length; colsEnd.push(placed[k].e); }
+        else colsEnd[c] = placed[k].e;
+        placed[k].col = c;
+      }
+      for (let k = i; k < j; k++) placed[k].cols = colsEnd.length;
+      i = j;
+    }
+    return placed;
+  }
+
+  function renderCalendar(dates, { autoScroll = false } = {}) {
+    const startMin = toMin(state.calStart);
+    const endMin = toMin(state.calEnd);
+    const totalHeight = (endMin - startMin) * PX_PER_MIN;
+    const today = salonToday();
+
+    $('prevBtn').textContent = state.view === 'week' ? '‹ 前の週' : '‹ 前の日';
+    $('nextBtn').textContent = state.view === 'week' ? '次の週 ›' : '次の日 ›';
+    $('viewWeek').setAttribute('aria-pressed', String(state.view === 'week'));
+    $('viewDay').setAttribute('aria-pressed', String(state.view === 'day'));
+    $('periodLabel').textContent = state.view === 'week'
+      ? `${longLabel(dates[0])} 〜 ${shortLabel(dates[dates.length - 1])}`
+      : longLabel(dates[0]);
+
+    const grid = $('calGrid');
+    grid.className = 'cal-grid ' + state.view;
+    grid.textContent = '';
+
+    // Header row
+    grid.append(el('div', 'cal-corner'));
+    for (const d of dates) {
+      const info = state.days[d] || { closed: false, open: null, close: null, reason: null };
+      const w = wdOf(d);
+      const cls = ['cal-head'];
+      if (d === today) cls.push('today');
+      if (w === 6) cls.push('sat');
+      if (w === 0) cls.push('sun');
+      if (info.closed) cls.push('closed');
+      const head = el('div', cls.join(' '));
+      head.append(el('span', 'day-title', shortLabel(d)));
+      if (info.closed) {
+        const word = info.reason === 'regular_holiday' ? '定休日' : '休業日';
+        head.append(el('span', 'day-badge', word));
+      } else if (info.open && info.close) {
+        if (info.reason === 'special_open') head.append(el('span', 'day-badge special-open', '臨時営業'));
+        head.append(el('span', 'day-sub', `${info.open}〜${info.close}`));
+      }
+      grid.append(head);
+    }
+
+    // Time axis column
+    const timesCol = el('div', 'cal-times');
+    timesCol.style.height = totalHeight + 'px';
+    const firstHour = Math.ceil(startMin / 60) * 60;
+    for (let m = firstHour; m < endMin; m += 60) {
+      const mk = el('div', 'cal-time-mark', toTime(m));
+      mk.style.top = ((m - startMin) * PX_PER_MIN) + 'px';
+      timesCol.append(mk);
+    }
+    grid.append(timesCol);
+
+    // Day columns
+    let focusedEl = null;
+    for (const d of dates) {
+      const info = state.days[d] || { closed: false, open: null, close: null, reason: null };
+      const col = el('div', 'cal-col' + (info.closed ? ' closed' : ''));
+      col.style.height = totalHeight + 'px';
+      col.dataset.date = d;
+
+      // Outside-hours shading on open days
+      if (!info.closed && info.open && info.close) {
+        const openM = toMin(info.open), closeM = toMin(info.close);
+        if (openM > startMin) {
+          const topShade = el('div', 'cal-outside');
+          topShade.style.top = '0px';
+          topShade.style.height = (Math.min(openM, endMin) - startMin) * PX_PER_MIN + 'px';
+          col.append(topShade);
+        }
+        if (closeM < endMin) {
+          const botShade = el('div', 'cal-outside');
+          botShade.style.top = (Math.max(closeM, startMin) - startMin) * PX_PER_MIN + 'px';
+          botShade.style.height = (endMin - Math.max(closeM, startMin)) * PX_PER_MIN + 'px';
+          col.append(botShade);
+        }
+      } else if (info.closed) {
+        col.append(el('div', 'cal-col-closed-label', info.reason === 'regular_holiday' ? '定休日' : '休業日'));
+      }
+
+      // Hour & half-hour grid lines
+      for (let m = firstHour; m < endMin; m += 60) {
+        const hl = el('div', 'cal-hour-line');
+        hl.style.top = ((m - startMin) * PX_PER_MIN) + 'px';
+        col.append(hl);
+        if (m + 30 < endMin) {
+          const half = el('div', 'cal-half-line');
+          half.style.top = ((m + 30 - startMin) * PX_PER_MIN) + 'px';
+          col.append(half);
+        }
+      }
+
+      // Click empty space -> open new booking / block modal at clicked time
+      col.addEventListener('click', ev => {
+        if (ev.target.closest('.ev')) return;
+        const rect = col.getBoundingClientRect();
+        const y = Math.max(0, ev.clientY - rect.top);
+        const step = state.slotMinutes || 10;
+        let clickedMin = startMin + Math.floor(y / PX_PER_MIN / step) * step;
+        clickedMin = Math.max(startMin, Math.min(endMin - step, clickedMin));
+        if (clickedMin >= 1440) clickedMin = 1440 - step;
+        openCreateModal({ date: d, time: toTime(clickedMin) });
+      });
+
+      // Active reservations & blocks only (cancelled/rejected are never shown on the calendar)
+      const dayItems = state.reservations.filter(r => r.start.date === d && (r.status === 'confirmed' || r.status === 'pending'));
+      const laid = layoutDayEvents(dayItems, startMin, endMin);
+      for (const { r, s, e, col: cIdx, cols } of laid) {
+        const typeCls = r.kind === 'block' ? 'block' : (r.status === 'pending' ? 'pending' : 'confirmed');
+        const btn = el('button', `ev ${typeCls}${state.focusedId && r.id === state.focusedId ? ' focused' : ''}`);
+        btn.type = 'button';
+        btn.dataset.id = r.id;
+        btn.style.top = ((s - startMin) * PX_PER_MIN) + 'px';
+        btn.style.height = Math.max(22, (e - s) * PX_PER_MIN - 2) + 'px';
+        const wPct = 100 / cols;
+        btn.style.left = `calc(${cIdx * wPct}% + 2px)`;
+        btn.style.width = `calc(${wPct}% - 4px)`;
+
+        const timeRow = el('span', 'ev-time');
+        if (r.status === 'pending') timeRow.append(el('span', 'ev-tag', '承認待ち'));
+        timeRow.append(document.createTextNode(`${r.start.time}〜${r.end.time}`));
+        btn.append(timeRow);
+
+        if (r.kind === 'block') {
+          btn.append(el('span', 'ev-name', `（予定）${r.title || ''}`));
+        } else {
+          btn.append(el('span', 'ev-name', `${r.customer?.name || ''} 様`));
+          const mText = formatMenus(r);
+          if (mText) btn.append(el('span', 'ev-menu', mText));
+        }
+
+        btn.addEventListener('click', ev => {
+          ev.stopPropagation();
+          state.focusedId = r.id;
+          openDetailModal(r);
+        });
+        if (state.focusedId && r.id === state.focusedId) focusedEl = btn;
+        col.append(btn);
+      }
+
+      grid.append(col);
+    }
+
+    // Auto-scroll to focused booking or slightly before earliest open time (fallback 10:00)
+    const scroller = $('calScroll');
+    if (focusedEl) {
+      const top = parseFloat(focusedEl.style.top) || 0;
+      scroller.scrollTop = Math.max(0, top - 80);
+    } else if (autoScroll) {
+      const openMins = dates
+        .map(d => state.days[d])
+        .filter(info => info && !info.closed && info.open)
+        .map(info => toMin(info.open));
+      const targetMin = openMins.length ? Math.max(startMin, Math.min(...openMins) - 30) : Math.max(startMin, 600);
+      scroller.scrollTop = Math.max(0, (targetMin - startMin) * PX_PER_MIN);
+    }
+  }
+
+  // ---- Modal helpers ----
+  function openModal(title, builder) {
+    $('modalTitle').textContent = title;
+    const body = $('modalBody');
+    body.textContent = '';
+    builder(body);
+    $('modalBackdrop').hidden = false;
+  }
+
+  function closeModal() {
+    $('modalBackdrop').hidden = true;
+    $('modalBody').textContent = '';
+    state.modalTargetId = null;
+  }
+
+  $('modalClose').onclick = closeModal;
+  $('modalBackdrop').addEventListener('click', ev => { if (ev.target === $('modalBackdrop')) closeModal(); });
+  document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && !$('modalBackdrop').hidden) closeModal(); });
+
+  // ---- Shared form helpers ----
+  function buildTimeSelect(selected, { minMinutes = 0, maxMinutes = 1440 - (state.slotMinutes || 10) } = {}) {
+    const sel = document.createElement('select');
+    const step = state.slotMinutes || 10;
+    for (let m = minMinutes; m <= maxMinutes; m += step) {
+      const t = toTime(m);
+      sel.append(new Option(t, t));
+    }
+    if (selected) {
+      if (![...sel.options].some(o => o.value === selected)) sel.append(new Option(selected, selected));
+      sel.value = selected;
+    }
+    return sel;
+  }
+
+  function buildMenuPicker(initialMenuIds = [], initialVariants = {}) {
+    const box = el('div', 'menu-pick');
+    const selectedSet = new Set(initialMenuIds || []);
+    const variants = { ...(initialVariants || {}) };
+    const controls = [];
+    for (const m of state.menus) {
+      const wrap = el('div', 'menu-opt');
+      const lb = document.createElement('label');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = m.id;
+      cb.checked = selectedSet.has(m.id);
+      const priceStr = m.variants
+        ? ''
+        : `（${m.priceYen.toLocaleString('ja-JP')}${m.priceMaxYen > m.priceYen ? '〜' + m.priceMaxYen.toLocaleString('ja-JP') : ''}円 / ${m.durationMinutes}分）`;
+      lb.append(cb, document.createTextNode(m.name + (m.online === false ? '［店頭のみ］' : '') + priceStr));
+      wrap.append(lb);
+      let varSel = null;
+      if (m.variants) {
+        varSel = document.createElement('select');
+        varSel.append(new Option('種類・長さを選んでください', ''));
+        for (const [k, v] of Object.entries(m.variants)) {
+          varSel.append(new Option(`${v.label}（${v.priceYen.toLocaleString('ja-JP')}${v.priceMaxYen > v.priceYen ? '〜' + v.priceMaxYen.toLocaleString('ja-JP') : ''}円 / ${v.durationMinutes}分）`, k));
+        }
+        varSel.value = variants[m.id] || '';
+        varSel.hidden = !cb.checked;
+        cb.addEventListener('change', () => { varSel.hidden = !cb.checked; });
+        wrap.append(varSel);
+      }
+      controls.push({ id: m.id, cb, varSel });
+      box.append(wrap);
+    }
+    function read() {
+      const menuIds = [], outVariants = {};
+      for (const c of controls) {
+        if (!c.cb.checked) continue;
+        menuIds.push(c.id);
+        if (c.varSel) {
+          if (!c.varSel.value) return { error: '種類・長さを選んでください。' };
+          outVariants[c.id] = c.varSel.value;
+        }
+      }
+      if (!menuIds.length) return { error: 'メニューを1つ以上選んでください。' };
+      return { menuIds, variants: Object.keys(outVariants).length ? outVariants : null };
+    }
+    return { box, read };
+  }
+
+  async function formatWarnings(warnings, targetDate) {
+    const lines = [];
+    let extraList = null;
+    for (const w of warnings || []) {
+      if (w.code === 'closed') lines.push('休業日です');
+      else if (w.code === 'past_start') lines.push('過去の時刻です');
+      else if (w.code === 'outside_hours') lines.push('営業時間外です');
+      else if (w.code === 'conflict') {
+        const ids = w.reservationIds || [];
+        const labels = [];
+        for (const id of ids) {
+          let hit = state.reservations.find(x => x.id === id);
+          if (!hit && targetDate) {
+            if (!extraList) {
+              try { extraList = await api(`/api/admin/reservations?from=${targetDate}&to=${targetDate}`); }
+              catch (_) { extraList = []; }
+            }
+            hit = extraList.find(x => x.id === id);
+          }
+          if (hit) {
+            labels.push(hit.kind === 'block'
+              ? `${hit.start.time}〜${hit.end.time}（予定）${hit.title || ''}`
+              : `${hit.start.time}〜${hit.end.time} ${hit.customer?.name || ''} 様`);
+          } else {
+            labels.push(id);
+          }
+        }
+        lines.push('次の予約と重なっています：' + labels.join('、'));
+      } else {
+        lines.push(w.code);
+      }
+    }
+    return lines;
+  }
+
+  function renderWarningBox(container, lines, onForce) {
+    container.textContent = '';
+    const box = el('div', 'warn-box');
+    box.append(el('strong', null, '確認が必要な項目があります：'));
+    const ul = document.createElement('ul');
+    for (const line of lines) ul.append(el('li', null, line));
+    box.append(ul);
+    const forceBtn = el('button', 'danger-solid', 'それでも保存する');
+    forceBtn.type = 'button';
+    forceBtn.onclick = onForce;
+    box.append(forceBtn);
+    container.append(box);
+  }
+
+  function renderRetryBox(container, message, onRetry) {
+    container.textContent = '';
+    const box = el('div', 'retry-box');
+    box.append(el('p', null, message));
+    const btn = el('button', 'btn-primary', '同じ内容で再送信');
+    btn.type = 'button';
+    btn.onclick = onRetry;
+    box.append(btn);
+    container.append(box);
+  }
+
+  // ---- Detail Modal (Reservation or Block) ----
+  function openDetailModal(r) {
+    state.modalTargetId = r.id;
+    if (r.kind === 'block') return openBlockDetailModal(r);
+    openModal('予約の詳細', body => {
+      const statusLabels = { confirmed: '確定', pending: '承認待ち', cancelled: 'キャンセル済み', rejected: 'お断り済み' };
+      const pill = el('span', 'status-pill ' + r.status, statusLabels[r.status] || r.status);
+      body.append(pill);
+
+      const dl = el('dl', 'detail-dl');
+      const addRow = (k, v) => {
+        if (!v) return;
+        const d = document.createElement('div');
+        d.append(el('dt', null, k), el('dd', null, v));
+        dl.append(d);
+      };
+      addRow('日時', `${longLabel(r.start.date)} ${r.start.time}〜${r.end.time}（${r.durationMinutes}分）`);
+      addRow('お名前', (r.customer?.name || '') + ' 様');
+      addRow('電話番号', r.customer?.phone || '');
+      addRow('メールアドレス', r.customer?.email || '');
+      const route = r.source === 'store' ? '店舗登録' : (r.customer?.lineUserId ? 'LINE' : 'WEB');
+      addRow('予約経路', route);
+      addRow('メニュー', formatMenus(r));
+      addRow('料金', formatPrice(r.pricing));
+      addRow('ご要望', r.note || '');
+      if (r.status === 'cancelled' && r.cancelReason) {
+        addRow('キャンセル理由', r.cancelReason === 'store' ? '店舗都合' : 'お客様からのご依頼');
+      }
+      body.append(dl);
+
+      const feedback = el('div');
+      body.append(feedback);
+
+      const active = r.status === 'confirmed' || r.status === 'pending';
+      const actions = el('div', 'panel-actions');
+
+      if (r.status === 'pending') {
+        const approveBtn = el('button', 'btn-primary', '承認する');
+        approveBtn.type = 'button';
+        approveBtn.onclick = async () => {
+          approveBtn.disabled = true;
+          await runStatusAction(r, 'approve', {}, feedback);
+        };
+        actions.append(approveBtn);
+
+        const rejectBtn = el('button', 'danger', 'お断りする');
+        rejectBtn.type = 'button';
+        rejectBtn.onclick = () => {
+          feedback.textContent = '';
+          const box = el('div', 'inline-confirm');
+          box.append(el('p', null, 'この予約をお断りしますか？'));
+          const row = el('div', 'panel-actions');
+          const ok = el('button', 'danger-solid', 'お断りを確定する'); ok.type = 'button';
+          const no = el('button', null, 'やめる'); no.type = 'button';
+          no.onclick = () => { feedback.textContent = ''; };
+          ok.onclick = async () => { ok.disabled = true; await runStatusAction(r, 'reject', {}, feedback); };
+          row.append(ok, no);
+          box.append(row);
+          feedback.append(box);
+        };
+        actions.append(rejectBtn);
+      }
+
+      if (active) {
+        const editBtn = el('button', null, '日時・メニューを変更');
+        editBtn.type = 'button';
+        editBtn.onclick = () => openEditReservationModal(r);
+        actions.append(editBtn);
+
+        const cancelBtn = el('button', 'danger', 'キャンセル');
+        cancelBtn.type = 'button';
+        cancelBtn.onclick = () => {
+          feedback.textContent = '';
+          const box = el('div', 'inline-confirm');
+          box.append(el('p', null, 'キャンセル理由を選んでください'));
+          const radioName = 'cancel-reason-' + r.id;
+          const makeOpt = (val, text, checked) => {
+            const lb = document.createElement('label');
+            const inp = document.createElement('input');
+            inp.type = 'radio'; inp.name = radioName; inp.value = val; inp.checked = checked;
+            lb.append(inp, document.createTextNode(text));
+            return { lb, inp };
+          };
+          const optCust = makeOpt('customer_request', 'お客様からのご依頼', true);
+          const optStore = makeOpt('store', '店舗都合', false);
+          const row = el('div', 'panel-actions');
+          const ok = el('button', 'danger-solid', 'キャンセルを確定する'); ok.type = 'button';
+          const no = el('button', null, 'やめる'); no.type = 'button';
+          no.onclick = () => { feedback.textContent = ''; };
+          ok.onclick = async () => {
+            ok.disabled = true;
+            const reason = optStore.inp.checked ? 'store' : 'customer_request';
+            await runStatusAction(r, 'cancel', { reason }, feedback);
+          };
+          row.append(ok, no);
+          box.append(optCust.lb, optStore.lb, row);
+          feedback.append(box);
+        };
+        actions.append(cancelBtn);
+      }
+
+      if (state.features.karte && r.customerId) {
+        const kBtn = el('button', null, 'カルテを開く');
+        kBtn.type = 'button';
+        kBtn.onclick = () => { closeModal(); openCustomer(r.customerId); };
+        actions.append(kBtn);
+      }
+
+      body.append(actions);
+    });
+  }
+
+  async function runStatusAction(r, kind, extra, feedback) {
+    let reqId = rid();
+    const attempt = async () => {
+      feedback.textContent = '';
+      try {
+        const out = await api(`/api/admin/reservations/${encodeURIComponent(r.id)}/${kind}`, {
+          requestId: reqId, expectedRevision: r.revision, ...extra
+        });
+        if (!out.ok) {
+          if (out.code === 'revision_conflict') {
+            $('error').textContent = '他の画面で変更されています。最新を読み込みます。';
+            closeModal();
+            await loadCalendar({ openTargetId: r.id });
+            return;
+          }
+          feedback.append(el('p', 'error', errorText(out.code)));
+          return;
+        }
+        closeModal();
+        await loadCalendar();
+      } catch (err) {
+        if (err.network) renderRetryBox(feedback, err.message, attempt);
+        else feedback.append(el('p', 'error', err.message));
+      }
+    };
+    await attempt();
+  }
+
+  // ---- Edit Reservation Modal ----
+  function openEditReservationModal(r) {
+    openModal('日時・メニューを変更', body => {
+      const dateInput = document.createElement('input');
+      dateInput.type = 'date';
+      dateInput.value = r.start.date;
+      const timeSel = buildTimeSelect(r.start.time);
+
+      const dtRow = el('div', 'two-col');
+      const dWrap = el('div', 'form-row'); dWrap.append(el('label', null, '日付'), dateInput);
+      const tWrap = el('div', 'form-row'); tWrap.append(el('label', null, '開始時刻'), timeSel);
+      dtRow.append(dWrap, tWrap);
+      body.append(dtRow);
+
+      const picker = buildMenuPicker(r.menuIds || r.effectiveMenuIds || [], r.variants || {});
+      const mWrap = el('div', 'form-row');
+      mWrap.append(el('label', null, 'メニュー'), picker.box);
+      body.append(mWrap);
+
+      const durInput = document.createElement('input');
+      durInput.type = 'number';
+      durInput.min = String(state.slotMinutes || 10);
+      durInput.step = String(state.slotMinutes || 10);
+      durInput.placeholder = '空欄ならメニューから自動計算';
+      const durWrap = el('div', 'form-row');
+      durWrap.append(el('label', null, '所要時間を手で変える（分・任意）'), durInput);
+      body.append(durWrap);
+
+      const feedback = el('div');
+      body.append(feedback);
+
+      const actions = el('div', 'panel-actions');
+      const saveBtn = el('button', 'btn-primary', '変更を保存');
+      saveBtn.type = 'button';
+      const backBtn = el('button', null, '戻る');
+      backBtn.type = 'button';
+      backBtn.onclick = () => openDetailModal(r);
+      actions.append(saveBtn, backBtn);
+      body.append(actions);
+
+      let pendingReqId = null;
+
+      async function submit({ force = false, reuseReqId = false } = {}) {
+        feedback.textContent = '';
+        const picked = picker.read();
+        if (picked.error) { feedback.append(el('p', 'error', picked.error)); return; }
+        if (!dateInput.value) { feedback.append(el('p', 'error', '日付を選んでください。')); return; }
+
+        const payload = {
+          requestId: (reuseReqId && pendingReqId) ? pendingReqId : rid(),
+          expectedRevision: r.revision,
+          date: dateInput.value,
+          time: timeSel.value,
+          menuIds: picked.menuIds,
+          variants: picked.variants,
+          force
+        };
+        if (durInput.value.trim() !== '') {
+          const n = Number(durInput.value.trim());
+          if (!Number.isSafeInteger(n) || n <= 0) {
+            feedback.append(el('p', 'error', '所要時間は1以上の整数（分）で入力してください。'));
+            return;
+          }
+          payload.durationOverrideMinutes = n;
+        }
+        pendingReqId = payload.requestId;
+        saveBtn.disabled = true;
+        try {
+          const out = await api(`/api/admin/reservations/${encodeURIComponent(r.id)}/reschedule`, payload);
+          if (!out.ok) {
+            if (out.code === 'needs_store_confirmation') {
+              const lines = await formatWarnings(out.evaluation?.warnings, payload.date);
+              // Force uses a brand new requestId (same requestId with different force flag would trigger request_id_reused).
+              renderWarningBox(feedback, lines, () => submit({ force: true, reuseReqId: false }));
+              return;
+            }
+            if (out.code === 'revision_conflict') {
+              $('error').textContent = '他の画面で変更されています。最新を読み込みます。';
+              closeModal();
+              await loadCalendar({ openTargetId: r.id });
+              return;
+            }
+            const reasonCode = out.evaluation?.reasons?.[0]?.code || out.code;
+            feedback.append(el('p', 'error', errorText(reasonCode)));
+            return;
+          }
+          state.anchorDate = payload.date;
+          state.focusedId = r.id;
+          closeModal();
+          await loadCalendar();
+        } catch (err) {
+          if (err.network) renderRetryBox(feedback, err.message, () => submit({ force, reuseReqId: true }));
+          else feedback.append(el('p', 'error', err.message));
+        } finally {
+          saveBtn.disabled = false;
+        }
+      }
+
+      saveBtn.onclick = () => submit({ force: false, reuseReqId: false });
+    });
+  }
+
+  // ---- Block Detail Modal (edit = create new THEN delete old; delete) ----
+  function openBlockDetailModal(r) {
+    openModal('個人予定の詳細', body => {
+      const dl = el('dl', 'detail-dl');
+      const addRow = (k, v) => { const d = document.createElement('div'); d.append(el('dt', null, k), el('dd', null, v)); dl.append(d); };
+      addRow('題名', r.title || '（題名なし）');
+      addRow('日時', `${longLabel(r.start.date)} ${r.start.time}〜${r.end.time}`);
+      body.append(dl);
+
+      const feedback = el('div');
+      const editArea = el('div');
+      body.append(editArea, feedback);
+
+      const actions = el('div', 'panel-actions');
+      const editBtn = el('button', null, '時間を変更');
+      editBtn.type = 'button';
+      editBtn.onclick = () => {
+        editArea.textContent = '';
+        feedback.textContent = '';
+        const titleInput = document.createElement('input');
+        titleInput.type = 'text'; titleInput.maxLength = 80; titleInput.value = r.title || '';
+        const dateInput = document.createElement('input');
+        dateInput.type = 'date'; dateInput.value = r.start.date;
+        const startSel = buildTimeSelect(r.start.time);
+        const endSel = buildTimeSelect(r.end.time, { minMinutes: state.slotMinutes || 10 });
+
+        const f1 = el('div', 'form-row'); f1.append(el('label', null, '題名'), titleInput);
+        const f2 = el('div', 'form-row'); f2.append(el('label', null, '日付'), dateInput);
+        const row = el('div', 'two-col');
+        const f3 = el('div', 'form-row'); f3.append(el('label', null, '開始時刻'), startSel);
+        const f4 = el('div', 'form-row'); f4.append(el('label', null, '終了時刻'), endSel);
+        row.append(f3, f4);
+
+        const saveBtn = el('button', 'btn-primary', '変更を保存');
+        saveBtn.type = 'button';
+        let createReqId = null;
+        let cancelReqId = null;
+        let createdNewId = null;
+
+        async function moveBlock({ reuse = false } = {}) {
+          feedback.textContent = '';
+          if (!dateInput.value) { feedback.append(el('p', 'error', '日付を選んでください。')); return; }
+          if (endSel.value <= startSel.value) { feedback.append(el('p', 'error', '終了時刻は開始時刻より後にしてください。')); return; }
+          saveBtn.disabled = true;
+          try {
+            // 1. Always create the new block first so the slot is never lost if creation fails.
+            if (!createdNewId) {
+              createReqId = (reuse && createReqId) ? createReqId : rid();
+              const created = await api('/api/admin/reservations', {
+                requestId: createReqId, kind: 'block',
+                date: dateInput.value, time: startSel.value, endTime: endSel.value,
+                title: titleInput.value.trim()
+              });
+              if (!created.ok) {
+                feedback.append(el('p', 'error', errorText(created.code)));
+                return;
+              }
+              createdNewId = created.reservation.id;
+            }
+            // 2. Delete the old block only after the new block is saved.
+            cancelReqId = (reuse && cancelReqId) ? cancelReqId : rid();
+            const removed = await api(`/api/admin/reservations/${encodeURIComponent(r.id)}/cancel`, {
+              requestId: cancelReqId, expectedRevision: r.revision
+            });
+            if (!removed.ok && removed.code === 'revision_conflict') {
+              $('error').textContent = '他の画面で変更されています。最新を読み込みます。';
+              closeModal();
+              await loadCalendar();
+              return;
+            }
+            state.anchorDate = dateInput.value;
+            state.focusedId = createdNewId;
+            closeModal();
+            await loadCalendar();
+          } catch (err) {
+            if (err.network) renderRetryBox(feedback, err.message, () => moveBlock({ reuse: true }));
+            else feedback.append(el('p', 'error', err.message));
+          } finally {
+            saveBtn.disabled = false;
+          }
+        }
+        saveBtn.onclick = () => moveBlock({ reuse: false });
+        editArea.append(f1, f2, row, saveBtn);
+      };
+      actions.append(editBtn);
+
+      const delBtn = el('button', 'danger', '削除');
+      delBtn.type = 'button';
+      delBtn.onclick = () => {
+        feedback.textContent = '';
+        const box = el('div', 'inline-confirm');
+        box.append(el('p', null, 'この個人予定を削除しますか？'));
+        const row = el('div', 'panel-actions');
+        const ok = el('button', 'danger-solid', '削除を確定する'); ok.type = 'button';
+        const no = el('button', null, 'やめる'); no.type = 'button';
+        no.onclick = () => { feedback.textContent = ''; };
+        ok.onclick = async () => { ok.disabled = true; await runStatusAction(r, 'cancel', {}, feedback); };
+        row.append(ok, no);
+        box.append(row);
+        feedback.append(box);
+      };
+      actions.append(delBtn);
+
+      body.append(actions);
+    });
+  }
+
+  // ---- Create Modal (Customer Reservation or Personal Block) ----
+  function openCreateModal({ date, time } = {}) {
+    const initDate = date || state.anchorDate || salonToday();
+    const info = state.days[initDate];
+    const initTime = time || (info && !info.closed && info.open ? info.open : '10:00');
+    let mode = 'reservation';
+
+    openModal('新しい予約・個人予定を登録', body => {
+      const tabs = el('div', 'tabs');
+      const tabRes = el('button', 'btn-toggle', 'お客様の予約'); tabRes.type = 'button';
+      const tabBlk = el('button', 'btn-toggle', '個人予定'); tabBlk.type = 'button';
+      tabs.append(tabRes, tabBlk);
+
+      const formBox = el('div');
+      body.append(tabs, formBox);
+
+      function renderMode() {
+        tabRes.setAttribute('aria-pressed', String(mode === 'reservation'));
+        tabBlk.setAttribute('aria-pressed', String(mode === 'block'));
+        formBox.textContent = '';
+        if (mode === 'reservation') buildReservationForm(formBox, initDate, initTime);
+        else buildBlockForm(formBox, initDate, initTime);
+      }
+
+      tabRes.onclick = () => { mode = 'reservation'; renderMode(); };
+      tabBlk.onclick = () => { mode = 'block'; renderMode(); };
+      renderMode();
+    });
+  }
+
+  function buildReservationForm(container, initDate, initTime) {
+    const nameInput = document.createElement('input'); nameInput.type = 'text'; nameInput.maxLength = 40; nameInput.placeholder = '山田 太郎';
+    const phoneInput = document.createElement('input'); phoneInput.type = 'tel'; phoneInput.maxLength = 40; phoneInput.placeholder = '090-1234-5678';
+    const emailInput = document.createElement('input'); emailInput.type = 'email'; emailInput.maxLength = 254; emailInput.placeholder = '任意';
+    const noteInput = document.createElement('textarea'); noteInput.rows = 2; noteInput.maxLength = 500;
+    const dateInput = document.createElement('input'); dateInput.type = 'date'; dateInput.value = initDate;
+    const timeSel = buildTimeSelect(initTime);
+    const durInput = document.createElement('input');
+    durInput.type = 'number'; durInput.min = String(state.slotMinutes || 10); durInput.step = String(state.slotMinutes || 10);
+    durInput.placeholder = '空欄ならメニューから自動計算';
+
+    // Karte customer lookup when karte feature is enabled
+    if (state.features.karte) {
+      const kp = el('div', 'karte-pick');
+      kp.append(el('label', null, 'カルテからお客様を探す（任意）'));
+      const row = el('div', 'karte-pick-row');
+      const qIn = document.createElement('input'); qIn.type = 'search'; qIn.placeholder = '名前または電話番号';
+      const qBtn = el('button', null, '探す'); qBtn.type = 'button';
+      const resBox = el('div', 'karte-results');
+      qBtn.onclick = async () => {
+        resBox.textContent = '';
+        try {
+          const list = await api('/api/admin/customers?q=' + encodeURIComponent(qIn.value));
+          if (!list.length) { resBox.append(el('span', 'note', '見つかりません。')); return; }
+          for (const c of list.slice(0, 10)) {
+            const b = el('button', null, `${c.name} 様（${c.phone}）`);
+            b.type = 'button';
+            b.onclick = async () => {
+              nameInput.value = c.name || '';
+              phoneInput.value = c.phone || '';
+              try {
+                const detail = await api('/api/admin/customers/' + encodeURIComponent(c.id));
+                if (detail && detail.email) emailInput.value = detail.email;
+              } catch (_) {}
+            };
+            resBox.append(b);
+          }
+        } catch (err) {
+          resBox.append(el('span', 'error', err.message));
+        }
+      };
+      row.append(qIn, qBtn);
+      kp.append(row, resBox);
+      container.append(kp);
+    }
+
+    const dtRow = el('div', 'two-col');
+    const rDate = el('div', 'form-row'); rDate.append(el('label', null, '日付'), dateInput);
+    const rTime = el('div', 'form-row'); rTime.append(el('label', null, '開始時刻'), timeSel);
+    dtRow.append(rDate, rTime);
+    container.append(dtRow);
+
+    const rName = el('div', 'form-row'); rName.append(el('label', null, 'お名前（必須）'), nameInput);
+    const rPhone = el('div', 'form-row'); rPhone.append(el('label', null, '電話番号（必須）'), phoneInput);
+    const rEmail = el('div', 'form-row'); rEmail.append(el('label', null, 'メールアドレス（任意）'), emailInput);
+    const picker = buildMenuPicker([], {});
+    const rMenu = el('div', 'form-row'); rMenu.append(el('label', null, 'メニュー（必須）'), picker.box);
+    const rDur = el('div', 'form-row'); rDur.append(el('label', null, '所要時間を手で変える（分・任意）'), durInput);
+    const rNote = el('div', 'form-row'); rNote.append(el('label', null, 'ご要望（任意）'), noteInput);
+    container.append(rName, rPhone, rEmail, rMenu, rDur, rNote);
+
+    const feedback = el('div');
+    container.append(feedback);
+
+    const actions = el('div', 'panel-actions');
+    const saveBtn = el('button', 'btn-primary', '予約を登録する');
+    saveBtn.type = 'button';
+    actions.append(saveBtn);
+    container.append(actions);
+
+    let pendingReqId = null;
+
+    async function submit({ force = false, reuseReqId = false } = {}) {
+      feedback.textContent = '';
+      if (!dateInput.value) { feedback.append(el('p', 'error', '日付を選んでください。')); return; }
+      if (!nameInput.value.trim()) { feedback.append(el('p', 'error', 'お名前を入力してください。')); return; }
+      if (!phoneInput.value.trim()) { feedback.append(el('p', 'error', '電話番号を入力してください。')); return; }
+      const picked = picker.read();
+      if (picked.error) { feedback.append(el('p', 'error', picked.error)); return; }
+
+      const customer = { name: nameInput.value.trim(), phone: phoneInput.value.trim() };
+      if (emailInput.value.trim()) customer.email = emailInput.value.trim();
+
+      const payload = {
+        requestId: (reuseReqId && pendingReqId) ? pendingReqId : rid(),
+        date: dateInput.value,
+        time: timeSel.value,
+        menuIds: picked.menuIds,
+        variants: picked.variants,
+        customer,
+        note: noteInput.value.trim() || null,
+        force
+      };
+      if (durInput.value.trim() !== '') {
+        const n = Number(durInput.value.trim());
+        if (!Number.isSafeInteger(n) || n <= 0) {
+          feedback.append(el('p', 'error', '所要時間は1以上の整数（分）で入力してください。'));
+          return;
+        }
+        payload.durationOverrideMinutes = n;
+      }
+      pendingReqId = payload.requestId;
+      saveBtn.disabled = true;
+      try {
+        const out = await api('/api/admin/reservations', payload);
+        if (!out.ok) {
+          if (out.code === 'needs_store_confirmation') {
+            const lines = await formatWarnings(out.evaluation?.warnings, payload.date);
+            renderWarningBox(feedback, lines, () => submit({ force: true, reuseReqId: false }));
+            return;
+          }
+          const reasonCode = out.evaluation?.reasons?.[0]?.code || out.code;
+          feedback.append(el('p', 'error', errorText(reasonCode)));
+          return;
+        }
+        state.anchorDate = payload.date;
+        state.focusedId = out.reservation.id;
+        closeModal();
+        await loadCalendar();
+      } catch (err) {
+        if (err.network) renderRetryBox(feedback, err.message, () => submit({ force, reuseReqId: true }));
+        else feedback.append(el('p', 'error', err.message));
+      } finally {
+        saveBtn.disabled = false;
+      }
+    }
+
+    saveBtn.onclick = () => submit({ force: false, reuseReqId: false });
+  }
+
+  function buildBlockForm(container, initDate, initTime) {
+    const titleInput = document.createElement('input'); titleInput.type = 'text'; titleInput.maxLength = 80; titleInput.placeholder = '休憩・買い出しなど';
+    const dateInput = document.createElement('input'); dateInput.type = 'date'; dateInput.value = initDate;
+    const startSel = buildTimeSelect(initTime);
+    const step = state.slotMinutes || 10;
+    const defaultEndMin = Math.min(1440 - step, toMin(initTime) + 60);
+    const endSel = buildTimeSelect(toTime(defaultEndMin), { minMinutes: step });
+
+    const rTitle = el('div', 'form-row'); rTitle.append(el('label', null, '題名'), titleInput);
+    const rDate = el('div', 'form-row'); rDate.append(el('label', null, '日付'), dateInput);
+    const row = el('div', 'two-col');
+    const rStart = el('div', 'form-row'); rStart.append(el('label', null, '開始時刻'), startSel);
+    const rEnd = el('div', 'form-row'); rEnd.append(el('label', null, '終了時刻'), endSel);
+    row.append(rStart, rEnd);
+    container.append(rTitle, rDate, row);
+
+    const feedback = el('div');
+    container.append(feedback);
+
+    const actions = el('div', 'panel-actions');
+    const saveBtn = el('button', 'btn-primary', '個人予定を登録する');
+    saveBtn.type = 'button';
+    actions.append(saveBtn);
+    container.append(actions);
+
+    let pendingReqId = null;
+
+    async function submit({ reuseReqId = false } = {}) {
+      feedback.textContent = '';
+      if (!dateInput.value) { feedback.append(el('p', 'error', '日付を選んでください。')); return; }
+      if (endSel.value <= startSel.value) { feedback.append(el('p', 'error', '終了時刻は開始時刻より後にしてください。')); return; }
+      const payload = {
+        requestId: (reuseReqId && pendingReqId) ? pendingReqId : rid(),
+        kind: 'block',
+        date: dateInput.value,
+        time: startSel.value,
+        endTime: endSel.value,
+        title: titleInput.value.trim()
+      };
+      pendingReqId = payload.requestId;
+      saveBtn.disabled = true;
+      try {
+        const out = await api('/api/admin/reservations', payload);
+        if (!out.ok) { feedback.append(el('p', 'error', errorText(out.code))); return; }
+        state.anchorDate = payload.date;
+        state.focusedId = out.reservation.id;
+        closeModal();
+        await loadCalendar();
+      } catch (err) {
+        if (err.network) renderRetryBox(feedback, err.message, () => submit({ reuseReqId: true }));
+        else feedback.append(el('p', 'error', err.message));
+      } finally {
+        saveBtn.disabled = false;
+      }
+    }
+
+    saveBtn.onclick = () => submit({ reuseReqId: false });
   }
 
   // ---- カルテ ----
-  const STATUS = { confirmed: '', pending: '（承認待ち）', cancelled: '（キャンセル）', rejected: '（お断り）' };
-  let current = null;
+  const K_STATUS = { confirmed: '', pending: '（承認待ち）', cancelled: '（キャンセル）', rejected: '（お断り）' };
+  let currentCustomer = null;
   async function searchCustomers() {
-    const list = await call('/api/admin/customers?q=' + encodeURIComponent($('k-q').value));
+    const list = await api('/api/admin/customers?q=' + encodeURIComponent($('k-q').value));
     const box = $('k-list'); box.textContent = '';
-    if (!list.length) box.textContent = '見つかりません。';
+    if (!list.length) { box.textContent = '見つかりません。'; return; }
     for (const c of list) {
-      const b = document.createElement('button'); b.type = 'button'; b.style.margin = '4px';
-      b.textContent = `${c.name} 様（${c.phone}・${c.visits}件）`; b.onclick = () => openCustomer(c.id); box.append(b);
+      const b = el('button', null, `${c.name} 様（${c.phone}・${c.visits}件）`);
+      b.type = 'button'; b.style.margin = '4px';
+      b.onclick = () => openCustomer(c.id);
+      box.append(b);
     }
   }
   async function openCustomer(id) {
-    current = await call('/api/admin/customers/' + encodeURIComponent(id));
+    currentCustomer = await api('/api/admin/customers/' + encodeURIComponent(id));
     $('k-detail').hidden = false;
-    $('k-name').textContent = current.name + ' 様';
-    $('k-info').textContent = `${current.phone}${current.line ? '　LINEあり' : ''}　予約 ${current.visits}件`;
-    $('k-profile').value = current.profileNote;
+    $('k-name').textContent = currentCustomer.name + ' 様';
+    $('k-info').textContent = `${currentCustomer.phone}${currentCustomer.line ? '　LINEあり' : ''}　予約 ${currentCustomer.visits}件`;
+    $('k-profile').value = currentCustomer.profileNote || '';
     const notes = $('k-notes'); notes.textContent = '';
-    for (const n of current.notes) { const d = document.createElement('div'); d.className = 'r'; d.style.whiteSpace = 'pre-line'; d.textContent = `${n.at.slice(0, 10)}\n${n.text}`; notes.append(d); }
+    for (const n of currentCustomer.notes) {
+      const d = el('div', 'r', `${n.at.slice(0, 10)}\n${n.text}`);
+      d.style.whiteSpace = 'pre-line';
+      notes.append(d);
+    }
     const h = $('k-history'); h.textContent = '';
-    for (const r of current.history) { const d = document.createElement('div'); d.className = 'r'; d.textContent = `${label(r.date)} ${r.time}　${r.menus.join('、')}${STATUS[r.status] || ''}`; h.append(d); }
+    for (const r of currentCustomer.history) {
+      h.append(el('div', 'r', `${shortLabel(r.date)} ${r.time}　${r.menus.join('、')}${K_STATUS[r.status] || ''}`));
+    }
     $('karte').scrollIntoView();
   }
   $('k-search').onclick = () => searchCustomers().catch(e => { $('error').textContent = e.message; });
   $('k-note-add').onclick = async () => {
-    const text = $('k-note').value.trim(); if (!text || !current) return;
-    await call(`/api/admin/customers/${encodeURIComponent(current.id)}/notes`, { requestId: rid(), text });
-    $('k-note').value = ''; openCustomer(current.id);
+    const text = $('k-note').value.trim(); if (!text || !currentCustomer) return;
+    await api(`/api/admin/customers/${encodeURIComponent(currentCustomer.id)}/notes`, { requestId: rid(), text });
+    $('k-note').value = '';
+    openCustomer(currentCustomer.id);
   };
   $('k-profile-save').onclick = async () => {
-    if (!current) return;
-    const out = await call(`/api/admin/customers/${encodeURIComponent(current.id)}/profile`, { profileNote: $('k-profile').value, expectedRevision: current.revision });
+    if (!currentCustomer) return;
+    const out = await api(`/api/admin/customers/${encodeURIComponent(currentCustomer.id)}/profile`, { profileNote: $('k-profile').value, expectedRevision: currentCustomer.revision });
     if (!out.ok) $('error').textContent = '他の画面で変更されています。開き直してください。';
-    openCustomer(current.id);
+    openCustomer(currentCustomer.id);
   };
 
+  // ---- 臨時休業・臨時営業 ----
   async function special(value) {
     const date = $('sd-date').value;
     if (!date) { $('sd-result').textContent = '日付を選んでください。'; return; }
-    await call('/api/admin/special-days', { date, value });
+    await api('/api/admin/special-days', { date, value });
     $('sd-result').textContent = value === null ? `${date} の設定を消しました。` : value.closed ? `${date} を休みにしました。` : `${date} を ${value.open}〜${value.close} の営業にしました。`;
+    await loadCalendar();
   }
-
-  $('enter').onclick = () => { token = $('token').value; sessionStorage.setItem('adminToken', token); load().catch(e => { $('error').textContent = e.message; }); };
-  $('reload').onclick = () => load().catch(e => { $('error').textContent = e.message; });
-  $('show-all').onclick = () => { history.replaceState(null, '', location.pathname); load().catch(e => { $('error').textContent = e.message; }); };
-  window.addEventListener('hashchange', () => { if (token) load().catch(e => { $('error').textContent = e.message; }); });
   $('sd-save').onclick = () => special($('sd-closed').checked ? { closed: true } : { open: $('sd-open').value, close: $('sd-close').value }).catch(e => { $('sd-result').textContent = e.message; });
   $('sd-clear').onclick = () => special(null).catch(e => { $('sd-result').textContent = e.message; });
-  if (token) load().catch(e => { $('error').textContent = e.message; });
+
+  // ---- Navigation & Startup ----
+  async function applyHashAndLoad() {
+    const { targetId, targetDate } = readHashTarget();
+    state.focusedId = targetId;
+    if (targetDate) state.anchorDate = targetDate;
+    else state.anchorDate = salonToday();
+    await loadCalendar({ openTargetId: targetId, autoScroll: !targetId });
+  }
+
+  $('enter').onclick = () => {
+    state.token = $('token').value;
+    sessionStorage.setItem('adminToken', state.token);
+    applyHashAndLoad().catch(e => { $('error').textContent = e.message; });
+  };
+  $('reloadBtn').onclick = () => loadCalendar().catch(e => { $('error').textContent = e.message; });
+  $('prevBtn').onclick = () => {
+    state.anchorDate = addDays(state.anchorDate, state.view === 'week' ? -7 : -1);
+    loadCalendar().catch(e => { $('error').textContent = e.message; });
+  };
+  $('nextBtn').onclick = () => {
+    state.anchorDate = addDays(state.anchorDate, state.view === 'week' ? 7 : 1);
+    loadCalendar().catch(e => { $('error').textContent = e.message; });
+  };
+  $('todayBtn').onclick = () => {
+    state.anchorDate = salonToday();
+    loadCalendar({ autoScroll: true }).catch(e => { $('error').textContent = e.message; });
+  };
+  $('viewWeek').onclick = () => {
+    state.view = 'week';
+    loadCalendar().catch(e => { $('error').textContent = e.message; });
+  };
+  $('viewDay').onclick = () => {
+    state.view = 'day';
+    loadCalendar().catch(e => { $('error').textContent = e.message; });
+  };
+  $('addBtn').onclick = () => openCreateModal({ date: state.anchorDate });
+  $('pendingBar').onclick = () => {
+    const first = state.pendingList[0];
+    if (!first) return;
+    state.anchorDate = first.start.date;
+    state.focusedId = first.id;
+    loadCalendar({ openTargetId: first.id }).catch(e => { $('error').textContent = e.message; });
+  };
+  window.addEventListener('hashchange', () => {
+    if (state.token) applyHashAndLoad().catch(e => { $('error').textContent = e.message; });
+  });
+
+  if (state.token) applyHashAndLoad().catch(e => { $('error').textContent = e.message; });
 })();
 </script>
 </body>
