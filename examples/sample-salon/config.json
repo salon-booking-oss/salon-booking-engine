@@ -12,7 +12,16 @@
     "model": "claude-sonnet-5-5"
   },
   "notify": {
-    "owner": "email"
+    "owner": "email",
+    "customer": {
+      "line": true,
+      "email": true
+    },
+    "reminder": {
+      "enabled": true,
+      "daysBefore": 1,
+      "time": "19:00"
+    }
   },
   "site": {
     "address": "（住所）",

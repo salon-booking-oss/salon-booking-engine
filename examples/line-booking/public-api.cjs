@@ -3,11 +3,11 @@
 // (scripts/build-demo.cjs), so the demo always shows exactly what the real server would.
 
 // window.SALON for the booking page. Values the browser may know: never put tokens or secrets here.
-function browserConfigScript(config, { liffId = null } = {}) {
+function browserConfigScript(config, { liffId = null, askEmail = false } = {}) {
   const value = {
     name: config.salon.name, timeZone: config.salon.timeZone, liffId: liffId || null, themeColor: config.site?.themeColor || null,
     homepage: config.features.homepage, cancelMinutesBefore: config.booking.customerCancelMinutesBefore,
-    phone: config.site?.phone || '', lineUrl: config.site?.lineUrl || ''
+    phone: config.site?.phone || '', lineUrl: config.site?.lineUrl || '', askEmail: !!askEmail
   };
   return `window.SALON=${JSON.stringify(value).replace(/</g, '\\u003c')};`;
 }

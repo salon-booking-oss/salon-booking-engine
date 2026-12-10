@@ -85,22 +85,25 @@ test('mailer: Gmail address and app password are needed; spaces in the app passw
 test('email (default): owner gets new bookings and customer cancels by mail, no LINE push to the owner', async t => {
   const mail = fakeMail();
   const s = await start({ env: { ...MAIL_ENV, OWNER_LINE_USER_ID: 'U' + 'b'.repeat(32) }, mail }); t.after(s.close);
-  const made = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'mail-req-00001', menuIds: ['cut'], date: '2026-12-01', time: '12:30', customer: { name: '山田', phone: '09000000000' }, note: '短めで' } });
+  const made = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'mail-req-00001', menuIds: ['cut'], date: '2026-12-01', time: '12:30', customer: { name: '山田', phone: '09000000000', email: 'yamada@example.invalid' }, note: '短めで' } });
   assert.equal(made.status, 200);
-  assert.equal(mail.sent.length, 1);
-  assert.equal(mail.sent[0].from, 'owner@example.invalid');
-  assert.equal(mail.sent[0].to, 'owner@example.invalid');
-  assert.equal(mail.sent[0].subject, '【新しい予約】12/1 12:30 山田様');
-  assert.match(mail.sent[0].text, /2026-12-01 12:30〜[\s\S]*山田 様 09000000000（WEB）[\s\S]*ご要望：短めで/);
+  const ownerMails = () => mail.sent.filter(m => m.to === 'owner@example.invalid');
+  assert.equal(ownerMails().length, 1);
+  assert.equal(ownerMails()[0].from, 'owner@example.invalid');
+  assert.equal(ownerMails()[0].to, 'owner@example.invalid');
+  assert.equal(ownerMails()[0].subject, '【新しい予約】12/1 12:30 山田様');
+  assert.match(ownerMails()[0].text, /2026-12-01 12:30〜[\s\S]*4,000円[\s\S]*山田 様 09000000000（WEB）[\s\S]*ご要望：短めで/);
+  assert.match(ownerMails()[0].text, /https:\/\/booking\.example\/admin\.html#r=[^&\s]+&d=2026-12-01/);
+  assert.doesNotMatch(ownerMails()[0].text, /yamada@example\.invalid/);
   assert.equal(s.calls.filter(c => c.url.endsWith('/push')).length, 0, 'no LINE message is used for the owner');
   const token = decodeURIComponent(made.body.cancelUrl.split('token=')[1]);
   await s.call(`/api/reservations/${made.body.reservation.id}/cancel`, { method: 'POST', body: { requestId: 'mail-req-00002', cancelToken: token } });
-  assert.equal(mail.sent.length, 2);
-  assert.match(mail.sent[1].subject, /^【キャンセル】12\/1 12:30 山田様$/);
+  assert.equal(ownerMails().length, 2);
+  assert.match(ownerMails()[1].subject, /^【キャンセル】12\/1 12:30 山田様$/);
   // The owner's own actions send nothing.
   const admin = { Authorization: 'Bearer ' + BASE_ENV.ADMIN_TOKEN };
   await s.call('/api/admin/reservations', { method: 'POST', headers: admin, body: { requestId: 'mail-req-00003', menuIds: ['cut'], date: '2026-12-02', time: '11:00', customer: { name: '店', phone: '09000000001' } } });
-  assert.equal(mail.sent.length, 2);
+  assert.equal(ownerMails().length, 2);
 });
 
 test('email not set up: clear Japanese log at start, bookings still work; a failing send keeps the booking', async t => {
@@ -111,16 +114,17 @@ test('email not set up: clear Japanese log at start, bookings still work; a fail
 
   const broken = { sendMail: async () => { throw new Error('Invalid login'); } };
   const s2 = await start({ env: MAIL_ENV, mail: broken }); t.after(s2.close);
-  const made2 = await s2.call('/api/reservations', { method: 'POST', body: { requestId: 'badmail-req-01', menuIds: ['cut'], date: '2026-12-01', time: '12:30', customer: { name: '山田', phone: '09000000000' } } });
+  const made2 = await s2.call('/api/reservations', { method: 'POST', body: { requestId: 'badmail-req-01', menuIds: ['cut'], date: '2026-12-01', time: '12:30', customer: { name: '山田', phone: '09000000000', email: 'yamada@example.invalid' } } });
   assert.equal(made2.status, 200);
   assert.match(s2.logs.join('\n'), /店主への通知に失敗しました（予約はできています）: Invalid login/);
 });
 
 test('none: nothing is sent and nothing is logged about it', async t => {
   const mail = fakeMail();
-  const s = await start({ config: { notify: { owner: 'none' } }, env: MAIL_ENV, mail }); t.after(s.close);
+  const s = await start({ config: { notify: { owner: 'none', customer: { email: false } } }, env: MAIL_ENV, mail }); t.after(s.close);
   assert.doesNotMatch(s.logs.join('\n'), /店主/);
-  await s.call('/api/reservations', { method: 'POST', body: { requestId: 'none-req-00001', menuIds: ['cut'], date: '2026-12-01', time: '12:30', customer: { name: '山田', phone: '09000000000' } } });
+  const made = await s.call('/api/reservations', { method: 'POST', body: { requestId: 'none-req-00001', menuIds: ['cut'], date: '2026-12-01', time: '12:30', customer: { name: '山田', phone: '09000000000' } } });
+  assert.equal(made.status, 200);
   assert.equal(mail.sent.length, 0);
 });
 

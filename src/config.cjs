@@ -138,15 +138,33 @@ function normalizeConfig(input) {
   for (const k of ['dailyLimitPerUser', 'dailyLimitTotal']) if (aiIn[k] !== undefined && !isInt(aiIn[k], 0)) fail('invalid_config', `ai.${k} は0以上の整数（0は上限なし）`);
   const ai = Object.freeze({ provider, model: aiIn.model || { anthropic: 'claude-sonnet-5-5', gemini: 'gemini-3.1-flash-lite', openai: 'gpt-5.6-luna' }[provider],
     dailyLimitPerUser: aiIn.dailyLimitPerUser || 0, dailyLimitTotal: aiIn.dailyLimitTotal || 0 });
-  // Where the owner hears about customer bookings, changes and cancellations.
+  // Notifications: owner notices ("email" | "line" | "none"), customer notices (LINE / email), and reminders.
   // "email" (default): to the owner's own Gmail (OWNER_EMAIL + GMAIL_APP_PASSWORD). Uses no LINE messages.
   // "line": LINE push to OWNER_LINE_USER_ID (counts toward the LINE plan's monthly message limit). "none": no notice.
   const notifyIn = input.notify === undefined ? {} : input.notify;
-  if (!isObj(notifyIn)) fail('invalid_config', 'notify は {"owner": "email"} の形で書いてください');
-  for (const k of Object.keys(notifyIn)) if (k !== 'owner') fail('invalid_config', `notify.${k} は使えません（owner だけ）`);
+  if (!isObj(notifyIn)) fail('invalid_config', 'notify は {"owner": "email", "customer": {"line": true, "email": true}, "reminder": {"enabled": true, "daysBefore": 1, "time": "19:00"}} の形で書いてください');
+  for (const k of Object.keys(notifyIn)) if (!['owner', 'customer', 'reminder'].includes(k)) fail('invalid_config', `notify.${k} は使えません（owner / customer / reminder）`);
   const ownerNotify = notifyIn.owner ?? 'email';
   if (!['email', 'line', 'none'].includes(ownerNotify)) fail('invalid_config', 'notify.owner は email / line / none のどれか');
-  const notify = Object.freeze({ owner: ownerNotify });
+
+  const custIn = notifyIn.customer === undefined ? {} : notifyIn.customer;
+  if (!isObj(custIn)) fail('invalid_config', 'notify.customer は {"line": true/false, "email": true/false} の形で書いてください');
+  for (const k of Object.keys(custIn)) if (!['line', 'email'].includes(k)) fail('invalid_config', `notify.customer.${k} は使えません（line / email）`);
+  if (custIn.line !== undefined && typeof custIn.line !== 'boolean') fail('invalid_config', 'notify.customer.line は true か false');
+  if (custIn.email !== undefined && typeof custIn.email !== 'boolean') fail('invalid_config', 'notify.customer.email は true か false');
+  const customerNotify = Object.freeze({ line: custIn.line !== false, email: custIn.email !== false });
+
+  const remIn = notifyIn.reminder === undefined ? {} : notifyIn.reminder;
+  if (!isObj(remIn)) fail('invalid_config', 'notify.reminder は {"enabled": true/false, "daysBefore": 1, "time": "19:00"} の形で書いてください');
+  for (const k of Object.keys(remIn)) if (!['enabled', 'daysBefore', 'time'].includes(k)) fail('invalid_config', `notify.reminder.${k} は使えません（enabled / daysBefore / time）`);
+  if (remIn.enabled !== undefined && typeof remIn.enabled !== 'boolean') fail('invalid_config', 'notify.reminder.enabled は true か false');
+  const daysBefore = remIn.daysBefore ?? 1;
+  if (!isInt(daysBefore, 0) || daysBefore > 7) fail('invalid_config', 'notify.reminder.daysBefore は 0〜7 の整数');
+  const remTime = remIn.time ?? '19:00';
+  if (!T.isTime(remTime)) fail('invalid_config', 'notify.reminder.time は "00:00"〜"23:59" の "HH:MM" 形式で書いてください');
+  const reminderNotify = Object.freeze({ enabled: remIn.enabled !== false, daysBefore, time: remTime });
+
+  const notify = Object.freeze({ owner: ownerNotify, customer: customerNotify, reminder: reminderNotify });
   return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, specialDays }, menus, rules, features, site, ai, notify });
 }
 

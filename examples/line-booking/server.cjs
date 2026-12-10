@@ -12,8 +12,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { createBookingService, createMemoryStore, createFirestoreStore, BookingError } = require('../../src/index.cjs');
-const { createLine, messageFor, ownerNoticeFor, verifySignature } = require('./line.cjs');
-const { createOwnerMailer } = require('./mail.cjs');
+const { createLine, ownerNoticeFor, verifySignature } = require('./line.cjs');
+const { createOwnerMailer, createMailer } = require('./mail.cjs');
+const { createCustomerNotifier } = require('./customer-notify.cjs');
 const { createReception, RECEPTION_ACTOR, RECEPTION_VIA, MAIN_BUTTONS } = require('../../src/ai/reception.cjs');
 const { renderHomepage } = require('./homepage.cjs');
 const { browserConfigScript, customerAvailability } = require('./public-api.cjs');
@@ -52,19 +53,25 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
   const line = createLine({ loginChannelId: env.LINE_LOGIN_CHANNEL_ID, channelAccessToken: env.LINE_CHANNEL_ACCESS_TOKEN, fetchImpl, log });
   if (!env.CANCEL_SECRET || env.CANCEL_SECRET.length < 32) throw new Error('CANCEL_SECRET (32+ characters) is required. See .env.example');
 
+  const publicUrl = (env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
+  let customerNotifier = { notifyEvent: async () => ({ sent: false, channel: 'none' }), sendReminder: async () => ({ sent: false, channel: 'none' }) };
+  let notifyOwner = async () => {};
+
   const svc = createBookingService({
     config, store, cancelSecret: env.CANCEL_SECRET, ...(now ? { now } : {}),
     hooks: {
       // Runs after the booking is saved. A failure here never cancels the booking.
       onCommitted: async event => {
-        // Made in the AI受付 chat: the AI's reply (free) already tells the customer, so no push (it would arrive twice).
         const fromAi = event.actor?.via === RECEPTION_VIA || event.actor?.staffId === RECEPTION_ACTOR.staffId;
-        const userId = event.reservation.customer?.lineUserId;
-        const text = messageFor(event, config.salon.name);
-        if (userId && text && !fromAi) await line.push(userId, text);
+        try {
+          const res = await customerNotifier.notifyEvent(event);
+          if (res && res.error) log.error('お客様への通知に失敗しました（予約はできています）:', res.error);
+        } catch (err) {
+          log.error('お客様への通知に失敗しました（予約はできています）:', err.message);
+        }
         // The owner hears about every customer booking, change and cancellation (config "notify": {"owner"}).
         if (event.actor?.kind === 'customer' || fromAi) {
-          const notice = ownerNoticeFor(event);
+          const notice = ownerNoticeFor(event, { publicUrl });
           if (notice) await notifyOwner(notice).catch(err => log.error('店主への通知に失敗しました（予約はできています）:', err.message));
         }
       },
@@ -72,19 +79,56 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     }
   });
 
+  const startupWarnings = [];
+  if (!publicUrl) startupWarnings.push('PUBLIC_URL が設定されていないため、通知にキャンセル用リンクや管理画面リンクは入りません');
+
+  // Customer notices: LINE push or e-mail (same Gmail account as owner notices).
+  let customerMailer = null;
+  if (svc.config.notify.customer.email) {
+    const res = createMailer({ env, transport: mailTransport, fromName: svc.config.salon.name });
+    if (res.mailer) customerMailer = res.mailer;
+    else if (res.noLibrary) startupWarnings.push('お客様へのメール通知はオフです。nodemailer が入っていません（npm install を実行してください）。予約は通常どおり受け付けます');
+    else startupWarnings.push(`お客様へのメール通知はオフです。環境変数 ${res.missing.join(', ')} を設定してください（Gmailのアドレスとアプリパスワード）。予約は通常どおり受け付けます`);
+  }
+  const askEmail = svc.config.notify.customer.email && !!customerMailer;
+  customerNotifier = createCustomerNotifier({ config: svc.config, line, mailer: customerMailer, publicUrl, cancelTokenFor: svc.cancelTokenFor });
+
   // Owner notices: e-mail (default), LINE push, or none. Missing settings never stop bookings, they only turn the notice off.
-  let notifyOwner = async () => {};
-  const ownerWarnings = [];
   const ownerMode = svc.config.notify.owner;
   if (ownerMode === 'email') {
     const { mailer, missing, noLibrary } = createOwnerMailer({ env, transport: mailTransport });
     if (mailer) notifyOwner = n => mailer.send(n.subject, n.text);
-    else if (noLibrary) ownerWarnings.push('店主へのメール通知はオフです。nodemailer が入っていません（npm install を実行してください）。予約は通常どおり受け付けます');
-    else ownerWarnings.push(`店主へのメール通知はオフです。環境変数 ${missing.join(', ')} を設定してください（Gmailのアドレスとアプリパスワード）。予約は通常どおり受け付けます`);
+    else if (noLibrary) startupWarnings.push('店主へのメール通知はオフです。nodemailer が入っていません（npm install を実行してください）。予約は通常どおり受け付けます');
+    else startupWarnings.push(`店主へのメール通知はオフです。環境変数 ${missing.join(', ')} を設定してください（Gmailのアドレスとアプリパスワード）。予約は通常どおり受け付けます`);
   } else if (ownerMode === 'line') {
     const missing = ['OWNER_LINE_USER_ID', 'LINE_CHANNEL_ACCESS_TOKEN'].filter(k => !env[k]);
     if (!missing.length) notifyOwner = async n => { await line.push(env.OWNER_LINE_USER_ID, n.text); };
-    else ownerWarnings.push(`店主へのLINE通知はオフです。環境変数 ${missing.join(', ')} を設定してください。予約は通常どおり受け付けます`);
+    else startupWarnings.push(`店主へのLINE通知はオフです。環境変数 ${missing.join(', ')} を設定してください。予約は通常どおり受け付けます`);
+  }
+
+  async function runScheduled() {
+    const confirmed = await svc.autoConfirmDue();
+    const due = await svc.claimDueReminders();
+    const reminded = [], failed = [];
+    for (const r of due) {
+      try {
+        const res = await customerNotifier.sendReminder(r);
+        if (res.sent) {
+          await svc.recordReminderResult(r.id, { forKey: r.reminder.for, sent: true });
+          reminded.push(r.id);
+        } else if (res.error) {
+          log.error('リマインド送信に失敗しました:', res.error);
+          await svc.recordReminderResult(r.id, { forKey: r.reminder.for, sent: false, error: res.error });
+          failed.push(r.id);
+        }
+      } catch (err) {
+        log.error('リマインド送信に失敗しました:', err.message);
+        await svc.recordReminderResult(r.id, { forKey: r.reminder.for, sent: false, error: err.message });
+        failed.push(r.id);
+      }
+    }
+    save();
+    return { confirmed, reminded, failed };
   }
 
   // AI受付 (features.aiReception in the salon config + ANTHROPIC_API_KEY + LINE_CHANNEL_SECRET).
@@ -109,7 +153,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         ...(now ? { now } : {}), log });
     }
   }
-  for (const w of ownerWarnings) (log.warn || log.error).call(log, w);
+  for (const w of startupWarnings) (log.warn || log.error).call(log, w);
   const readRaw = req => new Promise((resolve, reject) => {
     let size = 0; const chunks = [];
     req.on('data', c => { size += c.length; if (size > 256 * 1024) { reject(new BookingError('payload_too_large')); req.destroy(); } else chunks.push(c); });
@@ -136,12 +180,15 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch (_) { reject(new BookingError('invalid_json')); } });
     req.on('error', reject);
   });
-  const isAdmin = req => {
-    const token = env.ADMIN_TOKEN, got = (req.headers.authorization || '').replace(/^Bearer /, '');
-    if (!token || token.length < 16) return false;
+  const bearerMatches = (req, token, minLen) => {
+    const auth = req.headers.authorization || '';
+    if (!token || token.length < minLen || !auth.startsWith('Bearer ')) return false;
+    const got = auth.slice(7);
     const a = Buffer.from(crypto.createHash('sha256').update(token).digest()), b = Buffer.from(crypto.createHash('sha256').update(got).digest());
     return crypto.timingSafeEqual(a, b);
   };
+  const isAdmin = req => bearerMatches(req, env.ADMIN_TOKEN, 16);
+  const isScheduler = req => bearerMatches(req, env.SCHEDULER_TOKEN, 32);
   const STATUS = { forbidden: 403, karte_disabled: 404, customer_not_found: 404, reservation_not_found: 404, request_id_reused: 409, payload_too_large: 413, transaction_contention: 503 };
   const CUSTOMER = { kind: 'customer' };
 
@@ -150,7 +197,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     const p = url.pathname;
     if (req.method === 'GET' && p === '/config.js') {
       // Values the browser may know. Never put tokens or secrets here.
-      return send(res, 200, browserConfigScript(svc.config, { liffId: env.LIFF_ID }), { 'Content-Type': 'text/javascript; charset=utf-8' });
+      return send(res, 200, browserConfigScript(svc.config, { liffId: env.LIFF_ID, askEmail }), { 'Content-Type': 'text/javascript; charset=utf-8' });
     }
     if (req.method === 'POST' && p === '/api/line/webhook') {
       // LINE Messaging API webhook (AI受付). Only requests signed with the channel secret are accepted.
@@ -176,12 +223,17 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     }
     if (req.method === 'POST' && p === '/api/reservations') {
       const body = await readBody(req);
-      let customer = body.customer || {};
+      let customer = body.customer && typeof body.customer === 'object' ? { ...body.customer } : {};
       if (body.lineIdToken) {
         // LINE: the user id comes only from the verified ID token.
         const who = await line.verifyIdToken(body.lineIdToken);
         customer = { ...customer, lineUserId: who.userId };
-      } else delete customer.lineUserId;
+      } else {
+        delete customer.lineUserId;
+        if (askEmail && !(typeof customer.email === 'string' && customer.email.trim())) {
+          return send(res, 400, { ok: false, code: 'email_required' });
+        }
+      }
       const out = await svc.create({ requestId: body.requestId, menuIds: body.menuIds, variants: body.variants, date: body.date, time: body.time, customer, note: body.note }, CUSTOMER);
       save();
       if (!out.ok) return send(res, 409, { ok: false, code: out.code, reasons: out.evaluation?.reasons || [] });
@@ -199,6 +251,11 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       const out = await svc.cancel({ requestId: body.requestId, reservationId: m[1], cancelToken: body.cancelToken }, CUSTOMER);
       save();
       return send(res, out.ok ? 200 : 409, out);
+    }
+    if (req.method === 'POST' && p === '/api/cron/run-scheduled') {
+      if (!isScheduler(req)) return send(res, 401, { code: 'unauthorized' });
+      const r = await runScheduled();
+      return send(res, 200, { autoConfirmed: r.confirmed.length, remindersSent: r.reminded.length, remindersFailed: r.failed.length });
     }
     if (p.startsWith('/api/admin/')) {
       if (!isAdmin(req)) return send(res, 401, { code: 'unauthorized' });
@@ -218,7 +275,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         return send(res, out.ok ? 200 : 409, out);
       }
       if (req.method === 'GET' && p === '/api/admin/reservations') {
-        return send(res, 200, await svc.listReservations({ from: url.searchParams.get('from'), to: url.searchParams.get('to') }, STAFF));
+        return send(res, 200, await svc.listReservations({ from: url.searchParams.get('from'), to: url.searchParams.get('to'), includeInactive: url.searchParams.get('includeInactive') === '1' }, STAFF));
       }
       if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/reservations\/([\w-]+)\/(approve|reject|cancel|reschedule)$/))) {
         const body = await readBody(req);
@@ -235,6 +292,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         return send(res, 200, days);
       }
       if (req.method === 'POST' && p === '/api/admin/auto-confirm') { const ids = await svc.autoConfirmDue(); save(); return send(res, 200, { confirmed: ids }); }
+      if (req.method === 'POST' && p === '/api/admin/run-scheduled') return send(res, 200, await runScheduled());
       return send(res, 404, { code: 'not_found' });
     }
     if (req.method === 'GET' && p === '/' && svc.config.features.homepage) {
@@ -263,13 +321,21 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       send(res, 500, { ok: false, code: 'internal_error' });
     });
   });
-  return { server, svc, store, reception };
+  return { server, svc, store, reception, runScheduled };
 }
 
 if (require.main === module) {
   loadEnv(path.join(__dirname, '.env'));
-  const { server } = createApp();
+  const { server, runScheduled } = createApp();
   const port = Number(process.env.PORT || 8080);
+  const rawInterval = process.env.SCHEDULER_INTERVAL_MINUTES;
+  const intervalMin = rawInterval === undefined || rawInterval === '' ? 0 : Number(rawInterval);
+  if (Number.isFinite(intervalMin) && intervalMin > 0) {
+    const timer = setInterval(() => {
+      runScheduled().catch(err => console.error('定期処理でエラー:', err.message));
+    }, intervalMin * 60 * 1000);
+    if (timer.unref) timer.unref();
+  }
   server.listen(port, () => console.log(`booking server: http://localhost:${port}`));
 }
 
