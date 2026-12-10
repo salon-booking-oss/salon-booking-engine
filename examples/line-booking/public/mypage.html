@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>マイページ（ご予約の確認・キャンセル）</title>
+<link rel="stylesheet" href="style.css">
+<script src="/config.js"></script>
+<style>
+  .mypage-card { padding: 14px 0; border-bottom: 1px solid var(--rule); }
+  .mypage-card:last-child { border-bottom: 0; }
+  .mypage-when { font-weight: 700; font-size: 16px; margin: 0 0 4px; }
+  .mypage-status { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #e3f5ea; color: #123f24; }
+  .mypage-status.pending { background: #fff2d6; color: #8a4b00; }
+  .mypage-meta { margin: 4px 0; font-size: 14px; color: #444; white-space: pre-line; }
+  .mypage-confirm { margin-top: 10px; padding: 10px 12px; border: 1px solid #e8b4b4; border-radius: 8px; background: #fff8f8; }
+  .mypage-confirm p { margin: 0 0 8px; font-weight: 600; font-size: 14px; }
+  .mypage-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .mypage-danger { color: #b00020; border-color: #e8b4b4; }
+  .mypage-danger-solid { background: #b00020; color: #fff; border-color: #b00020; font-weight: 600; }
+  .mypage-link-info { margin: 0 0 10px; white-space: pre-line; font-size: 14px; }
+</style>
+</head>
+<body class="booking">
+<div class="container">
+  <header class="bk-head">
+    <h1 id="salon">マイページ</h1>
+    <p>MY PAGE / ご予約の確認・キャンセル</p>
+  </header>
+
+  <section class="panel" id="reservationsPanel">
+    <h2>ご予約一覧</h2>
+    <p id="statusMsg" class="hint" role="status">読み込んでいます…</p>
+    <div id="reservationsList"></div>
+  </section>
+
+  <section class="panel" id="linkPanel" hidden>
+    <h2>LINE連携</h2>
+    <p id="linkInfo" class="mypage-link-info"></p>
+    <div id="unlinkArea">
+      <button id="unlinkBtn" type="button" class="mypage-danger">LINE連携を解除する</button>
+    </div>
+    <p id="unlinkMsg" class="hint" role="status"></p>
+  </section>
+
+  <p id="error" class="error" role="alert"></p>
+</div>
+
+<script>
+'use strict';
+(async function () {
+  const $ = id => document.getElementById(id);
+  const el = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  };
+  const WD = ['日', '月', '火', '水', '木', '金', '土'];
+  const longDate = s => {
+    const d = new Date(s + 'T00:00:00');
+    return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日(${WD[d.getDay()]})`;
+  };
+  const formatPrice = pricing => {
+    if (!pricing || !pricing.total) return '';
+    const t = pricing.total;
+    return t.minYen === t.maxYen
+      ? t.minYen.toLocaleString('ja-JP') + '円'
+      : t.minYen.toLocaleString('ja-JP') + '〜' + t.maxYen.toLocaleString('ja-JP') + '円（目安）';
+  };
+  const formatMenus = r => (r.pricing?.items || []).map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name).join('、');
+  const newReqId = () => 'line-cancel-' + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+
+  const salon = window.SALON || {};
+  if (salon.themeColor) document.documentElement.style.setProperty('--accent', salon.themeColor);
+  if (salon.name) {
+    $('salon').textContent = salon.name;
+    document.title = salon.name + ' マイページ';
+  }
+
+  if (!salon.liffId) {
+    $('statusMsg').textContent = 'このページはLINEアプリの中から開いてください。';
+    return;
+  }
+
+  let idToken = '';
+  try {
+    await new Promise((ok, ng) => {
+      const s = document.createElement('script');
+      s.src = 'https://static.line-scdn.net/liff/edge/2/sdk.js';
+      s.onload = ok;
+      s.onerror = ng;
+      document.head.append(s);
+    });
+    await liff.init({ liffId: salon.liffId });
+    if (!liff.isInClient()) {
+      $('statusMsg').textContent = 'このページはLINEアプリの中から開いてください。';
+      return;
+    }
+    if (!liff.isLoggedIn()) {
+      liff.login();
+      return;
+    }
+    idToken = liff.getIDToken() || '';
+  } catch (_) {
+    $('statusMsg').textContent = '';
+    $('error').textContent = 'LINEの読み込みに失敗しました。もう一度開き直してください。';
+    return;
+  }
+
+  async function postJson(url, body) {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+  }
+
+  function renderReservations(list) {
+    const box = $('reservationsList');
+    box.textContent = '';
+    if (!list.length) {
+      $('statusMsg').textContent = '現在、ご予約はありません。';
+      return;
+    }
+    $('statusMsg').textContent = '';
+    for (const r of list) {
+      const card = el('div', 'mypage-card');
+      const head = el('p', 'mypage-when', `${longDate(r.start.date)} ${r.start.time}〜${r.end.time}`);
+      head.append(el('span', 'mypage-status' + (r.status === 'pending' ? ' pending' : ''), r.status === 'pending' ? 'お店の確認待ち' : '確定'));
+      card.append(head);
+
+      const lines = [];
+      const menus = formatMenus(r);
+      if (menus) lines.push('メニュー：' + menus);
+      if (r.pricing?.coupon) {
+        lines.push(`クーポン：${r.pricing.coupon.name}（−${r.pricing.coupon.amountYen.toLocaleString('ja-JP')}円）`);
+      }
+      const price = formatPrice(r.pricing);
+      if (price) lines.push('料金：' + price);
+      if (r.note) lines.push('ご要望：' + r.note);
+      card.append(el('p', 'mypage-meta', lines.join('\n')));
+
+      const feedback = el('div');
+      card.append(feedback);
+
+      if (r.canCancel === false) {
+        card.append(el('p', 'hint', 'キャンセルの受付時間を過ぎています。お店に直接ご連絡ください。'));
+      } else {
+        const actions = el('div', 'mypage-actions');
+        const btn = el('button', 'mypage-danger', 'この予約をキャンセルする');
+        btn.type = 'button';
+        btn.onclick = () => {
+          feedback.textContent = '';
+          const boxConfirm = el('div', 'mypage-confirm');
+          boxConfirm.append(el('p', null, 'この予約をキャンセルしますか？'));
+          const row = el('div', 'mypage-actions');
+          const okBtn = el('button', 'mypage-danger-solid', 'キャンセルを確定する');
+          okBtn.type = 'button';
+          const noBtn = el('button', null, 'やめる');
+          noBtn.type = 'button';
+          noBtn.onclick = () => { feedback.textContent = ''; };
+          const reqId = newReqId();
+          okBtn.onclick = async () => {
+            okBtn.disabled = true;
+            $('error').textContent = '';
+            try {
+              const out = await postJson(`/api/line/my-reservations/${encodeURIComponent(r.id)}/cancel`, {
+                lineIdToken: idToken,
+                requestId: reqId
+              });
+              if (out.ok && out.data.ok) {
+                $('statusMsg').textContent = 'ご予約をキャンセルしました。';
+                await loadAll();
+                return;
+              }
+              const msg = out.data.code === 'cancel_deadline_passed'
+                ? 'キャンセルの受付時間を過ぎています。お店に直接ご連絡ください。'
+                : 'キャンセルできませんでした。時間をおいてもう一度お試しください。';
+              feedback.textContent = '';
+              feedback.append(el('p', 'error', msg));
+            } catch (_) {
+              feedback.textContent = '';
+              feedback.append(el('p', 'error', '通信に失敗しました。もう一度お試しください。'));
+            } finally {
+              okBtn.disabled = false;
+            }
+          };
+          row.append(okBtn, noBtn);
+          boxConfirm.append(row);
+          feedback.append(boxConfirm);
+        };
+        actions.append(btn);
+        card.append(actions);
+      }
+
+      box.append(card);
+    }
+  }
+
+  function renderLink(me) {
+    if (!me || !me.linked) {
+      $('linkPanel').hidden = true;
+      return;
+    }
+    $('linkPanel').hidden = false;
+    $('linkInfo').textContent = `お名前：${me.name} 様\n電話番号：${me.phone}\n次回の予約から入力を省略できます。`;
+    $('unlinkMsg').textContent = '';
+    const area = $('unlinkArea');
+    area.textContent = '';
+    const unlinkBtn = el('button', 'mypage-danger', 'LINE連携を解除する');
+    unlinkBtn.type = 'button';
+    unlinkBtn.onclick = () => {
+      area.textContent = '';
+      const confirmBox = el('div', 'mypage-confirm');
+      confirmBox.append(el('p', null, 'LINE連携を解除しますか？次回の予約から名前・電話番号の入力が必要になります（これまでの予約は消えません）。'));
+      const row = el('div', 'mypage-actions');
+      const okBtn = el('button', 'mypage-danger-solid', '解除を確定する');
+      okBtn.type = 'button';
+      const noBtn = el('button', null, 'やめる');
+      noBtn.type = 'button';
+      noBtn.onclick = () => renderLink(me);
+      okBtn.onclick = async () => {
+        okBtn.disabled = true;
+        $('error').textContent = '';
+        try {
+          const out = await postJson('/api/line/unlink', { lineIdToken: idToken });
+          if (out.ok) {
+            area.textContent = '';
+            $('linkInfo').textContent = '';
+            $('unlinkMsg').textContent = 'LINE連携を解除しました。次回の予約から名前・電話番号の入力が必要になります。';
+            return;
+          }
+          $('error').textContent = '解除できませんでした。もう一度お試しください。';
+        } catch (_) {
+          $('error').textContent = '通信に失敗しました。もう一度お試しください。';
+        } finally {
+          okBtn.disabled = false;
+        }
+      };
+      row.append(okBtn, noBtn);
+      confirmBox.append(row);
+      area.append(confirmBox);
+    };
+    area.append(unlinkBtn);
+  }
+
+  async function loadAll() {
+    $('error').textContent = '';
+    try {
+      const [resList, resMe] = await Promise.all([
+        postJson('/api/line/my-reservations', { lineIdToken: idToken }),
+        postJson('/api/line/me', { lineIdToken: idToken })
+      ]);
+      if (!resList.ok) {
+        $('statusMsg').textContent = '';
+        $('error').textContent = 'ご予約を読み込めませんでした。LINEから開き直してください。';
+        return;
+      }
+      renderReservations(Array.isArray(resList.data.reservations) ? resList.data.reservations : []);
+      if (resMe.ok) renderLink(resMe.data);
+    } catch (_) {
+      $('statusMsg').textContent = '';
+      $('error').textContent = '通信に失敗しました。電波を確認してもう一度お試しください。';
+    }
+  }
+
+  await loadAll();
+})();
+</script>
+</body>
+</html>

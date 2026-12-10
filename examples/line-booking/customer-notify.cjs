@@ -45,6 +45,11 @@ function cancelUrlOf(r, publicUrl, cancelToken) {
   return `${base}/cancel.html#id=${encodeURIComponent(r.id)}&token=${encodeURIComponent(cancelToken)}`;
 }
 
+function mypageUrlOf(liffId) {
+  const id = String(liffId || '').trim();
+  return id ? `https://liff.line.me/${id}/mypage.html` : '';
+}
+
 function buildDetails(r, config, { includePrice = false, includeLocation = false, cancelUrl = '', includeDeadline = false } = {}) {
   const lines = [`日時：${formatWhen(r)}`];
   const menus = formatMenus(r);
@@ -64,23 +69,25 @@ function buildDetails(r, config, { includePrice = false, includeLocation = false
   return lines.join('\n');
 }
 
-function formatMessage({ salonName, customerName, subject, heading, details, closing = '' }) {
+function formatMessage({ salonName, customerName, subject, heading, details, closing = '', mypageUrl = '' }) {
   const greet = customerName ? `${customerName} 様\n\n` : '';
   const tail = closing ? `\n\n${closing}` : '';
+  const lineMypage = mypageUrl ? `\n\nマイページ（予約の確認・キャンセル）：\n${mypageUrl}` : '';
   return {
     subject,
     text: `${greet}${heading}\n\n${details}${tail}\n\n--\n${salonName}`,
-    lineText: `【${salonName}】${heading}\n\n${details}${tail}`
+    lineText: `【${salonName}】${heading}\n\n${details}${lineMypage}${tail}`
   };
 }
 
 // Builds { subject, text, lineText } for a booking event or reminder, or null when nothing should be sent.
-function customerNoticeFor(event, config, { publicUrl = '', cancelToken = null } = {}) {
+function customerNoticeFor(event, config, { publicUrl = '', liffId = '', cancelToken = null } = {}) {
   const r = event.reservation;
   if (!r || r.kind !== 'reservation') return null;
   const salonName = config.salon?.name || 'Salon';
   const customerName = r.customer?.name || '';
   const cancelUrl = cancelUrlOf(r, publicUrl, cancelToken);
+  const mypageUrl = mypageUrlOf(liffId);
 
   switch (event.type) {
     case 'created': {
@@ -88,7 +95,7 @@ function customerNoticeFor(event, config, { publicUrl = '', cancelToken = null }
       if (event.actor?.kind !== 'customer') return null;
       const pending = r.status === 'pending';
       return formatMessage({
-        salonName, customerName,
+        salonName, customerName, mypageUrl,
         subject: pending ? `【${salonName}】ご予約リクエストを受け付けました` : `【${salonName}】ご予約確定のお知らせ`,
         heading: pending ? 'ご予約リクエストを受け付けました。お店の確認後に確定します。' : 'ご予約が確定しました。',
         details: buildDetails(r, config, { includePrice: true, includeLocation: true, cancelUrl, includeDeadline: true })
@@ -97,7 +104,7 @@ function customerNoticeFor(event, config, { publicUrl = '', cancelToken = null }
     case 'approved':
     case 'auto_confirmed':
       return formatMessage({
-        salonName, customerName,
+        salonName, customerName, mypageUrl,
         subject: `【${salonName}】ご予約確定のお知らせ`,
         heading: 'ご予約が確定しました。',
         details: buildDetails(r, config, { includePrice: true, includeLocation: true, cancelUrl, includeDeadline: true })
@@ -111,7 +118,7 @@ function customerNoticeFor(event, config, { publicUrl = '', cancelToken = null }
       });
     case 'rescheduled':
       return formatMessage({
-        salonName, customerName,
+        salonName, customerName, mypageUrl,
         subject: `【${salonName}】ご予約内容変更のお知らせ`,
         heading: 'ご予約の内容を変更しました。',
         details: buildDetails(r, config, { includePrice: true, includeLocation: true, cancelUrl, includeDeadline: true })
@@ -132,7 +139,7 @@ function customerNoticeFor(event, config, { publicUrl = '', cancelToken = null }
       const daysBefore = config.notify?.reminder?.daysBefore ?? 1;
       const dayLabel = daysBefore === 1 ? '明日' : `${Number(r.start.date.slice(5, 7))}月${Number(r.start.date.slice(8, 10))}日`;
       return formatMessage({
-        salonName, customerName,
+        salonName, customerName, mypageUrl,
         subject: `【${salonName}】${dayLabel}のご予約のお知らせ`,
         heading: `${dayLabel}のご予約のお知らせです。`,
         details: buildDetails(r, config, { includePrice: true, includeLocation: true, cancelUrl, includeDeadline: true }),
@@ -144,7 +151,7 @@ function customerNoticeFor(event, config, { publicUrl = '', cancelToken = null }
   }
 }
 
-function createCustomerNotifier({ config, line, mailer = null, publicUrl = '', cancelTokenFor = () => null } = {}) {
+function createCustomerNotifier({ config, line, mailer = null, publicUrl = '', liffId = '', cancelTokenFor = () => null } = {}) {
   const customerCfg = config.notify?.customer || { line: true, email: true };
 
   function channelFor(r) {
@@ -185,14 +192,14 @@ function createCustomerNotifier({ config, line, mailer = null, publicUrl = '', c
     const r = event.reservation;
     if (!r) return { sent: false, channel: 'none', applicable: false };
     const cancelToken = cancelTokenFor ? cancelTokenFor(r.id) : null;
-    const notice = customerNoticeFor(event, config, { publicUrl, cancelToken });
+    const notice = customerNoticeFor(event, config, { publicUrl, liffId, cancelToken });
     if (!notice) return { sent: false, channel: 'none', applicable: false };
     return deliver(r, notice, { retryKey });
   }
 
   async function sendReminder(reservation, { retryKey = null } = {}) {
     const cancelToken = cancelTokenFor ? cancelTokenFor(reservation.id) : null;
-    const notice = customerNoticeFor({ type: 'reminder', reservation }, config, { publicUrl, cancelToken });
+    const notice = customerNoticeFor({ type: 'reminder', reservation }, config, { publicUrl, liffId, cancelToken });
     if (!notice) return { sent: false, channel: 'none', applicable: false };
     return deliver(reservation, notice, { retryKey });
   }
@@ -200,4 +207,4 @@ function createCustomerNotifier({ config, line, mailer = null, publicUrl = '', c
   return { notifyEvent, sendReminder, channelFor };
 }
 
-module.exports = { customerNoticeFor, createCustomerNotifier, formatWhen, formatTotal, formatCancelDeadline };
+module.exports = { customerNoticeFor, createCustomerNotifier, formatWhen, formatTotal, formatCancelDeadline, mypageUrlOf };

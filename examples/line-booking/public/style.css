@@ -102,6 +102,9 @@ body.booking { --accent: #234f43; --accent-soft: color-mix(in srgb, var(--accent
 .booking .remember-field { margin: 14px 0 6px; }
 .booking .remember-hint { margin: 4px 0 0 30px; font-size: 12px; }
 .booking .remember-clear { min-height: 36px; margin: 8px 0 0 30px; padding: 4px 10px; font-size: 13px; color: #555; border-color: #bbb; }
+.booking .line-linked-box { margin: 8px 0 12px; padding: 12px 14px; border: 1px solid #d9d4c7; border-radius: 8px; background: #faf9f6; }
+.booking .line-linked-info { margin: 0 0 8px; white-space: pre-line; font-weight: 500; }
+.booking .line-edit-btn { min-height: 38px; padding: 6px 14px; font-size: 14px; }
 .booking .actions { display: flex; gap: 12px; margin-top: 24px; }
 .booking .actions button { padding: 12px 18px; }
 .booking .actions .btn { flex: 1; }

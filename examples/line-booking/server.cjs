@@ -11,7 +11,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { createBookingService, createMemoryStore, createFirestoreStore, BookingError } = require('../../src/index.cjs');
+const { createBookingService, createMemoryStore, createFirestoreStore, BookingError, maskPhone } = require('../../src/index.cjs');
 const { createLine, ownerNoticeFor, verifySignature } = require('./line.cjs');
 const { createOwnerMailer, createMailer } = require('./mail.cjs');
 const { createCustomerNotifier } = require('./customer-notify.cjs');
@@ -131,7 +131,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     else startupWarnings.push(`お客様へのメール通知はオフです。環境変数 ${res.missing.join(', ')} を設定してください（Gmailのアドレスとアプリパスワード）。予約は通常どおり受け付けます`);
   }
   const askEmail = svc.config.notify.customer.email && !!customerMailer;
-  customerNotifier = createCustomerNotifier({ config: svc.config, line, mailer: customerMailer, publicUrl, cancelTokenFor: svc.cancelTokenFor });
+  customerNotifier = createCustomerNotifier({ config: svc.config, line, mailer: customerMailer, publicUrl, liffId: env.LIFF_ID || '', cancelTokenFor: svc.cancelTokenFor });
 
   // Owner notices: e-mail (default), LINE push, or none. Missing settings never stop bookings, they only turn the notice off.
   const ownerMode = svc.config.notify.owner;
@@ -269,6 +269,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
   async function handle(req, res) {
     const url = new URL(req.url, 'http://localhost');
     const p = url.pathname;
+    let m;
     if (req.method === 'GET' && p === '/config.js') {
       // Values the browser may know. Never put tokens or secrets here.
       return send(res, 200, browserConfigScript(svc.config, { liffId: env.LIFF_ID, askEmail }), { 'Content-Type': 'text/javascript; charset=utf-8' });
@@ -287,6 +288,33 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         }
       }
       return send(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && p === '/api/line/me') {
+      const body = await readBody(req);
+      const who = await line.verifyIdToken(body.lineIdToken);
+      const link = await svc.getLineLink(who.userId);
+      if (!link) return send(res, 200, { linked: false });
+      return send(res, 200, { linked: true, name: link.name, phone: maskPhone(link.phone) });
+    }
+    if (req.method === 'POST' && p === '/api/line/my-reservations') {
+      const body = await readBody(req);
+      const who = await line.verifyIdToken(body.lineIdToken);
+      const [reservations, link] = await Promise.all([svc.listLineReservations(who.userId), svc.getLineLink(who.userId)]);
+      return send(res, 200, { reservations, linked: !!link });
+    }
+    if (req.method === 'POST' && p === '/api/line/unlink') {
+      const body = await readBody(req);
+      const who = await line.verifyIdToken(body.lineIdToken);
+      const out = await svc.unlinkLine(who.userId);
+      save();
+      return send(res, 200, out);
+    }
+    if (req.method === 'POST' && (m = p.match(/^\/api\/line\/my-reservations\/([\w-]+)\/cancel$/))) {
+      const body = await readBody(req);
+      const who = await line.verifyIdToken(body.lineIdToken);
+      const out = await svc.cancel({ requestId: body.requestId, reservationId: m[1], lineUserId: who.userId }, CUSTOMER);
+      save();
+      return send(res, out.ok ? 200 : 409, out);
     }
     if (req.method === 'GET' && p === '/api/menus') return send(res, 200, { salon: config.salon.name, menus: svc.listMenus(), coupons: svc.listCoupons() });
     if (req.method === 'GET' && p === '/api/availability') {
@@ -319,7 +347,6 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       return send(res, 200, { ok: true, reservation: out.reservation,
         cancelUrl: `${base}/cancel.html#id=${encodeURIComponent(out.reservation.id)}&token=${encodeURIComponent(out.cancelToken)}` });
     }
-    let m;
     if (req.method === 'GET' && (m = p.match(/^\/api\/reservations\/([\w-]+)$/))) {
       const r = await svc.getReservation(m[1], CUSTOMER, req.headers['x-cancel-token']);
       return r ? send(res, 200, r) : send(res, 404, { code: 'reservation_not_found' });

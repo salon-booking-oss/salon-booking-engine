@@ -112,7 +112,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   const mondayOf = s => addDays(s, -((wdOf(s) + 6) % 7));
   const thisMonday = mondayOf(today);
   const state = { menus: [], coupons: [], couponId: null, selected: [], variants: {}, quote: null, step: 'menu', weekStart: thisMonday, week: null, weekKey: '', slot: null,
-    requestId: newRequestId(), lineIdToken: null, submitting: false };
+    requestId: newRequestId(), lineIdToken: null, lineLinked: null, editingLineCustomer: false, submitting: false };
   if (salon.themeColor) document.documentElement.style.setProperty('--accent', salon.themeColor);
   if (salon.name) { $('salon').textContent = salon.name; document.title = salon.name + ' ご予約'; }
   if (salon.homepage) $('home-link').hidden = false;
@@ -134,8 +134,21 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
       if (liff.isInClient()) {
         if (!liff.isLoggedIn()) { liff.login(); return; }
         state.lineIdToken = liff.getIDToken();
-        const profile = await liff.getProfile().catch(() => null);
-        if (profile && !$('name').value) $('name').value = profile.displayName.slice(0, 40);
+        const me = await fetch('/api/line/me', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lineIdToken: state.lineIdToken })
+        }).then(r => r.ok ? r.json() : null).catch(() => null);
+        if (me && me.linked) {
+          state.lineLinked = { name: me.name, phone: me.phone };
+          state.editingLineCustomer = false;
+          $('lineLinkedInfo').textContent = `お名前：${me.name} 様\n電話番号：${me.phone}`;
+          $('lineLinkedBox').hidden = false;
+          $('customerInputs').hidden = true;
+        } else {
+          const profile = await liff.getProfile().catch(() => null);
+          if (profile && !$('name').value) $('name').value = profile.displayName.slice(0, 40);
+        }
         $('line-status').hidden = false;
         $('line-status').textContent = 'ご予約の内容はLINEにもお送りします。';
       }
@@ -150,7 +163,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   // ---- Optional localStorage remember-customer (device-local only, opt-in) ----
   const storage = (() => { try { return window.localStorage; } catch (_) { return null; } })();
   const storageOk = canUseStorage(storage);
-  if (storageOk) {
+  if (storageOk && !state.lineLinked) {
     $('rememberField').hidden = false;
     const remembered = loadRememberedCustomer(storage, salon.name);
     if (remembered) {
@@ -475,9 +488,20 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   }
 
   // ------------------------------------------------------------ 3. お客様情報 / 4. 確認
-  const customerReady = () => $('name').value.trim() && $('phone').value.trim() && (!needEmail() || $('email').value.trim()) && $('cancelPolicy').checked;
+  const usingLineLink = () => !!(state.lineIdToken && state.lineLinked && !state.editingLineCustomer);
+  const customerReady = () => {
+    if (usingLineLink()) return !!$('cancelPolicy').checked;
+    return $('name').value.trim() && $('phone').value.trim() && (!needEmail() || $('email').value.trim()) && $('cancelPolicy').checked;
+  };
   for (const id of ['name', 'phone', 'email', 'cancelPolicy']) $(id).addEventListener('input', () => { $('reviewBtn').disabled = !customerReady(); });
   $('cancelPolicy').addEventListener('change', () => { $('reviewBtn').disabled = !customerReady(); });
+  $('editLineCustomer').onclick = () => {
+    state.editingLineCustomer = true;
+    $('lineLinkedBox').hidden = true;
+    $('customerInputs').hidden = false;
+    if (state.lineLinked?.name && !$('name').value) $('name').value = state.lineLinked.name;
+    $('reviewBtn').disabled = !customerReady();
+  };
   $('clearRemembered').onclick = () => {
     clearRememberedCustomer(storage, salon.name);
     $('name').value = '';
@@ -493,8 +517,10 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     const rows = [['メニュー', menuNames().join('、')]];
     const c = state.quote?.pricing?.coupon;
     if (c) rows.push(['クーポン', `${c.name}（−${c.amountYen.toLocaleString('ja-JP')}円）`]);
+    const showName = usingLineLink() ? state.lineLinked.name : $('name').value.trim();
+    const showPhone = usingLineLink() ? state.lineLinked.phone : $('phone').value.trim();
     rows.push(['日時', `${longLabel(state.slot.date)} ${state.slot.time}〜`],
-      ['所要時間・料金（目安）', quoteText(state.quote)], ['お名前', $('name').value.trim()], ['電話番号', $('phone').value.trim()]);
+      ['所要時間・料金（目安）', quoteText(state.quote)], ['お名前', showName], ['電話番号', showPhone]);
     if (needEmail() && $('email').value.trim()) rows.push(['メールアドレス', $('email').value.trim()]);
     if ($('note').value.trim()) rows.push(['ご要望', $('note').value.trim()]);
     for (const [k, v] of [...rows, ...extra]) { const d = el('div'); d.append(el('dt', null, k), el('dd', null, v)); box.append(d); }
@@ -543,7 +569,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     if (state.submitting) return;
     state.submitting = true; $('submitBtn').disabled = true; $('loadingMsg').hidden = false; $('error').textContent = '';
     try {
-      const customer = { name: $('name').value.trim(), phone: $('phone').value.trim() };
+      const customer = usingLineLink() ? {} : { name: $('name').value.trim(), phone: $('phone').value.trim() };
       if (needEmail()) customer.email = $('email').value.trim();
       const payload = {
         requestId: state.requestId, menuIds: state.selected, variants: state.variants, date: state.slot.date, time: state.slot.time,
@@ -557,7 +583,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
         $('error').textContent = 'その時間は先に埋まってしまいました。別の時間を選んでください。';
         return;
       }
-      if (storageOk) {
+      if (storageOk && !usingLineLink()) {
         if ($('rememberCustomer').checked) {
           saveRememberedCustomer(storage, salon.name, {
             name: customer.name,
