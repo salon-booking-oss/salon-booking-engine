@@ -398,6 +398,11 @@ function createBookingService({
 
   // ------------------------------------------------------------------ status transitions
   // cancel (customer with cancelToken, or store with expectedRevision), approve / reject (store).
+  // A customer may cancel with the LINE account that booked it, or with the cancel token.
+  const customerMayTouch = (reservation, input) => (input.lineUserId
+    ? !!reservation.customer?.lineUserId && reservation.customer.lineUserId === String(input.lineUserId)
+    : tokenMatches(reservation.id, input.cancelToken));
+
   async function transition(input, actorInput, kind) {
     const actor = actorOf(actorInput);
     if (kind !== 'cancel' && actor.kind !== 'store') fail('unauthorized_store_operation');
@@ -422,7 +427,14 @@ function createBookingService({
     const out = await store.runTransaction(async tx => {
       events.length = 0;
       const r = await receipt(tx, requestId, kind, content);
-      if (r.replay) return { ...r.replay, replayed: true };
+      if (r.replay) {
+        // The stored result is only for whoever may touch this reservation (the receipt hash leaves the token out).
+        if (actor.kind === 'customer') {
+          const cur = await tx.get(resPath(String(content.reservationId)));
+          if (!cur.exists || !customerMayTouch(cur.data, input)) fail('forbidden');
+        }
+        return { ...r.replay, replayed: true };
+      }
       const [cur, ovDoc] = await tx.getAll([resPath(String(content.reservationId)), OVERRIDES]);
       if (!cur.exists) fail(actor.kind === 'customer' ? 'forbidden' : 'reservation_not_found');
       const old = cur.data;
@@ -434,11 +446,7 @@ function createBookingService({
         cancelReason = requestedReason;
       }
       if (actor.kind === 'customer') {
-        if (input.lineUserId) {
-          if (!old.customer?.lineUserId || old.customer.lineUserId !== String(input.lineUserId)) fail('forbidden');
-        } else if (!tokenMatches(old.id, input.cancelToken)) {
-          fail('forbidden');
-        }
+        if (!customerMayTouch(old, input)) fail('forbidden');
       } else if (old.revision !== content.expectedRevision) {
         return {
           ok: false,
