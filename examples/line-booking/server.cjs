@@ -179,9 +179,13 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
 
   async function runScheduled() {
     const confirmed = await svc.autoConfirmDue();
-    const due = await svc.claimDueReminders();
+    // Claim each reminder right before sending it: if this run stops partway (instance stopped, timeout),
+    // the reminders not yet attempted stay unclaimed and the next run sends them.
+    const dueIds = await svc.listDueReminders();
     const reminded = [], failed = [];
-    for (const r of due) {
+    for (const id of dueIds) {
+      const r = await svc.claimReminder(id);
+      if (!r) continue;
       const retryKey = crypto.randomUUID();
       try {
         const res = await customerNotifier.sendReminder(r, { retryKey });

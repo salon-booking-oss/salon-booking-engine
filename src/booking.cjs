@@ -524,18 +524,18 @@ function createBookingService({
     return done;
   }
 
-  // Claims confirmed reservations due for a reminder (config.notify.reminder).
-  // Writes reminder: { for, claimedAt } inside a transaction before sending, without incrementing revision.
-  async function claimDueReminders() {
+  // Reminders (config.notify.reminder): which confirmed reservations are due now.
+  // Returns null when reminders are off or it is not yet the reminder time today.
+  async function reminderRule() {
     const { effConfig } = resolveEffective(await store.get(OVERRIDES));
     const rem = effConfig.notify.reminder;
-    if (!rem || !rem.enabled) return [];
+    if (!rem || !rem.enabled) return null;
     const c = clock();
-    if (c.time < rem.time) return [];
+    if (c.time < rem.time) return null;
     const targetDate = T.addDays(c.date, rem.daysBefore);
     const triggerKey = c.date + ' ' + rem.time;
     const nowKey = c.date + ' ' + c.time;
-    const isDue = r => {
+    return r => {
       if (!r || r.status !== 'confirmed' || r.kind !== 'reservation') return false;
       if (r.start.date !== targetDate) return false;
       const forKey = r.start.date + ' ' + r.start.time;
@@ -548,17 +548,44 @@ function createBookingService({
       }
       return true;
     };
+  }
+
+  async function claimWith(isDue, id) {
+    return store.runTransaction(async tx => {
+      const cur = await tx.get(resPath(String(id)));
+      if (!cur.exists || !isDue(cur.data)) return null;
+      const r = cur.data;
+      const next = { ...r, reminder: { for: r.start.date + ' ' + r.start.time, claimedAt: isoNow() } };
+      tx.set(resPath(r.id), next);
+      return next;
+    });
+  }
+
+  // Ids of reservations due for a reminder now, without claiming them.
+  async function listDueReminders() {
+    const isDue = await reminderRule();
+    if (!isDue) return [];
+    return (await store.list('reservations/')).filter(({ data }) => isDue(data)).map(({ data }) => data.id);
+  }
+
+  // Claims one reservation's reminder right before sending it: writes reminder: { for, claimedAt }
+  // in a transaction without incrementing revision. Returns the claimed reservation, or null if not due
+  // (already claimed by another run, moved, cancelled ...).
+  async function claimReminder(id) {
+    const isDue = await reminderRule();
+    if (!isDue) return null;
+    return claimWith(isDue, id);
+  }
+
+  // Claims every confirmed reservation due for a reminder at once.
+  // Prefer listDueReminders + claimReminder one by one, so a run that stops partway leaves the rest unclaimed.
+  async function claimDueReminders() {
+    const isDue = await reminderRule();
+    if (!isDue) return [];
     const claimed = [];
     for (const { data } of await store.list('reservations/')) {
       if (!isDue(data)) continue;
-      const rec = await store.runTransaction(async tx => {
-        const cur = await tx.get(resPath(data.id));
-        if (!cur.exists || !isDue(cur.data)) return null;
-        const r = cur.data;
-        const next = { ...r, reminder: { for: r.start.date + ' ' + r.start.time, claimedAt: isoNow() } };
-        tx.set(resPath(r.id), next);
-        return next;
-      });
+      const rec = await claimWith(isDue, data.id);
       if (rec) claimed.push(rec);
     }
     return claimed;
@@ -1971,7 +1998,7 @@ function createBookingService({
   }
 
   return Object.freeze({ config, evaluator, listMenus: evaluator.listMenus, listCoupons: evaluator.listCoupons, create, reschedule, cancel, approve, reject,
-    autoConfirmDue, claimDueReminders, recordReminderResult, cancelTokenFor: tokenFor,
+    autoConfirmDue, claimDueReminders, listDueReminders, claimReminder, recordReminderResult, cancelTokenFor: tokenFor,
     availability, getReservation, listReservations, listBusinessDays, setSpecialDay,
     getEffectiveConfig, getSettings, previewBusinessHoursChange, updateSettings,
     getLineLink, unlinkLine, listLineReservations,
