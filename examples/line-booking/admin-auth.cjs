@@ -1,7 +1,8 @@
 'use strict';
 // Passphrase login, HttpOnly 90-day sessions, brute-force lockout, and CSRF Origin checks for /api/admin/*.
 // Uses only Node built-in node:crypto. Sessions live in store at adminSessions/<sha256(token)>;
-// brute-force lockout state lives at adminLogin/state (salon-wide).
+// brute-force lockout state lives at adminLogin/state (salon-wide); repeated lockouts grow longer
+// (15 min, 1 h, 6 h, 24 h) until the next successful login.
 
 const crypto = require('node:crypto');
 
@@ -12,7 +13,9 @@ const SESSION_TTL_SEC = SESSION_TTL_DAYS * 24 * 60 * 60;
 const SESSION_TTL_MS = SESSION_TTL_SEC * 1000;
 const TOUCH_INTERVAL_MS = 24 * 60 * 60 * 1000; // update lastUsedAt/expiresAt at most once per day
 const MAX_FAILED_ATTEMPTS = 5;
-const LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
+const LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes (the first lockout)
+// Each lockout since the last successful login lasts longer: 15 minutes, 1 hour, 6 hours, then 24 hours.
+const LOCKOUT_STEPS_MS = Object.freeze([LOCKOUT_MS, 60 * 60 * 1000, 6 * 60 * 60 * 1000, 24 * 60 * 60 * 1000]);
 
 const LOGIN_STATE_PATH = 'adminLogin/state';
 const SESSION_PREFIX = 'adminSessions/';
@@ -138,7 +141,8 @@ function createAdminAuth({ env = {}, store, publicUrl = '', now = () => new Date
       const doc = await tx.get(LOGIN_STATE_PATH);
       const nowMs = now().getTime();
       const nowIso = new Date(nowMs).toISOString();
-      const st = doc.exists && doc.data ? doc.data : { failedCount: 0, lockedUntil: null };
+      const st = doc.exists && doc.data ? doc.data : { failedCount: 0, lockedUntil: null, lockCount: 0 };
+      const lockCount = Number.isInteger(st.lockCount) && st.lockCount > 0 ? st.lockCount : 0;
       const lockedUntilMs = st.lockedUntil ? Date.parse(st.lockedUntil) : 0;
 
       if (lockedUntilMs && nowMs < lockedUntilMs) {
@@ -150,13 +154,15 @@ function createAdminAuth({ env = {}, store, publicUrl = '', now = () => new Date
 
       if (!matched) {
         const failedCount = baseFailedCount + 1;
-        const lockedUntil = failedCount >= MAX_FAILED_ATTEMPTS ? new Date(nowMs + LOCKOUT_MS).toISOString() : null;
-        tx.set(LOGIN_STATE_PATH, { failedCount, lockedUntil, updatedAt: nowIso });
+        const locks = failedCount >= MAX_FAILED_ATTEMPTS;
+        const stepMs = LOCKOUT_STEPS_MS[Math.min(lockCount, LOCKOUT_STEPS_MS.length - 1)];
+        const lockedUntil = locks ? new Date(nowMs + stepMs).toISOString() : null;
+        tx.set(LOGIN_STATE_PATH, { failedCount, lockedUntil, lockCount: locks ? lockCount + 1 : lockCount, updatedAt: nowIso });
         return { ok: false, wrote: true };
       }
 
       if (doc.exists || baseFailedCount > 0 || st.lockedUntil) {
-        tx.set(LOGIN_STATE_PATH, { failedCount: 0, lockedUntil: null, updatedAt: nowIso });
+        tx.set(LOGIN_STATE_PATH, { failedCount: 0, lockedUntil: null, lockCount: 0, updatedAt: nowIso });
       }
       const expiresAt = new Date(nowMs + SESSION_TTL_MS).toISOString();
       tx.set(SESSION_PREFIX + hash, {
@@ -329,5 +335,6 @@ module.exports = {
   SESSION_TTL_MS,
   TOUCH_INTERVAL_MS,
   MAX_FAILED_ATTEMPTS,
-  LOCKOUT_MS
+  LOCKOUT_MS,
+  LOCKOUT_STEPS_MS
 };
