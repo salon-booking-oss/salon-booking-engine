@@ -1,6 +1,8 @@
 'use strict';
 // Daily booking limits per phone, per email, and salon-wide total (anti-abuse),
 // hashed keys in limits/<date>, HTTP 429, and AI reception fixed reply.
+// Over a limit a customer booking is held for the owner's approval (status 'pending', limitHold);
+// only at twice the limit is it refused with daily_limit_reached.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -46,7 +48,7 @@ test('config: booking.dailyLimits defaults, 0 = unlimited, and Japanese errors f
   assert.throws(() => normalizeConfig({ ...sample, booking: { ...sample.booking, dailyLimits: 3 } }), /booking\.dailyLimits は/);
 });
 
-test('perPhone limit: 3 allowed (hyphen/name normalized), 4th blocked; cancel does not refund; limits doc has no raw PII', async () => {
+test('perPhone limit: 3 confirmed (hyphen/name normalized), 4th-6th held, 7th blocked; cancel does not refund; limits doc has no raw PII', async () => {
   const { svc, store } = makeService();
   const times = ['10:30', '12:00', '13:30', '15:00'];
   const variants = [
@@ -61,14 +63,27 @@ test('perPhone limit: 3 allowed (hyphen/name normalized), 4th blocked; cancel do
     created.push(out);
   }
 
-  // 4th with same phone -> daily_limit_reached (limit: 'phone')
-  const fourth = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-09', time: times[3], customer: { name: '別人', phone: '090 1234 5678' } }, CUSTOMER);
-  assert.deepEqual(fourth, { ok: false, code: 'daily_limit_reached', limit: 'phone' });
+  for (const c of created) assert.equal(c.reservation.status, 'confirmed');
+
+  // 4th to 6th with same phone -> held for the owner's approval, not refused
+  const heldTimes = [['2026-12-09', times[3]], ['2026-12-10', '10:30'], ['2026-12-10', '12:00']];
+  for (const [date, time] of heldTimes) {
+    const out = await svc.create({ requestId: rid(), menuIds: ['cut'], date, time, customer: { name: '別人', phone: '090 1234 5678' } }, CUSTOMER);
+    assert.equal(out.ok, true);
+    assert.equal(out.reservation.status, 'pending');
+    assert.equal(out.reservation.approvalDeadline, null, 'held bookings never confirm by themselves');
+    assert.equal('limitHold' in out.reservation, false, 'the customer is not told which limit');
+    assert.equal(store.dump()['reservations/' + out.reservation.id].limitHold, 'phone');
+  }
+
+  // 7th (twice the limit) -> daily_limit_reached (limit: 'phone')
+  const seventh = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-10', time: '13:30', customer: { name: '別人', phone: '090 1234 5678' } }, CUSTOMER);
+  assert.deepEqual(seventh, { ok: false, code: 'daily_limit_reached', limit: 'phone' });
 
   // Cancelling one booking does NOT restore the daily count
   const cancelled = await svc.cancel({ requestId: rid(), reservationId: created[0].reservation.id, cancelToken: created[0].cancelToken }, CUSTOMER);
   assert.equal(cancelled.ok, true);
-  const afterCancel = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-09', time: times[3], customer: { name: '山田 一郎', phone: '09012345678' } }, CUSTOMER);
+  const afterCancel = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-09', time: times[0], customer: { name: '山田 一郎', phone: '09012345678' } }, CUSTOMER);
   assert.deepEqual(afterCancel, { ok: false, code: 'daily_limit_reached', limit: 'phone' });
 
   // limits document contains hashed keys only — no raw phone number
@@ -77,7 +92,7 @@ test('perPhone limit: 3 allowed (hyphen/name normalized), 4th blocked; cancel do
   assert.doesNotMatch(dump, /09012345678|090-1234-5678/);
 });
 
-test('perEmail limit: 3 allowed (case-insensitive / trimmed), 4th blocked with limit: email; no raw email in limits doc', async () => {
+test('perEmail limit: 3 confirmed (case-insensitive / trimmed), 4th held, 7th blocked with limit: email; no raw email in limits doc', async () => {
   const { svc, store } = makeService();
   const emails = ['Alice@Example.Invalid', 'alice@example.invalid', '  ALICE@EXAMPLE.INVALID  '];
   const times = ['10:30', '12:00', '13:30', '15:00'];
@@ -92,13 +107,27 @@ test('perEmail limit: 3 allowed (case-insensitive / trimmed), 4th blocked with l
     requestId: rid(), menuIds: ['cut'], date: '2026-12-09', time: times[3],
     customer: { name: '客3', phone: '09011110009', email: 'alice@example.invalid' }
   }, CUSTOMER);
-  assert.deepEqual(fourth, { ok: false, code: 'daily_limit_reached', limit: 'email' });
+  assert.equal(fourth.ok, true);
+  assert.equal(fourth.reservation.status, 'pending');
+  assert.equal(store.dump()['reservations/' + fourth.reservation.id].limitHold, 'email');
+  for (const time of ['10:30', '12:00']) {
+    const out = await svc.create({
+      requestId: rid(), menuIds: ['cut'], date: '2026-12-10', time,
+      customer: { name: '客' + time, phone: '0901111' + time.replace(':', ''), email: 'alice@example.invalid' }
+    }, CUSTOMER);
+    assert.equal(out.reservation.status, 'pending');
+  }
+  const seventh = await svc.create({
+    requestId: rid(), menuIds: ['cut'], date: '2026-12-10', time: '13:30',
+    customer: { name: '客7', phone: '09011117777', email: 'alice@example.invalid' }
+  }, CUSTOMER);
+  assert.deepEqual(seventh, { ok: false, code: 'daily_limit_reached', limit: 'email' });
 
   const dump = JSON.stringify(store.dump()['limits/2026-12-01']);
   assert.doesNotMatch(dump.toLowerCase(), /alice@example\.invalid/);
 });
 
-test('total limit: 30 bookings across different phones/emails succeed, 31st blocked with limit: total', async () => {
+test('total limit: 30 bookings confirmed, 31st to 60th held for approval, 61st blocked with limit: total', async () => {
   const { svc } = makeService();
   // Book across 6 open days (Dec 2,3,4,5,8,9 -> 5 bookings per day = 30 bookings, all created on Dec 1 JST)
   const dates = ['2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-08', '2026-12-09'];
@@ -114,9 +143,22 @@ test('total limit: 30 bookings across different phones/emails succeed, 31st bloc
       assert.equal(out.ok, true, `booking #${n} should succeed`);
     }
   }
+  // 31st to 60th: a real customer is no longer turned away; the owner decides
+  const moreDates = ['2026-12-10', '2026-12-11', '2026-12-12', '2026-12-15', '2026-12-16', '2026-12-17'];
+  for (const date of moreDates) {
+    for (const time of times) {
+      const idx = String(++n).padStart(4, '0');
+      const out = await svc.create({
+        requestId: rid(), menuIds: ['cut'], date, time,
+        customer: { name: '客' + idx, phone: '0902000' + idx, email: `u${idx}@example.invalid` }
+      }, CUSTOMER);
+      assert.equal(out.ok, true, `booking #${n} should be held`);
+      assert.equal(out.reservation.status, 'pending', `booking #${n} waits for approval`);
+    }
+  }
   const over = await svc.create({
-    requestId: rid(), menuIds: ['cut'], date: '2026-12-10', time: '10:30',
-    customer: { name: '客31', phone: '09020009999', email: 'u9999@example.invalid' }
+    requestId: rid(), menuIds: ['cut'], date: '2026-12-18', time: '10:30',
+    customer: { name: '客61', phone: '09020009999', email: 'u9999@example.invalid' }
   }, CUSTOMER);
   assert.deepEqual(over, { ok: false, code: 'daily_limit_reached', limit: 'total' });
 });
@@ -128,17 +170,18 @@ test('day rollover in salon timeZone resets limit; old limits docs do not interf
     const out = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-09', time, customer: { name: '山田', phone: '09033334444' } }, CUSTOMER);
     assert.equal(out.ok, true);
   }
-  const blocked = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-09', time: '15:00', customer: { name: '山田', phone: '09033334444' } }, CUSTOMER);
-  assert.deepEqual(blocked, { ok: false, code: 'daily_limit_reached', limit: 'phone' });
+  const held = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-09', time: '15:00', customer: { name: '山田', phone: '09033334444' } }, CUSTOMER);
+  assert.equal(held.reservation.status, 'pending');
 
   // Advance 2 minutes -> 2026-12-02 00:01 JST (2026-12-01T15:01:00Z): new day in Asia/Tokyo!
   nowRef.iso = '2026-12-01T15:01:00Z';
   for (const time of ['10:30', '12:00', '13:30']) {
     const out = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-10', time, customer: { name: '山田', phone: '09033334444' } }, CUSTOMER);
     assert.equal(out.ok, true);
+    assert.equal(out.reservation.status, 'confirmed', 'a new day starts from zero');
   }
-  const blocked2 = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-10', time: '15:00', customer: { name: '山田', phone: '09033334444' } }, CUSTOMER);
-  assert.deepEqual(blocked2, { ok: false, code: 'daily_limit_reached', limit: 'phone' });
+  const held2 = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-10', time: '15:00', customer: { name: '山田', phone: '09033334444' } }, CUSTOMER);
+  assert.equal(held2.reservation.status, 'pending');
   // Old limits/2026-12-01 is still stored without affecting 2026-12-02
   assert.ok(store.dump()['limits/2026-12-01']);
   assert.ok(store.dump()['limits/2026-12-02']);
@@ -157,12 +200,13 @@ test('replayed requestId does not count twice; store bookings are unlimited; lim
   // 2nd and 3rd distinct bookings still succeed
   assert.equal((await svc.create({ ...req1, requestId: rid(), time: '12:00' }, CUSTOMER)).ok, true);
   assert.equal((await svc.create({ ...req1, requestId: rid(), time: '13:30' }, CUSTOMER)).ok, true);
-  assert.equal((await svc.create({ ...req1, requestId: rid(), time: '15:00' }, CUSTOMER)).code, 'daily_limit_reached');
+  assert.equal((await svc.create({ ...req1, requestId: rid(), time: '15:00' }, CUSTOMER)).reservation.status, 'pending');
 
-  // Store can create bookings with the same phone even after customer hit limit
-  for (const time of ['15:00', '16:30', '18:00']) {
+  // Store can create bookings with the same phone even after customer hit limit, and they are confirmed
+  for (const time of ['16:30', '18:00']) {
     const st = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-09', time, customer: { name: '山田', phone: '09044445555' } }, STAFF);
     assert.equal(st.ok, true);
+    assert.equal(st.reservation.status, 'confirmed');
   }
 
   // Limit 0 = unlimited
@@ -194,18 +238,27 @@ test('HTTP POST /api/reservations returns 429 on daily_limit_reached without exp
   const r1 = await post({ requestId: 'http-lim-00001', menuIds: ['cut'], date: '2026-12-09', time: '10:30', customer: { name: '山田', phone: '09066667777' } });
   const r2 = await post({ requestId: 'http-lim-00002', menuIds: ['cut'], date: '2026-12-09', time: '12:00', customer: { name: '山田', phone: '09066667777' } });
   const r3 = await post({ requestId: 'http-lim-00003', menuIds: ['cut'], date: '2026-12-09', time: '13:30', customer: { name: '山田', phone: '09066667777' } });
+  const r4 = await post({ requestId: 'http-lim-00004', menuIds: ['cut'], date: '2026-12-09', time: '15:00', customer: { name: '山田', phone: '09066667777' } });
+  const r5 = await post({ requestId: 'http-lim-00005', menuIds: ['cut'], date: '2026-12-09', time: '16:30', customer: { name: '山田', phone: '09066667777' } });
   assert.equal(r1.status, 200);
   assert.equal(r2.status, 200);
-  assert.equal(r3.status, 429);
-  assert.deepEqual(r3.body, { ok: false, code: 'daily_limit_reached' });
+  // Over the limit: accepted as a request waiting for the owner; which limit triggered is not shown
+  assert.equal(r3.status, 200);
+  assert.equal(r3.body.reservation.status, 'pending');
+  assert.doesNotMatch(JSON.stringify(r3.body), /limitHold/);
+  assert.equal(r4.status, 200);
+  assert.equal(r5.status, 429);
+  assert.deepEqual(r5.body, { ok: false, code: 'daily_limit_reached' });
 });
 
 test('AI受付 returns the fixed Japanese limit message without letting the AI guess', async () => {
   const { svc, store } = makeService({ dailyLimits: { perPhone: 1, perEmail: 3, total: 30 } });
   const U = 'U' + 'b'.repeat(32);
-  // Pre-book 1 reservation with the same phone so the next AI booking hits daily_limit_reached
+  // Pre-book 2 reservations with the same phone (the 2nd is held) so the next AI booking hits daily_limit_reached
   const first = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-09', time: '10:30', customer: { name: '佐藤', phone: '08011112222', lineUserId: U } }, CUSTOMER);
   assert.equal(first.ok, true);
+  const second = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-09', time: '15:00', customer: { name: '佐藤', phone: '08011112222', lineUserId: U } }, CUSTOMER);
+  assert.equal(second.reservation.status, 'pending');
 
   let proposalId = null;
   let calls = 0;

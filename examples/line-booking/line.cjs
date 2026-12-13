@@ -83,6 +83,9 @@ function messageFor(event, salonName) {
 
 // Notice sent to the owner (by e-mail or LINE, config "notify": {"owner"}) when a customer books, changes or cancels.
 // Returns { subject, text } or null. Customer e-mail is intentionally omitted from the owner notice body.
+// Shown to the owner when a booking went over the daily anti-abuse limit and waits for approval.
+const LIMIT_HOLD_NOTE = '※1日の受付上限を超えたため、承認待ちにしています。内容を見て「承認する」か「お断りする」を選んでください。';
+
 function ownerNoticeFor(event, { publicUrl = '' } = {}) {
   const r = event.reservation, c = r.customer || {};
   const md = d => `${Number(d.slice(5, 7))}/${Number(d.slice(8))}`;
@@ -102,7 +105,8 @@ function ownerNoticeFor(event, { publicUrl = '' } = {}) {
   const adminLink = base ? `\n管理画面で開く：${base}/admin.html#r=${encodeURIComponent(r.id)}&d=${encodeURIComponent(r.start.date)}` : '';
   if (event.type === 'created') {
     const title = `新しい予約${r.status === 'pending' ? '・承認待ち' : ''}`;
-    return { subject: `【${title}】${head}`, text: `【${title}】\n${when}\n${menuLine}${couponLine}\n${who}${r.note ? '\nご要望：' + r.note : ''}${adminLink}` };
+    const holdLine = r.limitHold ? `\n${LIMIT_HOLD_NOTE}` : '';
+    return { subject: `【${title}】${head}`, text: `【${title}】\n${when}\n${menuLine}${couponLine}\n${who}${r.note ? '\nご要望：' + r.note : ''}${holdLine}${adminLink}` };
   }
   if (event.type === 'rescheduled') {
     const p = event.previous;

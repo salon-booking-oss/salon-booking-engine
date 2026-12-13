@@ -1230,6 +1230,9 @@
       }
       addRow('料金', formatPrice(r.pricing));
       addRow('ご要望', r.note || '');
+      if (r.limitHold) {
+        addRow('承認待ちの理由', { phone: '同じ電話番号から', email: '同じメールアドレスから', total: 'お店全体で' }[r.limitHold] + '1日の受付上限を超えたため');
+      }
       if (r.status === 'cancelled' && r.cancelReason) {
         addRow('キャンセル理由', formatCancelReasonName(r.cancelReason));
       }
@@ -2709,6 +2712,7 @@
         // 1日の予約上限
         const gLim = el('div', 'settings-group');
         gLim.append(el('h3', null, '1日の予約上限（0は上限なし）'));
+        gLim.append(el('p', 'note', '上限を超えたお客様の予約はお断りせず「承認待ち」になります。上限の2倍を超えるとお断りします。'));
         const makeNumRow = (label, val) => {
           const row = el('div', 'settings-inline');
           const inp = document.createElement('input');
