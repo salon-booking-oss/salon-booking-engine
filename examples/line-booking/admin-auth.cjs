@@ -1,10 +1,13 @@
 'use strict';
 // Passphrase login, HttpOnly 90-day sessions, brute-force lockout, and CSRF Origin checks for /api/admin/*.
 // Uses only Node built-in node:crypto. Sessions live in store at adminSessions/<sha256(token)>;
-// brute-force lockout state lives at adminLogin/state (salon-wide); repeated lockouts grow longer
-// (15 min, 1 h, 6 h, 24 h) until the next successful login.
+// brute-force lockout is counted per client IP at adminLogin/ip-<sha256(ip)>, so wrong guesses from
+// one IP never lock out another; repeated lockouts of one IP grow longer (15 min, 1 h, 6 h, 24 h)
+// until a successful login from that IP. The client IP is the LAST X-Forwarded-For entry, the one
+// Cloud Run appends itself; earlier entries come from the caller and can be anything.
 
 const crypto = require('node:crypto');
+const net = require('node:net');
 
 const SESSION_COOKIE_NAME = 'admin_session';
 const MIN_PASSWORD_LENGTH = 8;
@@ -17,7 +20,7 @@ const LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes (the first lockout)
 // Each lockout since the last successful login lasts longer: 15 minutes, 1 hour, 6 hours, then 24 hours.
 const LOCKOUT_STEPS_MS = Object.freeze([LOCKOUT_MS, 60 * 60 * 1000, 6 * 60 * 60 * 1000, 24 * 60 * 60 * 1000]);
 
-const LOGIN_STATE_PATH = 'adminLogin/state';
+const LOGIN_STATE_PREFIX = 'adminLogin/ip-';
 const SESSION_PREFIX = 'adminSessions/';
 const SESSION_ID_RE = /^[0-9a-f]{64}$/;
 
@@ -28,6 +31,40 @@ function safeEqual(a, b) {
   const hb = crypto.createHash('sha256').update(typeof b === 'string' ? b : '', 'utf8').digest();
   const match = crypto.timingSafeEqual(ha, hb);
   return typeof a === 'string' && typeof b === 'string' && match;
+}
+
+// The client IP of a request: the last X-Forwarded-For entry (appended by Cloud Run's front end;
+// the caller can only add entries before it), or the socket address when there is no header.
+function clientIpOf(req) {
+  const xff = req?.headers?.['x-forwarded-for'];
+  const raw = Array.isArray(xff) ? xff.join(',') : (typeof xff === 'string' ? xff : '');
+  const entries = raw.split(',').map(x => x.trim()).filter(Boolean);
+  return entries.length ? entries[entries.length - 1] : (req?.socket?.remoteAddress || '');
+}
+
+function expandIpv6(ip) {
+  let s = ip;
+  const v4 = s.match(/(\d+\.\d+\.\d+\.\d+)$/);
+  if (v4) {
+    const b = v4[1].split('.').map(Number);
+    s = s.slice(0, -v4[1].length) + ((b[0] << 8) | b[1]).toString(16) + ':' + ((b[2] << 8) | b[3]).toString(16);
+  }
+  const [head, tail] = s.includes('::') ? s.split('::') : [s, null];
+  const h = head ? head.split(':') : [];
+  const t = tail ? tail.split(':') : [];
+  const groups = tail === null ? h : [...h, ...Array(8 - h.length - t.length).fill('0'), ...t];
+  return groups.map(g => parseInt(g || '0', 16));
+}
+
+// The key a lockout is counted under: an IPv4 address as is, an IPv6 address by its /64
+// (one household or phone line usually gets a whole /64), anything unreadable as one shared key.
+function lockKeyOf(ip) {
+  let s = String(ip || '').trim().replace(/^\[|\](:\d+)?$/g, '').replace(/%.*$/, '');
+  if (/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(s)) s = s.slice(7);
+  const kind = net.isIP(s);
+  if (kind === 4) return s;
+  if (kind === 6) return expandIpv6(s.toLowerCase()).slice(0, 4).map(g => g.toString(16)).join(':') + '::/64';
+  return 'unknown';
 }
 
 function deviceLabel(userAgent) {
@@ -128,7 +165,7 @@ function createAdminAuth({ env = {}, store, publicUrl = '', now = () => new Date
     return formatSessionCookie('', { maxAge: 0, secure: secureCookie });
   }
 
-  async function login({ password, userAgent }) {
+  async function login({ password, userAgent, ip }) {
     if (!passwordEnabled) {
       return { ok: false, status: 503, code: 'password_login_disabled', message: '合言葉ログインは設定されていません' };
     }
@@ -136,9 +173,10 @@ function createAdminAuth({ env = {}, store, publicUrl = '', now = () => new Date
     const token = crypto.randomBytes(32).toString('base64url');
     const hash = sha256Hex(token);
     const label = deviceLabel(userAgent);
+    const statePath = LOGIN_STATE_PREFIX + sha256Hex(lockKeyOf(ip));
 
     const outcome = await store.runTransaction(async tx => {
-      const doc = await tx.get(LOGIN_STATE_PATH);
+      const doc = await tx.get(statePath);
       const nowMs = now().getTime();
       const nowIso = new Date(nowMs).toISOString();
       const st = doc.exists && doc.data ? doc.data : { failedCount: 0, lockedUntil: null, lockCount: 0 };
@@ -157,12 +195,12 @@ function createAdminAuth({ env = {}, store, publicUrl = '', now = () => new Date
         const locks = failedCount >= MAX_FAILED_ATTEMPTS;
         const stepMs = LOCKOUT_STEPS_MS[Math.min(lockCount, LOCKOUT_STEPS_MS.length - 1)];
         const lockedUntil = locks ? new Date(nowMs + stepMs).toISOString() : null;
-        tx.set(LOGIN_STATE_PATH, { failedCount, lockedUntil, lockCount: locks ? lockCount + 1 : lockCount, updatedAt: nowIso });
+        tx.set(statePath, { failedCount, lockedUntil, lockCount: locks ? lockCount + 1 : lockCount, updatedAt: nowIso });
         return { ok: false, wrote: true };
       }
 
       if (doc.exists || baseFailedCount > 0 || st.lockedUntil) {
-        tx.set(LOGIN_STATE_PATH, { failedCount: 0, lockedUntil: null, lockCount: 0, updatedAt: nowIso });
+        tx.set(statePath, { failedCount: 0, lockedUntil: null, lockCount: 0, updatedAt: nowIso });
       }
       const expiresAt = new Date(nowMs + SESSION_TTL_MS).toISOString();
       tx.set(SESSION_PREFIX + hash, {
@@ -327,6 +365,8 @@ function createAdminAuth({ env = {}, store, publicUrl = '', now = () => new Date
 
 module.exports = {
   createAdminAuth,
+  clientIpOf,
+  lockKeyOf,
   deviceLabel,
   parseCookies,
   SESSION_COOKIE_NAME,
