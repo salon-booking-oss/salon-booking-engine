@@ -637,3 +637,53 @@ test('concurrent runScheduled (Promise.all) sends each reminder strictly once', 
   assert.equal(h1.body.remindersSent + h2.body.remindersSent, 1);
   assert.equal(sent.filter(m => m.to === 'c3@example.invalid').length, 1);
 });
+
+test('reminders: a run that stops partway leaves the unsent reminders for the next run', async t => {
+  // A reminder is claimed right before it is sent, not all at the start of the run.
+  // If the run stops on one send (instance stopped, request timed out), only that one is left 'unknown';
+  // the reminders after it (in id order) are still sent by the next run.
+  let hangNext = false;
+  const sent = [];
+  const mail = {
+    sent,
+    sendMail: async m => {
+      if (hangNext) { hangNext = false; return new Promise(() => {}); } // this send never finishes
+      sent.push(m);
+      return { messageId: 'm-' + sent.length };
+    }
+  };
+  const s = await start({ env: MAIL_ENV, mail, nowIso: '2026-12-08T01:00:00Z' }); t.after(s.close);
+  const emails = [];
+  for (let i = 1; i <= 4; i++) {
+    const email = `stop${i}@example.invalid`;
+    emails.push(email);
+    const b = await s.call('/api/reservations', {
+      method: 'POST',
+      body: { requestId: 'stop-rem-0000' + i, menuIds: ['cut'], date: '2026-12-10', time: `1${i}:00`, customer: { name: '途中' + i, phone: '0906000010' + i, email } }
+    });
+    assert.equal(b.status, 200);
+  }
+  sent.length = 0;
+
+  // 2026-12-09 19:00 JST: the first reminder's send hangs, so this run never finishes.
+  s.setNow('2026-12-09T10:00:00Z');
+  hangNext = true;
+  s.runScheduled();
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal(sent.length, 0);
+
+  // Next scheduled run 5 minutes later sends the three reminders that were never attempted.
+  s.setNow('2026-12-09T10:05:00Z');
+  const next = await s.runScheduled();
+  assert.equal(next.reminded.length, 3);
+  const reached = emails.filter(e => sent.some(m => m.to === e));
+  assert.equal(reached.length, 3, 'every reminder except the stuck one is sent');
+
+  // The stuck one is reported once as 'unknown' after 10 minutes, and nothing is sent twice.
+  s.setNow('2026-12-09T10:15:00Z');
+  await s.runScheduled();
+  const open = (await s.call('/api/admin/notifications?status=open', { headers: ADMIN_HDR })).body;
+  const list = Array.isArray(open) ? open : open.notifications;
+  assert.equal(list.filter(n => n.type === 'reminder' && n.status === 'unknown').length, 1);
+  for (const e of emails) assert.ok(sent.filter(m => m.to === e).length <= 1);
+});
