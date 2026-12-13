@@ -170,7 +170,7 @@ function createBookingService({
   const view = (r, actor) => {
     if (!r) return null;
     const v = JSON.parse(JSON.stringify(r));
-    if (actor.kind === 'customer') { delete v.customer; delete v.customerId; delete v.staffNote; delete v.history; delete v.reminder; }
+    if (actor.kind === 'customer') { delete v.customer; delete v.customerId; delete v.staffNote; delete v.history; delete v.reminder; delete v.limitHold; }
     return v;
   };
 
@@ -276,7 +276,7 @@ function createBookingService({
         start = evaluation.scheduling.start; end = evaluation.scheduling.end;
         if (end.date > T.addDays(start.date, 1)) fail('duration_too_long');
       }
-      let nextLimits = null;
+      let nextLimits = null, limitHold = null;
       const todayDate = snapshot.now.date;
       if (actor.kind === 'customer' && content.kind === 'reservation') {
         const dl = effConfig.booking.dailyLimits;
@@ -289,9 +289,19 @@ function createBookingService({
         const phoneKey = hashKey('phone:' + normP);
         const normEmail = customer.email ? String(customer.email).trim().toLowerCase() : null;
         const emailKey = normEmail ? hashKey('email:' + normEmail) : null;
-        if (dl.perPhone > 0 && (phones[phoneKey] || 0) >= dl.perPhone) return { ok: false, code: 'daily_limit_reached', limit: 'phone' };
-        if (emailKey && dl.perEmail > 0 && (emails[emailKey] || 0) >= dl.perEmail) return { ok: false, code: 'daily_limit_reached', limit: 'email' };
-        if (dl.total > 0 && total >= dl.total) return { ok: false, code: 'daily_limit_reached', limit: 'total' };
+        // Over a limit, the booking is not refused: it waits for the owner's approval (limitHold).
+        // Only at twice the limit is it refused, so a flood still stops while real customers get through.
+        const checks = [
+          ['phone', dl.perPhone, phones[phoneKey] || 0],
+          ...(emailKey ? [['email', dl.perEmail, emails[emailKey] || 0]] : []),
+          ['total', dl.total, total]
+        ];
+        for (const [kind, max, count] of checks) {
+          if (max > 0 && count >= max * 2) return { ok: false, code: 'daily_limit_reached', limit: kind };
+        }
+        for (const [kind, max, count] of checks) {
+          if (max > 0 && count >= max) { limitHold = kind; break; }
+        }
         phones[phoneKey] = (phones[phoneKey] || 0) + 1;
         if (emailKey) emails[emailKey] = (emails[emailKey] || 0) + 1;
         nextLimits = { date: todayDate, total: total + 1, phones, emails };
@@ -299,14 +309,17 @@ function createBookingService({
       const approval = effConfig.booking.approval;
       const startAbs = T.absolute(start.date, start.time), nowAbs = T.absolute(snapshot.now.date, snapshot.now.time);
       const needsApproval = content.kind === 'reservation' && actor.kind === 'customer' && approval.enabled && startAbs - nowAbs > approval.autoConfirmMinutesBefore;
+      // A booking held by the daily limit never confirms by itself: the owner approves or rejects it.
+      const held = limitHold !== null;
       const nowIso = isoNow();
       const reservation = {
-        id, kind: content.kind, revision: 1, status: needsApproval ? 'pending' : 'confirmed', source: actor.kind,
+        id, kind: content.kind, revision: 1, status: needsApproval || held ? 'pending' : 'confirmed', source: actor.kind,
+        ...(held ? { limitHold } : {}),
         menuIds: evaluation ? evaluation.inputMenuIds : content.menuIds, effectiveMenuIds: evaluation ? evaluation.effectiveMenuIds : null,
         variants: content.variants, couponId: evaluation && evaluation.pricing?.coupon ? evaluation.pricing.coupon.id : null,
         start, end, durationMinutes: evaluation ? evaluation.durationMinutes : T.toMinutes(end.time) - T.toMinutes(start.time),
         pricing: evaluation ? evaluation.pricing : null, customer, note: content.note, title: content.title,
-        approvalDeadline: needsApproval ? { date: T.addDays(start.date, Math.floor((T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) / 1440)), time: T.toTime(T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) } : null,
+        approvalDeadline: needsApproval && !held ? { date: T.addDays(start.date, Math.floor((T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) / 1440)), time: T.toTime(T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) } : null,
         warnings: evaluation ? evaluation.warnings : [], scheduledAt: nowIso, createdAt: nowIso, updatedAt: nowIso, requestId
       };
       let lineLinkWrite = null;
