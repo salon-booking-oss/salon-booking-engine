@@ -3,14 +3,17 @@
 // prices and opening hours on the homepage can never disagree with what customers can book.
 // All text is escaped; the config holds plain text only.
 
-const { time: T, dayHours } = require('../../src/index.cjs');
+const { time: T, dayHours, businessHoursForDate } = require('../../src/index.cjs');
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const WD = { mon: '月', tue: '火', wed: '水', thu: '木', fri: '金', sat: '土', sun: '日' };
 const ORDER = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 
-function hoursRows(config) {
-  const w = config.businessHours.weekly;
+// Weekly hours in effect on `today`: a change saved in the admin screen (businessHours.schedule)
+// shows here from its start date, the same day the booking page starts using it.
+function hoursRows(config, today) {
+  const bh = businessHoursForDate(config, today);
+  const w = bh.weekly;
   // Group consecutive days with the same hours: "火〜金 10:30〜19:00".
   const rows = [];
   for (const d of ORDER) {
@@ -19,7 +22,7 @@ function hoursRows(config) {
     if (last && last.text === text) last.days.push(d); else rows.push({ days: [d], text });
   }
   const out = rows.map(r => `<tr><th>${r.days.length > 2 ? WD[r.days[0]] + '〜' + WD[r.days[r.days.length - 1]] : r.days.map(x => WD[x]).join('・')}</th><td>${esc(r.text)}</td></tr>`);
-  for (const r of config.businessHours.closedRules) out.push(`<tr><th>${WD[r.weekday]}</th><td>第${r.weeksOfMonth.join('・')}${WD[r.weekday]}曜日はお休み</td></tr>`);
+  for (const r of bh.closedRules) out.push(`<tr><th>${WD[r.weekday]}</th><td>第${r.weeksOfMonth.join('・')}${WD[r.weekday]}曜日はお休み</td></tr>`);
   return out.join('');
 }
 
@@ -100,7 +103,7 @@ ${lineBook ? `<section class="panel"><h2>LINEからのご予約</h2><p>会員登
 <section class="panel"><h2>WEBからのご予約</h2><p>アプリのインストールや会員登録は不要です。ブラウザからそのままご予約いただけます。</p><a class="btn web" href="${esc(bookingPath)}">WEB予約 ↗</a></section>
 ${phoneOk ? `<section class="panel"><h2>お電話でのご予約</h2><p class="tel">${esc(s.phone)}</p><a class="btn tel" href="tel:${esc(tel)}">電話する</a></section>` : ''}
 ${ask ? `<p class="lead">${ask}</p>` : ''}
-<section class="panel"><h2>営業時間</h2><table>${hoursRows(config)}</table><p class="note">本日：${esc(todayLine(config, specialDays, today).replace(/^本日は?\s*/, ''))}${closures.length ? '　お知らせ：' + closures.map(esc).join('、') : ''}</p></section>
+<section class="panel"><h2>営業時間</h2><table>${hoursRows(config, today)}</table><p class="note">本日：${esc(todayLine(config, specialDays, today).replace(/^本日は?\s*/, ''))}${closures.length ? '　お知らせ：' + closures.map(esc).join('、') : ''}</p></section>
 ${addr || s.instagramUrl ? `<section class="panel"><h2>店舗情報</h2><dl>${addr ? `<dt>住所</dt><dd>${esc(addr)}${mapLink ? ` <a href="${esc(mapLink)}" rel="noopener">地図 ↗</a>` : ''}</dd>` : ''}${s.access && !isPlaceholder(s.access) ? `<dt>アクセス</dt><dd>${esc(s.access)}</dd>` : ''}${s.instagramUrl ? `<dt>Instagram</dt><dd><a href="${esc(s.instagramUrl)}" rel="noopener">Instagram ↗</a></dd>` : ''}</dl></section>` : ''}
 <footer>${esc(name)}</footer>
 </div>
