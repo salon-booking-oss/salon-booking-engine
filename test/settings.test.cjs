@@ -424,13 +424,20 @@ test('approval, dailyLimits, and customer/owner/reminder notification overrides 
   assert.equal(s.mail.sent.length, 0, 'owner switched to LINE and customer email OFF -> 0 emails sent');
   assert.equal(s.pushes.length, 1, 'owner notified via LINE push');
 
-  // 2nd booking from same phone today -> 429 daily_limit_reached (perPhone=1)
+  // 2nd booking from same phone today goes over perPhone=1: held for the owner's approval.
+  // The 3rd (twice the limit) is refused -> 429 daily_limit_reached.
   const b2 = await s.call('/api/reservations', {
     method: 'POST',
     body: { requestId: rid(), menuIds: ['cut'], date: '2026-12-10', time: '13:00', customer: { name: '設定 花子', phone: '09088881111' } }
   });
-  assert.equal(b2.status, 429);
-  assert.equal(b2.body.code, 'daily_limit_reached');
+  assert.equal(b2.status, 200);
+  assert.equal(b2.body.reservation.status, 'pending');
+  const b3 = await s.call('/api/reservations', {
+    method: 'POST',
+    body: { requestId: rid(), menuIds: ['cut'], date: '2026-12-11', time: '13:00', customer: { name: '設定 花子', phone: '09088881111' } }
+  });
+  assert.equal(b3.status, 429);
+  assert.equal(b3.body.code, 'daily_limit_reached');
 
   // Approve b1 (LINE customer for reminder test)
   const bLine = await s.call('/api/reservations', {
