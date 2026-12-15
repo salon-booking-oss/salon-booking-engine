@@ -16,7 +16,7 @@ const { createLine, ownerNoticeFor, verifySignature } = require('./line.cjs');
 const { createOwnerMailer, createMailer } = require('./mail.cjs');
 const { createCustomerNotifier } = require('./customer-notify.cjs');
 const { createNotificationQueue } = require('./notification-queue.cjs');
-const { createAdminAuth } = require('./admin-auth.cjs');
+const { createAdminAuth, clientIpOf } = require('./admin-auth.cjs');
 const { createReception, RECEPTION_ACTOR, RECEPTION_VIA, MAIN_BUTTONS } = require('../../src/ai/reception.cjs');
 const { renderHomepage } = require('./homepage.cjs');
 const { browserConfigScript, customerAvailability } = require('./public-api.cjs');
@@ -425,7 +425,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       }
       if (req.method === 'POST' && p === '/api/admin/login') {
         const body = await readBody(req);
-        const out = await adminAuth.login({ password: body.password, userAgent: req.headers['user-agent'] });
+        const out = await adminAuth.login({ password: body.password, userAgent: req.headers['user-agent'], ip: clientIpOf(req) });
         if (out.wrote) save();
         if (out.ok) return send(res, 200, { ok: true }, { 'Set-Cookie': out.setCookie });
         const headers = out.retryAfterSec ? { 'Retry-After': String(out.retryAfterSec) } : {};

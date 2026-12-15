@@ -1,6 +1,6 @@
 'use strict';
 // Passphrase login (ADMIN_PASSWORD), HttpOnly 90-day sessions (sliding 1 write/day),
-// brute-force lockout (5 fails -> 15 min 429), logout & device revocation,
+// brute-force lockout per client IP (5 fails -> 15 min 429), logout & device revocation,
 // CSRF Origin enforcement on cookie POSTs, Bearer compatibility, Secure flag, and admin.html checks.
 
 const test = require('node:test');
@@ -11,6 +11,9 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const { createApp } = require('../examples/line-booking/server.cjs');
+const { lockKeyOf } = require('../examples/line-booking/admin-auth.cjs');
+// Lockout state of the test client (no X-Forwarded-For: the socket address 127.0.0.1).
+const loginState = s => s.store.dump()['adminLogin/ip-' + crypto.createHash('sha256').update(lockKeyOf('127.0.0.1')).digest('hex')];
 const sample = require('../examples/sample-salon/config.json');
 
 const ADMIN_TOKEN = 'admin-token-0123456789';
@@ -162,14 +165,14 @@ test('brute-force lockout: 5 consecutive wrong attempts lock for 15 minutes (429
   }
   const resetOk = await s.call('/api/admin/login', { method: 'POST', body: { password: ADMIN_PASSWORD } });
   assert.equal(resetOk.status, 200);
-  assert.equal(s.store.dump()['adminLogin/state'].failedCount, 0);
+  assert.equal(loginState(s).failedCount, 0);
 
   // Now 5 consecutive wrong attempts
   for (let i = 0; i < 5; i++) {
     const r = await s.call('/api/admin/login', { method: 'POST', body: { password: 'bad-' + i } });
     assert.equal(r.status, 401);
   }
-  const st = s.store.dump()['adminLogin/state'];
+  const st = loginState(s);
   assert.equal(st.failedCount, 5);
   assert.equal(st.lockedUntil, '2026-12-08T10:15:00.000Z');
 
@@ -185,8 +188,8 @@ test('brute-force lockout: 5 consecutive wrong attempts lock for 15 minutes (429
   const after = await s.call('/api/admin/login', { method: 'POST', body: { password: ADMIN_PASSWORD } });
   assert.equal(after.status, 200);
   assert.ok(after.setCookie);
-  assert.equal(s.store.dump()['adminLogin/state'].failedCount, 0);
-  assert.equal(s.store.dump()['adminLogin/state'].lockedUntil, null);
+  assert.equal(loginState(s).failedCount, 0);
+  assert.equal(loginState(s).lockedUntil, null);
 });
 
 test('logout invalidates current cookie and clears cookie; revoking another device invalidates only that device', async t => {
