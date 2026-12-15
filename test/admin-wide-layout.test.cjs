@@ -1,0 +1,953 @@
+'use strict';
+// Tests for admin wide layout (iPad / desktop), dynamic px-per-minute scaling,
+// compact 1-line short events, left sidebar navigation, shared settings renderer,
+// sessionStorage section persistence, resize handling, and /admin-layout.js serving.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const AdminTime = require('../examples/line-booking/public/admin-time.js');
+const AdminLayout = require('../examples/line-booking/public/admin-layout.js');
+const { createApp } = require('../examples/line-booking/server.cjs');
+const sample = require('../examples/sample-salon/config.json');
+
+const ADMIN_HTML_PATH = path.join(__dirname, '../examples/line-booking/public/admin.html');
+const ADMIN_LAYOUT_PATH = path.join(__dirname, '../examples/line-booking/public/admin-layout.js');
+const ADMIN_HTML = fs.readFileSync(ADMIN_HTML_PATH, 'utf8');
+const ADMIN_SCRIPT = ADMIN_HTML.match(/<script>([\s\S]*?)<\/script>/)[1];
+
+function fakeStorage(initial = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    map,
+    getItem(k) { return map.has(k) ? map.get(k) : null; },
+    setItem(k, v) { map.set(k, String(v)); },
+    removeItem(k) { map.delete(k); }
+  };
+}
+
+function throwingStorage() {
+  return {
+    getItem() { throw new Error('SecurityError'); },
+    setItem() { throw new Error('QuotaExceededError'); },
+    removeItem() { throw new Error('SecurityError'); }
+  };
+}
+
+// Minimal DOM tree supporting querySelector/append/textContent/attrs/events for running admin.html's script.
+class FakeTextNode {
+  constructor(text) { this.nodeType = 3; this._text = String(text); }
+  get textContent() { return this._text; }
+  set textContent(v) { this._text = String(v); }
+}
+
+class FakeElement {
+  constructor(tagName = 'div', id = '') {
+    this.nodeType = 1;
+    this.tagName = String(tagName).toUpperCase();
+    this.id = id;
+    this.className = '';
+    this.hidden = false;
+    this.disabled = false;
+    this.checked = false;
+    this.type = '';
+    this.value = '';
+    this.title = '';
+    this.name = '';
+    this.placeholder = '';
+    this.dataset = {};
+    this.style = {};
+    this.attrs = {};
+    this.childNodes = [];
+    this.options = [];
+    this.parentNode = null;
+    this.listeners = {};
+    this.onclick = null;
+    this.scrollTop = 0;
+    this.clientHeight = 0;
+    this.offsetHeight = 0;
+    this.classList = {
+      add: (...cls) => {
+        const set = new Set(this.className.split(/\s+/).filter(Boolean));
+        for (const c of cls) set.add(c);
+        this.className = [...set].join(' ');
+      },
+      remove: (...cls) => {
+        const set = new Set(this.className.split(/\s+/).filter(Boolean));
+        for (const c of cls) set.delete(c);
+        this.className = [...set].join(' ');
+      },
+      contains: c => this.className.split(/\s+/).filter(Boolean).includes(c)
+    };
+  }
+  get textContent() {
+    return this.childNodes.map(n => n.textContent).join('');
+  }
+  set textContent(v) {
+    this.childNodes = [];
+    const s = v === null || v === undefined ? '' : String(v);
+    if (s !== '') this.childNodes.push(new FakeTextNode(s));
+  }
+  append(...nodes) {
+    for (const n of nodes) {
+      if (n === null || n === undefined) continue;
+      const node = typeof n === 'string' ? new FakeTextNode(n) : n;
+      node.parentNode = this;
+      this.childNodes.push(node);
+      if (this.tagName === 'SELECT' && node.tagName === 'OPTION') this.options.push(node);
+    }
+  }
+  prepend(...nodes) {
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const node = typeof nodes[i] === 'string' ? new FakeTextNode(nodes[i]) : nodes[i];
+      node.parentNode = this;
+      this.childNodes.unshift(node);
+    }
+  }
+  insertBefore(node, ref) {
+    const idx = this.childNodes.indexOf(ref);
+    node.parentNode = this;
+    if (idx === -1) this.childNodes.push(node);
+    else this.childNodes.splice(idx, 0, node);
+    if (this.tagName === 'SELECT' && node.tagName === 'OPTION') {
+      const oIdx = this.options.indexOf(ref);
+      if (oIdx === -1) this.options.push(node);
+      else this.options.splice(oIdx, 0, node);
+    }
+  }
+  remove() {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
+    this.parentNode = null;
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
+  dispatchEvent(type, ev = {}) {
+    const event = {
+      type,
+      target: this,
+      preventDefault() {},
+      stopPropagation() {},
+      ...ev
+    };
+    if (type === 'click' && typeof this.onclick === 'function') this.onclick(event);
+    for (const fn of (this.listeners[type] || [])) fn(event);
+  }
+  click(ev = {}) { this.dispatchEvent('click', ev); }
+  closest(sel) {
+    let cur = this;
+    const cls = sel.startsWith('.') ? sel.slice(1) : null;
+    while (cur && cur.nodeType === 1) {
+      if (cls && cur.classList.contains(cls)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+  getBoundingClientRect() { return { top: 0, left: 0, width: 140, height: 600 }; }
+  scrollIntoView() {}
+  findAll(pred, out = []) {
+    for (const c of this.childNodes) {
+      if (c.nodeType !== 1) continue;
+      if (pred(c)) out.push(c);
+      c.findAll(pred, out);
+    }
+    return out;
+  }
+}
+
+function makeFakeOption(text, value) {
+  const opt = new FakeElement('option');
+  opt.textContent = text;
+  opt.value = value !== undefined ? String(value) : String(text);
+  return opt;
+}
+
+function defaultSettingsPayload() {
+  return {
+    revision: 1,
+    today: '2026-12-08',
+    changedKeys: [],
+    effective: {
+      booking: {
+        sameDay: { enabled: true, leadMinutes: 60 },
+        customerCancelMinutesBefore: 120,
+        maxDaysAhead: 60,
+        approval: { enabled: false },
+        dailyLimits: { perPhone: 0, perEmail: 0, total: 0 },
+        cancelReasons: [
+          { id: 'customer_request', label: 'お客様のご都合', customerMessage: '承りました', notifyCustomer: true },
+          { id: 'store', label: '店舗都合', customerMessage: '申し訳ありません', notifyCustomer: true }
+        ]
+      },
+      businessHours: {
+        weekly: {
+          sun: { open: '10:00', close: '18:00' },
+          mon: null,
+          tue: { open: '10:00', close: '19:00' },
+          wed: { open: '10:00', close: '19:00' },
+          thu: { open: '10:00', close: '19:00' },
+          fri: { open: '10:00', close: '19:00' },
+          sat: { open: '10:00', close: '19:00' }
+        },
+        closedRules: [],
+        schedule: []
+      },
+      notify: {
+        owner: 'email',
+        customer: { line: true, email: true },
+        reminder: { enabled: true, time: '19:00' }
+      },
+      features: { aiReception: false },
+      faq: []
+    },
+    activeBusinessHours: {
+      weekly: {
+        sun: { open: '10:00', close: '18:00' },
+        mon: null,
+        tue: { open: '10:00', close: '19:00' },
+        wed: { open: '10:00', close: '19:00' },
+        thu: { open: '10:00', close: '19:00' },
+        fri: { open: '10:00', close: '19:00' },
+        sat: { open: '10:00', close: '19:00' }
+      },
+      closedRules: []
+    },
+    channelStatus: { customerEmailReady: true },
+    aiAvailability: { available: false, reason: '未設定' },
+    backupInfo: { lastDownloadedAt: null }
+  };
+}
+
+async function bootAdmin({
+  width = 1180,
+  calScrollHeight = 652,
+  headHeight = 52,
+  loggedIn = true,
+  karteEnabled = true,
+  sessionStorage = fakeStorage(),
+  reservations = [],
+  pendingList = [],
+  openNotifications = [],
+  days = null,
+  hash = ''
+} = {}) {
+  let viewportWidth = width;
+  const elements = new Map();
+  const makeEl = (id, tag = 'div') => {
+    const node = new FakeElement(tag, id);
+    elements.set(id, node);
+    return node;
+  };
+
+  // Pre-create all known static IDs from admin.html
+  const knownIds = [
+    'pageTitle', 'login', 'loginNotice', 'passwordLoginForm', 'password', 'passwordLoginBtn',
+    'tokenLoginForm', 'token', 'tokenLoginBtn',
+    'adminWorkspace', 'adminNav', 'adminContent',
+    'pendingBar', 'notifBar', 'calendarSection', 'prevBtn', 'todayBtn', 'nextBtn', 'periodLabel',
+    'viewWeek', 'viewDay', 'addBtn', 'settingsBtn', 'reloadBtn', 'calScroll', 'calGrid',
+    'days', 'sd-date', 'sd-closed', 'sd-open', 'sd-close', 'sd-save', 'sd-clear', 'sd-result',
+    'karte', 'k-new', 'k-q', 'k-search', 'k-list', 'k-more', 'k-detail', 'k-name', 'k-info',
+    'k-stats', 'k-first-before', 'k-before-save', 'k-add-booking', 'k-merge', 'k-msg',
+    'k-profile', 'k-profile-save', 'k-upcoming', 'k-past', 'k-note', 'k-note-add', 'k-notes', 'k-delete',
+    'settingsSection', 'settingsInlineBody',
+    'account', 'sessionsList', 'logoutBtn', 'accountMsg',
+    'error', 'modalBackdrop', 'modalPanel', 'modalTitle', 'modalClose', 'modalBody'
+  ];
+  for (const id of knownIds) makeEl(id);
+
+  // Hidden initial state matching HTML markup
+  for (const id of ['login', 'adminWorkspace', 'pendingBar', 'notifBar', 'calendarSection', 'days', 'karte', 'k-more', 'k-detail', 'settingsSection', 'account', 'modalBackdrop']) {
+    elements.get(id).hidden = true;
+  }
+
+  // Left nav buttons matching HTML order
+  const navButtons = AdminLayout.NAV_ITEMS.map(item => {
+    const b = new FakeElement('button', item.id === 'karte' ? 'navKarteBtn' : '');
+    b.type = 'button';
+    b.className = 'admin-nav-btn';
+    b.dataset.section = item.id;
+    b.textContent = item.label;
+    if (b.id) elements.set(b.id, b);
+    elements.get('adminNav').append(b);
+    return b;
+  });
+
+  // calScroll clientHeight reflects visibility
+  const calScroll = elements.get('calScroll');
+  Object.defineProperty(calScroll, 'clientHeight', {
+    get() { return elements.get('calendarSection').hidden ? 0 : calScrollHeight; },
+    set(v) { calScrollHeight = v; }
+  });
+
+  const body = new FakeElement('body');
+  const docListeners = {};
+  const winListeners = {};
+  const timers = [];
+
+  const document = {
+    title: '予約カレンダー（お店用）',
+    body,
+    getElementById: id => elements.get(id) || null,
+    querySelectorAll: sel => sel === '#adminNav .admin-nav-btn' ? navButtons : [],
+    createElement: tag => {
+      const node = new FakeElement(tag);
+      Object.defineProperty(node, 'offsetHeight', {
+        get() { return node.classList.contains('cal-head') ? headHeight : 0; }
+      });
+      return node;
+    },
+    createTextNode: txt => new FakeTextNode(txt),
+    addEventListener: (t, fn) => { (docListeners[t] ||= []).push(fn); }
+  };
+
+  let isAuthenticated = loggedIn;
+  const bizDays = days || {
+    '2026-12-07': { closed: true, open: null, close: null, reason: 'regular_holiday' },
+    '2026-12-08': { closed: false, open: '10:00', close: '19:00', reason: null },
+    '2026-12-09': { closed: false, open: '10:00', close: '19:00', reason: null },
+    '2026-12-10': { closed: false, open: '10:00', close: '19:00', reason: null },
+    '2026-12-11': { closed: false, open: '10:00', close: '19:00', reason: null },
+    '2026-12-12': { closed: false, open: '10:00', close: '19:00', reason: null },
+    '2026-12-13': { closed: false, open: '10:00', close: '19:00', reason: null }
+  };
+
+  const apiCalls = [];
+  const fetch = async (url, opts = {}) => {
+    apiCalls.push({ url, method: opts.method || 'GET', body: opts.body });
+    if (url === '/api/admin/login-mode') {
+      return { ok: true, status: 200, json: async () => ({ passwordEnabled: true }) };
+    }
+    if (url === '/api/admin/login') {
+      isAuthenticated = true;
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    if (url === '/api/admin/logout') {
+      isAuthenticated = false;
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    if (!isAuthenticated) {
+      return { ok: false, status: 401, json: async () => ({ code: 'unauthorized' }) };
+    }
+    if (url.startsWith('/api/admin/business-days')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          days: bizDays,
+          admin: { calendarStart: '06:00', calendarEnd: '24:00' },
+          slotMinutes: 10,
+          timeZone: 'Asia/Tokyo',
+          salonName: 'テスト美容室',
+          menus: [{ id: 'cut', name: 'カット', priceYen: 4000, durationMinutes: 60 }],
+          coupons: [],
+          cancelReasons: []
+        })
+      };
+    }
+    if (url === '/api/admin/features') {
+      return { ok: true, status: 200, json: async () => ({ karte: karteEnabled }) };
+    }
+    if (url.startsWith('/api/admin/reservations')) {
+      const all = [...reservations, ...pendingList];
+      return { ok: true, status: 200, json: async () => all };
+    }
+    if (url.startsWith('/api/admin/notifications')) {
+      return { ok: true, status: 200, json: async () => openNotifications };
+    }
+    if (url === '/api/admin/sessions') {
+      return { ok: true, status: 200, json: async () => [{ id: 's1', label: 'iPad Safari', current: true, createdAt: '2026-12-08T00:00:00Z', lastUsedAt: '2026-12-08T01:00:00Z' }] };
+    }
+    if (url === '/api/admin/settings') {
+      return { ok: true, status: 200, json: async () => defaultSettingsPayload() };
+    }
+    if (url.startsWith('/api/admin/customers/')) {
+      const cid = decodeURIComponent(url.split('/').pop());
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: cid,
+          name: '山田 太郎',
+          phone: '090-1234-5678',
+          email: '',
+          line: false,
+          revision: 1,
+          visitCount: 2,
+          firstVisitDate: '2026-11-01',
+          lastVisitDate: '2026-12-08',
+          profileNote: '',
+          upcoming: [],
+          past: [],
+          notes: []
+        })
+      };
+    }
+    if (url.startsWith('/api/admin/customers')) {
+      return { ok: true, status: 200, json: async () => [{ id: 'cust-1', name: '山田 太郎', phone: '090-1234-5678', visits: 2, line: false }] };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
+
+  // Pin Date so anchorDate = 2026-12-08 (Tuesday in the 2026-12-07..12-13 week)
+  const FixedDate = class extends Date {
+    constructor(...args) {
+      if (args.length === 0) super('2026-12-08T01:00:00.000Z');
+      else super(...args);
+    }
+    static now() { return new Date('2026-12-08T01:00:00.000Z').getTime(); }
+  };
+
+  const windowObj = {
+    get innerWidth() { return viewportWidth; },
+    matchMedia: q => {
+      const m = String(q).match(/min-width:\s*(\d+)px/);
+      return { matches: m ? viewportWidth >= Number(m[1]) : false };
+    },
+    addEventListener: (t, fn) => { (winListeners[t] ||= []).push(fn); }
+  };
+
+  const sandbox = {
+    console,
+    Date: FixedDate,
+    Intl,
+    URLSearchParams,
+    Math,
+    Number,
+    String,
+    Array,
+    Object,
+    Set,
+    Map,
+    Promise,
+    Error,
+    encodeURIComponent,
+    parseFloat,
+    Option: makeFakeOption,
+    crypto: { randomUUID: () => 'uuid-test-1' },
+    document,
+    window: windowObj,
+    location: { hash },
+    sessionStorage,
+    fetch,
+    AdminTime,
+    AdminLayout,
+    setTimeout: (fn, ms) => {
+      const id = timers.length + 1;
+      timers.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearTimeout: id => {
+      const t = timers.find(x => x.id === id);
+      if (t) t.cleared = true;
+    }
+  };
+  sandbox.globalThis = sandbox;
+
+  // Bind AdminLayout's defaultSessionStorage to this sandbox's sessionStorage by loading fresh module inside vm
+  const layoutSrc = fs.readFileSync(ADMIN_LAYOUT_PATH, 'utf8');
+  vm.runInNewContext(layoutSrc, sandbox);
+  vm.runInNewContext(ADMIN_SCRIPT, sandbox);
+
+  const flush = async () => {
+    for (let i = 0; i < 12; i++) await new Promise(r => setImmediate(r));
+  };
+  await flush();
+
+  const fireResize = async (newWidth, newCalScrollHeight = calScrollHeight) => {
+    viewportWidth = newWidth;
+    calScrollHeight = newCalScrollHeight;
+    for (const fn of (winListeners.resize || [])) fn();
+    // Run pending non-cleared timers
+    const pending = timers.filter(t => !t.cleared);
+    for (const t of pending) {
+      t.cleared = true;
+      t.fn();
+    }
+    await flush();
+  };
+
+  return {
+    $,
+    elements,
+    navButtons,
+    body,
+    apiCalls,
+    sessionStorage,
+    flush,
+    fireResize,
+    getViewportWidth: () => viewportWidth
+  };
+  function $(id) { return elements.get(id); }
+}
+
+test('AdminLayout.calcPxPerMin: 10:00-19:00 @ 600px fits 9:30-19:30, clamps [0.6, 1.5], all-closed=1, mobile=1', () => {
+  // 10:00-19:00 -> 9:30-19:30 = 600 min; containerHeight 600px -> 1.0 px/min
+  assert.equal(
+    AdminLayout.calcPxPerMin({ containerHeight: 600, open: '10:00', close: '19:00', isWide: true }),
+    1
+  );
+  // 10:00-19:00 @ 480px -> 480 / 600 = 0.8 px/min
+  assert.equal(
+    AdminLayout.calcPxPerMin({ containerHeight: 480, open: '10:00', close: '19:00', isWide: true }),
+    0.8
+  );
+  // Clamped at lower bound 0.6
+  assert.equal(
+    AdminLayout.calcPxPerMin({ containerHeight: 200, open: '08:00', close: '22:00', isWide: true }),
+    0.6
+  );
+  // Clamped at upper bound 1.5
+  assert.equal(
+    AdminLayout.calcPxPerMin({ containerHeight: 1500, open: '10:00', close: '16:00', isWide: true }),
+    1.5
+  );
+  // All-closed week returns 1
+  assert.equal(
+    AdminLayout.calcPxPerMin({
+      containerHeight: 480,
+      days: [{ closed: true }, { closed: true, open: null, close: null }],
+      isWide: true
+    }),
+    1
+  );
+  // Mobile width always returns 1 regardless of container height
+  assert.equal(
+    AdminLayout.calcPxPerMin({ containerHeight: 480, open: '10:00', close: '19:00', isWide: false }),
+    1
+  );
+  // Mixed week uses earliest open - 30m and latest close + 30m
+  // Earliest 09:00 -> 08:30 (510), latest 20:00 -> 20:30 (1230), span = 720 min. 576 / 720 = 0.8
+  assert.equal(
+    AdminLayout.calcPxPerMin({
+      containerHeight: 576,
+      days: [
+        { closed: true },
+        { closed: false, open: '10:30', close: '19:00' },
+        { closed: false, open: '09:00', close: '18:00' },
+        { closed: false, open: '10:00', close: '20:00' }
+      ],
+      isWide: true
+    }),
+    0.8
+  );
+});
+
+test('AdminLayout.yToMinutes: calculates accurate time with scaled pxPerMin (e.g. 0.8 from 9:30 at y=240 -> 14:30)', () => {
+  // 9:30 = 570 min; y = 240px at 0.8 px/min => +300 min => 870 min = 14:30
+  const m = AdminLayout.yToMinutes({ y: 240, startMin: 570, endMin: 1440, pxPerMin: 0.8, step: 10 });
+  assert.equal(m, 870);
+  assert.equal(AdminTime.toTime(m), '14:30');
+
+  // Just before 14:30 (y = 239px -> 298.75 min -> floors to 290 min -> 14:20)
+  assert.equal(
+    AdminTime.toTime(AdminLayout.yToMinutes({ y: 239, startMin: 570, endMin: 1440, pxPerMin: 0.8, step: 10 })),
+    '14:20'
+  );
+
+  // Scale 1.2 from 06:00 (360), y = 360px => +300 min => 11:00
+  assert.equal(
+    AdminTime.toTime(AdminLayout.yToMinutes({ y: 360, startMin: 360, endMin: 1440, pxPerMin: 1.2, step: 10 })),
+    '11:00'
+  );
+
+  // Clamps to [startMin, endMin - step]
+  assert.equal(AdminLayout.yToMinutes({ y: -50, startMin: 360, endMin: 1440, pxPerMin: 0.8, step: 10 }), 360);
+  assert.equal(AdminLayout.yToMinutes({ y: 99999, startMin: 360, endMin: 1440, pxPerMin: 0.8, step: 10 }), 1430);
+});
+
+test('AdminLayout.isCompactEvent & calcEventHeightPx: 10 / 20 / 30 / 60 min reservations across scales', () => {
+  // At pxPerMin = 1.0: < 30px is compact (10, 20 -> true; 30, 60 -> false)
+  assert.equal(AdminLayout.isCompactEvent(10, 1.0), true);
+  assert.equal(AdminLayout.isCompactEvent(20, 1.0), true);
+  assert.equal(AdminLayout.isCompactEvent(30, 1.0), false);
+  assert.equal(AdminLayout.isCompactEvent(60, 1.0), false);
+
+  // At pxPerMin = 0.8: 30 * 0.8 = 24px < 30 -> compact; 60 * 0.8 = 48px -> normal
+  assert.equal(AdminLayout.isCompactEvent(10, 0.8), true);
+  assert.equal(AdminLayout.isCompactEvent(20, 0.8), true);
+  assert.equal(AdminLayout.isCompactEvent(30, 0.8), true);
+  assert.equal(AdminLayout.isCompactEvent(60, 0.8), false);
+
+  // At pxPerMin = 0.6 (min scale): 60 * 0.6 = 36px -> still normal
+  assert.equal(AdminLayout.isCompactEvent(10, 0.6), true);
+  assert.equal(AdminLayout.isCompactEvent(20, 0.6), true);
+  assert.equal(AdminLayout.isCompactEvent(30, 0.6), true);
+  assert.equal(AdminLayout.isCompactEvent(60, 0.6), false);
+
+  // At pxPerMin = 1.5 (max scale): 20 * 1.5 = 30px -> normal; 10 * 1.5 = 15px -> compact
+  assert.equal(AdminLayout.isCompactEvent(10, 1.5), true);
+  assert.equal(AdminLayout.isCompactEvent(20, 1.5), false);
+  assert.equal(AdminLayout.isCompactEvent(30, 1.5), false);
+  assert.equal(AdminLayout.isCompactEvent(60, 1.5), false);
+
+  // Minimum height is always >= 20px even for 10-min event at 0.6 scale
+  assert.equal(AdminLayout.calcEventHeightPx(10, 0.6), 20);
+  assert.equal(AdminLayout.calcEventHeightPx(10, 1.0), 20);
+  assert.equal(AdminLayout.calcEventHeightPx(60, 1.0), 58);
+});
+
+test('AdminLayout nav items & sessionStorage helpers: karte gating and safe storage fallback', () => {
+  assert.deepEqual(
+    AdminLayout.visibleNavItems({ karteEnabled: false }).map(x => x.id),
+    ['calendar', 'days', 'settings', 'account']
+  );
+  assert.deepEqual(
+    AdminLayout.visibleNavItems({ karteEnabled: true }).map(x => x.id),
+    ['calendar', 'karte', 'days', 'settings', 'account']
+  );
+  assert.equal(AdminLayout.resolveActiveSection('karte', { karteEnabled: false, isWide: true }), 'calendar');
+  assert.equal(AdminLayout.resolveActiveSection('settings', { karteEnabled: true, isWide: false }), 'calendar');
+  assert.equal(AdminLayout.resolveActiveSection('settings', { karteEnabled: true, isWide: true }), 'settings');
+  assert.equal(AdminLayout.resolveActiveSection('bogus', { karteEnabled: true, isWide: true }), 'calendar');
+
+  const st = fakeStorage();
+  assert.equal(AdminLayout.loadActiveSection(st), 'calendar');
+  assert.equal(AdminLayout.saveActiveSection('settings', st), true);
+  assert.equal(AdminLayout.loadActiveSection(st), 'settings');
+  assert.equal(AdminLayout.saveActiveSection('invalid', st), false);
+  assert.equal(AdminLayout.clearActiveSection(st), true);
+  assert.equal(AdminLayout.loadActiveSection(st), 'calendar');
+
+  // Throwing storage never crashes
+  const bad = throwingStorage();
+  assert.equal(AdminLayout.saveActiveSection('karte', bad), false);
+  assert.equal(AdminLayout.loadActiveSection(bad), 'calendar');
+  assert.equal(AdminLayout.clearActiveSection(bad), false);
+});
+
+test('admin.html wide layout: short 10-min reservations render 1-line compact with title tooltip and side-by-side non-overlap', async () => {
+  const reservations = [
+    {
+      id: 'res-short-confirmed',
+      status: 'confirmed',
+      start: { date: '2026-12-08', time: '16:00' },
+      end: { date: '2026-12-08', time: '16:10' },
+      durationMinutes: 10,
+      customer: { name: '山田' },
+      pricing: { items: [{ name: '前髪カット' }] }
+    },
+    {
+      id: 'res-next',
+      status: 'confirmed',
+      start: { date: '2026-12-08', time: '16:10' },
+      end: { date: '2026-12-08', time: '17:10' },
+      durationMinutes: 60,
+      customer: { name: '佐藤' },
+      pricing: { items: [{ name: 'カット' }] }
+    },
+    {
+      id: 'res-short-pending',
+      status: 'pending',
+      start: { date: '2026-12-09', time: '14:00' },
+      end: { date: '2026-12-09', time: '14:10' },
+      durationMinutes: 10,
+      customer: { name: '鈴木' },
+      pricing: { items: [{ name: '相談' }] }
+    }
+  ];
+
+  // calScrollHeight = 532, headHeight = 52 -> availH = 480px; 10:00-19:00 -> span 600 min -> pxPerMin = 0.8
+  const env = await bootAdmin({ width: 1180, calScrollHeight: 532, headHeight: 52, reservations });
+
+  const evBtns = env.$('calGrid').findAll(n => n.tagName === 'BUTTON' && n.classList.contains('ev'));
+  assert.equal(evBtns.length, 3);
+
+  const shortConf = evBtns.find(b => b.dataset.id === 'res-short-confirmed');
+  const nextLong = evBtns.find(b => b.dataset.id === 'res-next');
+  const shortPend = evBtns.find(b => b.dataset.id === 'res-short-pending');
+
+  // 10-min confirmed: compact 1-line, min height 20px, no menu, full title tooltip
+  assert.equal(shortConf.classList.contains('ev-compact'), true);
+  assert.equal(shortConf.style.height, '20px');
+  assert.equal(shortConf.textContent, '16:00 山田 様');
+  assert.equal(shortConf.title, '16:00〜16:10 山田 様（前髪カット）');
+
+  // Back-to-back 16:10 booking placed side-by-side by layoutDayEvents (width calc(50% - 4px)) so 20px box is not covered
+  assert.equal(shortConf.style.width, 'calc(50% - 4px)');
+  assert.equal(nextLong.style.width, 'calc(50% - 4px)');
+  assert.notEqual(shortConf.style.left, nextLong.style.left);
+
+  // 60-min confirmed: normal multi-line (60 * 0.8 = 48px >= 30px)
+  assert.equal(nextLong.classList.contains('ev-compact'), false);
+  assert.equal(nextLong.style.height, '46px'); // 60 * 0.8 - 2
+  assert.match(nextLong.textContent, /16:10〜17:10/);
+  assert.match(nextLong.textContent, /佐藤 様/);
+  assert.match(nextLong.textContent, /カット/);
+  assert.equal(nextLong.title, '16:10〜17:10 佐藤 様（カット）');
+
+  // 10-min pending: compact 1-line with tiny 承 badge before name, no menu
+  assert.equal(shortPend.classList.contains('ev-compact'), true);
+  assert.equal(shortPend.style.height, '20px');
+  assert.equal(shortPend.textContent, '14:00 承鈴木 様');
+  assert.equal(shortPend.title, '［承認待ち］14:00〜14:10 鈴木 様（相談）');
+  const miniTag = shortPend.findAll(n => n.classList.contains('ev-tag-mini'));
+  assert.equal(miniTag.length, 1);
+  assert.equal(miniTag[0].textContent, '承');
+
+  // Empty-space click on day column at pxPerMin = 0.8 (start 06:00 = 360min):
+  // y = 240px => 240 / 0.8 = 300 min => 06:00 + 5h = 11:00
+  const tueCol = env.$('calGrid').findAll(n => n.classList.contains('cal-col') && n.dataset.date === '2026-12-08')[0];
+  tueCol.dispatchEvent('click', { clientY: 240 });
+  await env.flush();
+  assert.equal(env.$('modalBackdrop').hidden, false);
+  const startHourSel = env.$('modalBody').findAll(n => n.tagName === 'SELECT' && n.getAttribute('aria-label') === '開始時刻 時')[0];
+  const startMinSel = env.$('modalBody').findAll(n => n.tagName === 'SELECT' && n.getAttribute('aria-label') === '開始時刻 分')[0];
+  assert.equal(startHourSel.value, '11');
+  assert.equal(startMinSel.value, '0');
+});
+
+test('admin.html wide layout: left menu gating, single active pane, inline vs modal shared settings, and karte transitions', async () => {
+  // 1. Before login: workspace (including left menu) is hidden
+  const loggedOutEnv = await bootAdmin({ width: 1180, loggedIn: false });
+  assert.equal(loggedOutEnv.$('login').hidden, false);
+  assert.equal(loggedOutEnv.$('adminWorkspace').hidden, true);
+
+  // 2. Logged in with karte OFF: navKarteBtn is hidden
+  const noKarteEnv = await bootAdmin({ width: 1180, loggedIn: true, karteEnabled: false });
+  assert.equal(noKarteEnv.$('adminWorkspace').hidden, false);
+  assert.equal(noKarteEnv.$('navKarteBtn').hidden, true);
+  assert.equal(noKarteEnv.$('calendarSection').hidden, false);
+  assert.equal(noKarteEnv.$('days').hidden, true);
+  assert.equal(noKarteEnv.$('karte').hidden, true);
+  assert.equal(noKarteEnv.$('settingsSection').hidden, true);
+  assert.equal(noKarteEnv.$('account').hidden, true);
+
+  // 3. Logged in with karte ON on wide screen (1180px)
+  const reservations = [{
+    id: 'r-1',
+    status: 'confirmed',
+    customerId: 'cust-1',
+    start: { date: '2026-12-08', time: '11:00' },
+    end: { date: '2026-12-08', time: '12:00' },
+    durationMinutes: 60,
+    customer: { name: '山田 太郎', phone: '090-1234-5678' },
+    pricing: { items: [{ name: 'カット' }], total: { minYen: 4000, maxYen: 4000 } }
+  }];
+  const pendingList = [{
+    id: 'r-pend',
+    status: 'pending',
+    start: { date: '2026-12-10', time: '13:00' },
+    end: { date: '2026-12-10', time: '14:00' },
+    durationMinutes: 60,
+    customer: { name: '承認客' },
+    pricing: { items: [{ name: 'カット' }] }
+  }];
+  const env = await bootAdmin({
+    width: 1180,
+    loggedIn: true,
+    karteEnabled: true,
+    reservations,
+    pendingList,
+    openNotifications: [{ id: 'n-1', status: 'failed', type: 'created', channel: 'email', target: 'customer', reservationId: 'r-1' }]
+  });
+
+  assert.equal(env.$('navKarteBtn').hidden, false);
+  assert.equal(env.navButtons[0].getAttribute('aria-current'), 'page');
+  assert.equal(env.$('pendingBar').hidden, false);
+  assert.equal(env.$('notifBar').hidden, false);
+
+  // Click Settings in left menu -> opens inline inside #settingsInlineBody (NOT modal!)
+  const settingsNavBtn = env.navButtons.find(b => b.dataset.section === 'settings');
+  settingsNavBtn.click();
+  await env.flush();
+
+  assert.equal(settingsNavBtn.getAttribute('aria-current'), 'page');
+  assert.equal(env.navButtons[0].getAttribute('aria-current'), null);
+  assert.equal(env.$('settingsSection').hidden, false);
+  assert.equal(env.$('calendarSection').hidden, true);
+  assert.equal(env.$('modalBackdrop').hidden, true);
+  // pendingBar & notifBar remain visible above right content
+  assert.equal(env.$('pendingBar').hidden, false);
+  assert.equal(env.$('notifBar').hidden, false);
+  // Settings tabs rendered inside #settingsInlineBody
+  const inlineTabs = env.$('settingsInlineBody').findAll(n => n.classList.contains('settings-tabs'));
+  assert.equal(inlineTabs.length, 1);
+  assert.match(env.$('settingsInlineBody').textContent, /受付ルール/);
+  assert.match(env.$('settingsInlineBody').textContent, /定休日・営業時間/);
+
+  // Switch back to Calendar, click reservation, click "カルテを開く" -> switches left nav to karte!
+  env.navButtons[0].click();
+  await env.flush();
+  assert.equal(env.$('calendarSection').hidden, false);
+  assert.equal(env.$('settingsInlineBody').childNodes.length, 0);
+
+  const evBtn = env.$('calGrid').findAll(n => n.dataset.id === 'r-1')[0];
+  evBtn.click();
+  await env.flush();
+  assert.equal(env.$('modalBackdrop').hidden, false);
+
+  const openKarteBtn = env.$('modalBody').findAll(n => n.tagName === 'BUTTON' && n.textContent === 'カルテを開く')[0];
+  assert.ok(openKarteBtn);
+  openKarteBtn.click();
+  await env.flush();
+
+  assert.equal(env.$('karte').hidden, false);
+  assert.equal(env.$('calendarSection').hidden, true);
+  assert.equal(env.$('navKarteBtn').getAttribute('aria-current'), 'page');
+  assert.equal(env.$('k-detail').hidden, false);
+
+  // Click "この方の予約を追加" in Karte -> switches left nav back to calendar & opens create modal
+  env.$('k-add-booking').click();
+  await env.flush();
+  assert.equal(env.$('calendarSection').hidden, false);
+  assert.equal(env.$('karte').hidden, true);
+  assert.equal(env.navButtons[0].getAttribute('aria-current'), 'page');
+  assert.equal(env.$('modalBackdrop').hidden, false);
+
+  // 4. Mobile width (390px): all sections stacked, settings opens in modal via same renderer
+  const mobEnv = await bootAdmin({ width: 390, loggedIn: true, karteEnabled: true });
+  assert.equal(mobEnv.$('calendarSection').hidden, false);
+  assert.equal(mobEnv.$('days').hidden, false);
+  assert.equal(mobEnv.$('karte').hidden, false);
+  assert.equal(mobEnv.$('account').hidden, false);
+  assert.equal(mobEnv.$('settingsSection').hidden, true);
+
+  mobEnv.$('settingsBtn').click();
+  await mobEnv.flush();
+  assert.equal(mobEnv.$('modalBackdrop').hidden, false);
+  assert.equal(mobEnv.$('modalTitle').textContent, 'お店の設定');
+  assert.match(mobEnv.$('modalBody').textContent, /受付ルール/);
+  assert.equal(mobEnv.$('settingsInlineBody').childNodes.length, 0);
+});
+
+test('admin.html sessionStorage persistence across reload, reset via login/logout, and resize crossing 900px', async () => {
+  const storage = fakeStorage();
+
+  // Open on wide screen, switch to days -> stored in sessionStorage
+  const env1 = await bootAdmin({ width: 1180, loggedIn: true, karteEnabled: true, sessionStorage: storage });
+  env1.navButtons.find(b => b.dataset.section === 'days').click();
+  await env1.flush();
+  assert.equal(AdminLayout.loadActiveSection(storage), 'days');
+
+  // Reload while still logged in -> opens directly to 'days'
+  const env2 = await bootAdmin({ width: 1180, loggedIn: true, karteEnabled: true, sessionStorage: storage });
+  assert.equal(env2.$('days').hidden, false);
+  assert.equal(env2.$('calendarSection').hidden, true);
+  assert.equal(env2.navButtons.find(b => b.dataset.section === 'days').getAttribute('aria-current'), 'page');
+
+  // Reload while still logged in with 'settings' saved -> opens inline settings directly, then switching to calendar auto-scrolls at real scale
+  AdminLayout.saveActiveSection('settings', storage);
+  const envSettingsReload = await bootAdmin({ width: 1180, calScrollHeight: 532, headHeight: 52, loggedIn: true, karteEnabled: true, sessionStorage: storage });
+  assert.equal(envSettingsReload.$('settingsSection').hidden, false);
+  assert.equal(envSettingsReload.$('calendarSection').hidden, true);
+  assert.match(envSettingsReload.$('settingsInlineBody').textContent, /受付ルール/);
+  envSettingsReload.navButtons[0].click();
+  await envSettingsReload.flush();
+  assert.equal(envSettingsReload.$('calendarSection').hidden, false);
+  // Earliest open 10:00 -> 9:30 (570 min); startMin 06:00 (360 min); availH = 480 => pxPerMin = 0.8 => (570-360)*0.8 = 168px
+  assert.equal(Math.round(envSettingsReload.$('calScroll').scrollTop), 168);
+
+  // Logout clears left nav and stored section
+  env2.$('logoutBtn').click();
+  await env2.flush();
+  assert.equal(env2.$('adminWorkspace').hidden, true);
+  assert.equal(env2.$('login').hidden, false);
+  assert.equal(AdminLayout.loadActiveSection(storage), 'calendar');
+
+  // Even if storage had 'settings', going through login screen resets to calendar
+  AdminLayout.saveActiveSection('settings', storage);
+  const env3 = await bootAdmin({ width: 1180, loggedIn: false, karteEnabled: true, sessionStorage: storage });
+  assert.equal(env3.$('login').hidden, false);
+  env3.$('password').value = 'valid-passphrase';
+  env3.$('passwordLoginForm').dispatchEvent('submit');
+  await env3.flush();
+  assert.equal(env3.$('calendarSection').hidden, false);
+  assert.equal(env3.$('settingsSection').hidden, true);
+
+  // Open inline settings, then narrow viewport below 900px -> cleanly returns to calendar/stacked without error
+  env3.navButtons.find(b => b.dataset.section === 'settings').click();
+  await env3.flush();
+  assert.equal(env3.$('settingsSection').hidden, false);
+
+  await env3.fireResize(700, 600);
+  assert.equal(env3.$('settingsSection').hidden, true);
+  assert.equal(env3.$('settingsInlineBody').childNodes.length, 0);
+  assert.equal(env3.$('calendarSection').hidden, false);
+  assert.equal(env3.$('days').hidden, false);
+  assert.equal(env3.$('karte').hidden, false);
+  assert.equal(env3.$('account').hidden, false);
+
+  // Widen back to 1440px, focus a reservation, scroll to 12:00, resize height -> preserves focus & scroll time!
+  const focusedEnv = await bootAdmin({
+    width: 1440,
+    calScrollHeight: 652, // avail 600 -> pxPerMin = 1.0
+    headHeight: 52,
+    reservations: [{
+      id: 'r-focus',
+      status: 'confirmed',
+      start: { date: '2026-12-08', time: '15:00' },
+      end: { date: '2026-12-08', time: '16:00' },
+      durationMinutes: 60,
+      customer: { name: '注目客' },
+      pricing: { items: [{ name: 'カット' }] }
+    }]
+  });
+  // Click reservation to set state.focusedId = 'r-focus'
+  focusedEnv.$('calGrid').findAll(n => n.dataset.id === 'r-focus')[0].click();
+  await focusedEnv.flush();
+  // Scroll to 12:00 -> (720 - 360) * 1.0 = 360px
+  focusedEnv.$('calScroll').scrollTop = 360;
+  // Resize window so availH = 480 -> pxPerMin = 0.8
+  await focusedEnv.fireResize(1180, 532);
+  // Scroll position should now be (720 - 360) * 0.8 = 288px, and focused class preserved!
+  assert.equal(Math.round(focusedEnv.$('calScroll').scrollTop), 288);
+  const focusedAfter = focusedEnv.$('calGrid').findAll(n => n.dataset.id === 'r-focus')[0];
+  assert.equal(focusedAfter.classList.contains('focused'), true);
+});
+
+test('admin.html & admin-layout.js static guarantees and /admin-layout.js HTTP serving', async t => {
+  const layoutJs = fs.readFileSync(ADMIN_LAYOUT_PATH, 'utf8');
+  assert.doesNotThrow(() => new vm.Script(layoutJs), 'admin-layout.js parses cleanly');
+  assert.doesNotThrow(() => new vm.Script(ADMIN_SCRIPT), 'admin.html inline script parses cleanly');
+
+  // Shared settings content function used by both modal and inline paths (no duplication)
+  assert.match(ADMIN_HTML, /function renderSettingsContent\(/);
+  assert.match(ADMIN_HTML, /function openSettingsModal[\s\S]*?renderSettingsContent\(/);
+  assert.match(ADMIN_HTML, /function openSettingsInline[\s\S]*?renderSettingsContent\(/);
+  const settingsCalls = ADMIN_HTML.match(/\brenderSettingsContent\(/g) || [];
+  assert.equal(settingsCalls.length, 3, '1 definition + 2 callers (modal and inline)');
+
+  // Old 68vh / 660px cap removed; 100vh fallback + 100dvh present; wide breakpoint >= 900px
+  assert.doesNotMatch(ADMIN_HTML, /min\(68vh,\s*660px\)/);
+  assert.match(ADMIN_HTML, /100vh/);
+  assert.match(ADMIN_HTML, /100dvh/);
+  assert.match(ADMIN_HTML, /@media\s*\(min-width:\s*900px\)/);
+  assert.match(ADMIN_HTML, /<script src="admin-layout\.js"><\/script>/);
+
+  // Left nav uses keyboard-accessible <button> elements
+  const navMatch = ADMIN_HTML.match(/<nav id="adminNav"[\s\S]*?<\/nav>/);
+  assert.ok(navMatch);
+  assert.equal((navMatch[0].match(/<button\b/g) || []).length, 5);
+
+  // Safety checks on admin-layout.js
+  assert.doesNotMatch(layoutJs, /\binnerHTML\b/);
+  assert.doesNotMatch(layoutJs, /\b(window\.)?(confirm|alert)\s*\(/);
+  assert.doesNotMatch(layoutJs, /https?:\/\//);
+
+  // Server serves /admin-layout.js as JavaScript
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'salon-layout-'));
+  const cfgPath = path.join(dir, 'config.json');
+  fs.writeFileSync(cfgPath, JSON.stringify(sample));
+  const app = createApp({
+    env: {
+      CANCEL_SECRET: 'c'.repeat(40),
+      ADMIN_TOKEN: 'admin-token-0123456789',
+      PUBLIC_URL: 'https://booking.example',
+      SALON_CONFIG: cfgPath
+    },
+    log: { error() {}, warn() {} }
+  });
+  await new Promise(r => app.server.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise(r => app.server.close(r)));
+  const res = await fetch('http://127.0.0.1:' + app.server.address().port + '/admin-layout.js');
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type') || '', /javascript/);
+});
