@@ -552,14 +552,33 @@ test('pagination (20 per page), features.karte:false returns 404 on every karte 
   assert.match(html, /このお客様のデータを削除/);
   assert.match(html, /施術記録を書く/);
   assert.match(html, /もっと見る/);
+  assert.match(html, /以前のメモ（読むだけ）/);
 
-  // Detail section order: 基本情報 (k-stats) -> 基本メモ (k-profile) -> 今後の予約 (k-upcoming) -> 過去の来店 (k-past) -> メモ帳 (k-notes)
+  // Notepad input/button/heading must be removed from admin.html (read-only legacy notes only)
+  assert.doesNotMatch(html, /\bk-note-add\b/);
+  assert.doesNotMatch(html, /id="k-note"/);
+  assert.doesNotMatch(html, /メモを追加/);
+  assert.doesNotMatch(html, /新しいメモ/);
+  assert.doesNotMatch(html, /メモ帳/);
+  assert.doesNotMatch(html, /メモはまだありません/);
+
+  // Detail section order: 基本情報 (k-stats) -> 基本メモ (k-profile) -> 今後の予約 (k-upcoming) -> 過去の来店 (k-past) -> 以前のメモ（読むだけ）(k-notes-wrap / k-notes) -> 削除 (k-delete)
   const idxStats = html.indexOf('id="k-stats"');
   const idxProfile = html.indexOf('id="k-profile"');
   const idxUpcoming = html.indexOf('id="k-upcoming"');
   const idxPast = html.indexOf('id="k-past"');
+  const idxNotesWrap = html.indexOf('id="k-notes-wrap"');
   const idxNotes = html.indexOf('id="k-notes"');
-  assert.ok(idxStats > 0 && idxStats < idxProfile && idxProfile < idxUpcoming && idxUpcoming < idxPast && idxPast < idxNotes);
+  const idxDelete = html.indexOf('id="k-delete"');
+  assert.ok(
+    idxStats > 0 &&
+    idxStats < idxProfile &&
+    idxProfile < idxUpcoming &&
+    idxUpcoming < idxPast &&
+    idxPast < idxNotesWrap &&
+    idxNotesWrap < idxNotes &&
+    idxNotes < idxDelete
+  );
 
   // Script parses cleanly
   const m = html.match(/<script>([\s\S]*?)<\/script>/);

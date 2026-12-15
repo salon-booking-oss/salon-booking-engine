@@ -125,6 +125,9 @@
   .karte-search-row { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; }
   .karte-search-row input { flex: 1; min-width: 0; margin-top: 0; }
   .karte-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+  .k-legacy-notes { margin-top: 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fafaf8; }
+  .k-legacy-notes h4 { margin: 0 0 6px; font-size: .9rem; color: var(--muted); }
+  .k-legacy-notes .r:last-child { border-bottom: 0; padding-bottom: 0; }
   .karte-danger-footer { margin-top: 20px; padding-top: 14px; border-top: 1px solid #f0d0d0; }
   .del-cand-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 0; border-bottom: 1px solid #eee; font-size: .88rem; }
   .del-cand-row:last-child { border-bottom: 0; }
@@ -309,10 +312,10 @@
           <h4>過去の来店</h4>
           <div id="k-past"></div>
 
-          <h4>メモ帳</h4>
-          <label>新しいメモ（会話の内容・気づきなど） <textarea id="k-note" rows="3" maxlength="2000"></textarea></label>
-          <button id="k-note-add" type="button">メモを追加</button>
-          <div id="k-notes"></div>
+          <div id="k-notes-wrap" class="k-legacy-notes" hidden>
+            <h4>以前のメモ（読むだけ）</h4>
+            <div id="k-notes"></div>
+          </div>
 
           <div class="karte-danger-footer">
             <button id="k-delete" type="button" class="danger">このお客様のデータを削除</button>
@@ -542,6 +545,8 @@
     karteState.offset = 0;
     currentCustomer = null;
     $('k-detail').hidden = true;
+    $('k-notes-wrap').hidden = true;
+    $('k-notes').textContent = '';
     applyLayoutVisibility();
     closeModal();
     await ensureLoginMode();
@@ -2363,16 +2368,15 @@
     const focusUp = renderVisitList($('k-upcoming'), currentCustomer.upcoming || [], { focusReservationId, isUpcoming: true });
     const focusPast = renderVisitList($('k-past'), currentCustomer.past || [], { focusReservationId, isUpcoming: false });
 
+    const notesWrap = $('k-notes-wrap');
     const notes = $('k-notes');
     notes.textContent = '';
-    if (!(currentCustomer.notes || []).length) {
-      notes.append(el('p', 'note', 'メモはまだありません。'));
-    } else {
-      for (const n of currentCustomer.notes) {
-        const d = el('div', 'r', `${n.at.slice(0, 10)}\n${n.text}`);
-        d.style.whiteSpace = 'pre-line';
-        notes.append(d);
-      }
+    const legacyNotes = Array.isArray(currentCustomer.notes) ? currentCustomer.notes : [];
+    notesWrap.hidden = legacyNotes.length === 0;
+    for (const n of legacyNotes) {
+      const d = el('div', 'r', `${n.at.slice(0, 10)}\n${n.text}`);
+      d.style.whiteSpace = 'pre-line';
+      notes.append(d);
     }
 
     if (scroll) {
@@ -2631,6 +2635,8 @@
           onDone: async out => {
             currentCustomer = null;
             $('k-detail').hidden = true;
+            $('k-notes-wrap').hidden = true;
+            $('k-notes').textContent = '';
             box.textContent = '';
             const okEl = el('p', 'settings-ok', formatDeletionDoneMessage(out));
             okEl.style.whiteSpace = 'pre-line';
@@ -2679,13 +2685,6 @@
     } catch (e) {
       $('error').textContent = e.message;
     }
-  };
-  $('k-note-add').onclick = async () => {
-    const text = $('k-note').value.trim(); if (!text || !currentCustomer) return;
-    await api(`/api/admin/customers/${encodeURIComponent(currentCustomer.id)}/notes`, { requestId: rid(), text });
-    $('k-note').value = '';
-    await openCustomer(currentCustomer.id);
-    $('k-msg').textContent = 'メモを追加しました。';
   };
   $('k-profile-save').onclick = async () => {
     if (!currentCustomer) return;

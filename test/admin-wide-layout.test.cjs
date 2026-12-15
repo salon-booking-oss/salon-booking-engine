@@ -235,6 +235,7 @@ async function bootAdmin({
   reservations = [],
   pendingList = [],
   openNotifications = [],
+  customers = null,
   days = null,
   hash = ''
 } = {}) {
@@ -256,7 +257,7 @@ async function bootAdmin({
     'days', 'sd-date', 'sd-closed', 'sd-open', 'sd-close', 'sd-save', 'sd-clear', 'sd-result',
     'karte', 'k-new', 'k-q', 'k-search', 'k-list', 'k-more', 'k-detail', 'k-name', 'k-info',
     'k-stats', 'k-first-before', 'k-before-save', 'k-add-booking', 'k-merge', 'k-msg',
-    'k-profile', 'k-profile-save', 'k-upcoming', 'k-past', 'k-note', 'k-note-add', 'k-notes', 'k-delete',
+    'k-profile', 'k-profile-save', 'k-upcoming', 'k-past', 'k-notes-wrap', 'k-notes', 'k-delete',
     'settingsSection', 'settingsInlineBody',
     'account', 'sessionsList', 'logoutBtn', 'accountMsg',
     'error', 'modalBackdrop', 'modalPanel', 'modalTitle', 'modalClose', 'modalBody'
@@ -264,7 +265,7 @@ async function bootAdmin({
   for (const id of knownIds) makeEl(id);
 
   // Hidden initial state matching HTML markup
-  for (const id of ['login', 'adminWorkspace', 'pendingBar', 'notifBar', 'calendarSection', 'days', 'karte', 'k-more', 'k-detail', 'settingsSection', 'account', 'modalBackdrop']) {
+  for (const id of ['login', 'adminWorkspace', 'pendingBar', 'notifBar', 'calendarSection', 'days', 'karte', 'k-more', 'k-detail', 'k-notes-wrap', 'settingsSection', 'account', 'modalBackdrop']) {
     elements.get(id).hidden = true;
   }
 
@@ -370,10 +371,11 @@ async function bootAdmin({
     }
     if (url.startsWith('/api/admin/customers/')) {
       const cid = decodeURIComponent(url.split('/').pop());
+      const custom = customers && customers[cid];
       return {
         ok: true,
         status: 200,
-        json: async () => ({
+        json: async () => custom || ({
           id: cid,
           name: '山田 太郎',
           phone: '090-1234-5678',
@@ -391,7 +393,10 @@ async function bootAdmin({
       };
     }
     if (url.startsWith('/api/admin/customers')) {
-      return { ok: true, status: 200, json: async () => [{ id: 'cust-1', name: '山田 太郎', phone: '090-1234-5678', visits: 2, line: false }] };
+      const list = customers
+        ? Object.values(customers).map(c => ({ id: c.id, name: c.name, phone: c.phone, visits: c.visitCount || 0, line: !!c.line }))
+        : [{ id: 'cust-1', name: '山田 太郎', phone: '090-1234-5678', visits: 2, line: false }];
+      return { ok: true, status: 200, json: async () => list };
     }
     return { ok: true, status: 200, json: async () => ({ ok: true }) };
   };
@@ -950,4 +955,77 @@ test('admin.html & admin-layout.js static guarantees and /admin-layout.js HTTP s
   const res = await fetch('http://127.0.0.1:' + app.server.address().port + '/admin-layout.js');
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type') || '', /javascript/);
+});
+
+test('admin.html karte legacy notes: hidden when 0 notes, read-only textContent list when >=1 notes (wide & mobile)', async () => {
+  const customers = {
+    'cust-empty': {
+      id: 'cust-empty',
+      name: 'メモなし 花子',
+      phone: '090-0000-0001',
+      email: '',
+      line: false,
+      revision: 1,
+      visitCount: 1,
+      firstVisitDate: '2026-11-10',
+      lastVisitDate: '2026-11-10',
+      profileNote: '',
+      upcoming: [],
+      past: [],
+      notes: []
+    },
+    'cust-with-notes': {
+      id: 'cust-with-notes',
+      name: 'メモあり 太郎',
+      phone: '090-0000-0002',
+      email: '',
+      line: false,
+      revision: 1,
+      visitCount: 3,
+      firstVisitDate: '2026-10-01',
+      lastVisitDate: '2026-12-01',
+      profileNote: '',
+      upcoming: [],
+      past: [],
+      notes: [
+        { at: '2026-12-01T02:00:00.000Z', text: 'カラー剤6トーン\n次回は少し明るめ希望' },
+        { at: '2026-10-15T05:30:00.000Z', text: '<b>HTMLタグも文字列のまま</b>' }
+      ]
+    }
+  };
+
+  for (const width of [1180, 390]) {
+    const env = await bootAdmin({ width, loggedIn: true, karteEnabled: true, customers });
+    if (width >= 900) {
+      env.navButtons.find(b => b.dataset.section === 'karte').click();
+      await env.flush();
+    }
+    const custBtns = env.$('k-list').findAll(n => n.tagName === 'BUTTON');
+    assert.equal(custBtns.length, 2);
+
+    // 0 notes -> #k-notes-wrap stays hidden and #k-notes is empty
+    const emptyBtn = custBtns.find(b => b.textContent.includes('メモなし 花子'));
+    emptyBtn.click();
+    await env.flush();
+    assert.equal(env.$('k-detail').hidden, false);
+    assert.equal(env.$('k-notes-wrap').hidden, true);
+    assert.equal(env.$('k-notes').textContent, '');
+
+    // 2 notes -> #k-notes-wrap visible, date + text rendered via textContent, no buttons
+    const notesBtn = custBtns.find(b => b.textContent.includes('メモあり 太郎'));
+    notesBtn.click();
+    await env.flush();
+    assert.equal(env.$('k-notes-wrap').hidden, false);
+    assert.equal(env.$('k-notes').childNodes.length, 2);
+    assert.equal(env.$('k-notes').childNodes[0].textContent, '2026-12-01\nカラー剤6トーン\n次回は少し明るめ希望');
+    assert.equal(env.$('k-notes').childNodes[0].style.whiteSpace, 'pre-line');
+    assert.equal(env.$('k-notes').childNodes[1].textContent, '2026-10-15\n<b>HTMLタグも文字列のまま</b>');
+    assert.equal(env.$('k-notes').findAll(n => n.tagName === 'BUTTON').length, 0);
+
+    // Switching back to 0-notes customer hides #k-notes-wrap again
+    emptyBtn.click();
+    await env.flush();
+    assert.equal(env.$('k-notes-wrap').hidden, true);
+    assert.equal(env.$('k-notes').textContent, '');
+  }
 });
