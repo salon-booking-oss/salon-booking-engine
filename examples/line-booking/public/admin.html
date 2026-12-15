@@ -8,9 +8,13 @@
 <title>予約カレンダー（お店用）</title>
 <link rel="stylesheet" href="style.css">
 <style>
+  [hidden] { display: none !important; }
   body { background: #f5f5f3; }
   main { max-width: 1120px; padding: 12px; }
   h1 { margin: 4px 0 10px; font-size: 1.25rem; }
+  .admin-workspace { display: block; }
+  .admin-nav { display: none; }
+  .admin-content { min-width: 0; }
   .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 10px; }
   .toolbar-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .period-label { font-weight: 700; font-size: .98rem; margin: 0 4px; }
@@ -29,7 +33,7 @@
   .warn-box { margin: 10px 0; padding: 10px 12px; border: 1px solid #e6a23c; border-radius: 8px; background: #fff8eb; color: #7a4200; }
   .warn-box ul { margin: 6px 0 8px 18px; padding: 0; }
   .retry-box { margin: 10px 0; padding: 10px 12px; border: 1px solid #e8b4b4; border-radius: 8px; background: #fff5f5; color: #900; }
-  .cal-scroll { overflow: auto; max-height: min(68vh, 660px); border: 1px solid var(--line); border-radius: 10px; background: #fff; -webkit-overflow-scrolling: touch; }
+  .cal-scroll { overflow: auto; height: calc(100vh - 200px); height: calc(100dvh - 200px); min-height: 360px; border: 1px solid var(--line); border-radius: 10px; background: #fff; -webkit-overflow-scrolling: touch; }
   .cal-grid { display: grid; position: relative; }
   .cal-grid.week { grid-template-columns: 46px repeat(7, minmax(96px, 1fr)); min-width: 720px; }
   .cal-grid.day { grid-template-columns: 46px minmax(0, 1fr); min-width: 0; }
@@ -51,7 +55,7 @@
   .cal-outside { position: absolute; left: 0; right: 0; background: rgba(0,0,0,.045); pointer-events: none; }
   .cal-hour-line { position: absolute; left: 0; right: 0; border-top: 1px solid #ecece8; pointer-events: none; }
   .cal-half-line { position: absolute; left: 0; right: 0; border-top: 1px dashed #f3f3ef; pointer-events: none; }
-  .ev { position: absolute; z-index: 2; padding: 3px 5px; border-radius: 6px; border: 1px solid transparent; overflow: hidden; text-align: left; font-size: .76rem; line-height: 1.25; cursor: pointer; box-sizing: border-box; }
+  .ev { position: absolute; z-index: 2; padding: 2px 5px; border-radius: 6px; border: 1px solid transparent; overflow: hidden; text-align: left; font-size: .76rem; line-height: 1.2; cursor: pointer; box-sizing: border-box; }
   .ev.confirmed { background: #e3f5ea; border-color: #6bc48e; color: #123f24; }
   .ev.pending { background: #fff2d6; border-color: #e69d24; color: #6b3f00; }
   .ev.block { background: #e8edf3; border-color: #8fa3b8; color: #24374a; }
@@ -60,6 +64,9 @@
   .ev .ev-name { font-weight: 700; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ev .ev-menu { display: block; font-size: .72rem; opacity: .9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ev .ev-tag { display: inline-block; padding: 0 4px; margin-right: 3px; border-radius: 3px; background: #d97706; color: #fff; font-size: .68rem; font-weight: 700; }
+  .ev.ev-compact { padding: 1px 4px; font-size: .7rem; line-height: 16px; display: flex; align-items: center; }
+  .ev.ev-compact .ev-one-line { display: block; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 700; }
+  .ev.ev-compact .ev-tag-mini { display: inline-block; padding: 0 3px; margin-right: 3px; border-radius: 3px; background: #d97706; color: #fff; font-size: .64rem; line-height: 1.25; font-weight: 700; vertical-align: baseline; }
   .modal-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.45); display: flex; align-items: flex-end; justify-content: center; padding: 0; }
   .modal-backdrop[hidden] { display: none !important; }
   .modal-panel { width: 100%; max-width: 560px; max-height: 90vh; overflow: auto; background: #fff; border-radius: 14px 14px 0 0; padding: 16px; box-shadow: 0 8px 32px rgba(0,0,0,.22); }
@@ -174,6 +181,29 @@
   .session-label { font-weight: 700; font-size: .95rem; }
   .session-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 4px; background: #e3f5ea; color: #123f24; font-size: .74rem; font-weight: 700; }
   .session-meta { font-size: .8rem; color: #666; margin-top: 2px; }
+  @media (min-width: 900px) {
+    main { max-width: none; width: 100%; }
+    body.admin-logged-in main { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+    body.admin-logged-in h1 { flex: none; margin: 0 0 8px; font-size: 1.15rem; }
+    body.admin-logged-in #error { flex: none; margin: 6px 0 0; }
+    body.admin-logged-in #error:empty { display: none; }
+    .admin-workspace { display: flex; gap: 12px; flex: 1; min-height: 0; align-items: stretch; }
+    .admin-nav { display: flex; flex-direction: column; gap: 4px; flex: 0 0 200px; width: 200px; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 10px 8px; overflow-y: auto; }
+    .admin-nav-btn { width: 100%; text-align: left; padding: 10px 12px; min-height: 44px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--ink); font-weight: 500; font-size: .92rem; }
+    .admin-nav-btn:hover { background: #f3f3ef; }
+    .admin-nav-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .admin-nav-btn[aria-current="page"] { background: #e8f7ee; border-color: var(--accent); color: #0a5c2d; font-weight: 700; }
+    .admin-content { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
+    .admin-content > .pending-bar, .admin-content > .notif-bar { flex: none; }
+    .admin-content > section { margin-bottom: 0; }
+    .admin-content > section > h2:first-child, .admin-content > section > .karte-head:first-child { margin-top: 8px; }
+    #calendarSection { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-top: 10px; }
+    #calendarSection .toolbar { flex: none; margin-bottom: 6px; }
+    #calendarSection .cal-note { flex: none; margin: 0 0 6px; font-size: .82rem; }
+    #calendarSection .cal-scroll { flex: 1; min-height: 0; height: auto; max-height: none; }
+    .cal-grid.week { grid-template-columns: 46px repeat(7, minmax(84px, 1fr)); min-width: 634px; }
+    #settingsBtn { display: none; }
+  }
   @media (max-width: 480px) {
     main { padding: 8px; }
     .modal-panel { padding: 12px; }
@@ -198,96 +228,114 @@
     </form>
   </section>
 
-  <section id="calendarSection" hidden>
-    <button id="pendingBar" type="button" class="pending-bar" hidden></button>
-    <button id="notifBar" type="button" class="notif-bar" hidden></button>
-    <div class="toolbar">
-      <div class="toolbar-group">
-        <button id="prevBtn" type="button">‹ 前の週</button>
-        <button id="todayBtn" type="button">今日</button>
-        <button id="nextBtn" type="button">次の週 ›</button>
-        <span id="periodLabel" class="period-label"></span>
-      </div>
-      <div class="toolbar-group">
-        <button id="viewWeek" type="button" class="btn-toggle" aria-pressed="true">週</button>
-        <button id="viewDay" type="button" class="btn-toggle" aria-pressed="false">日</button>
-        <button id="addBtn" type="button" class="btn-primary">＋ 予約</button>
-        <button id="settingsBtn" type="button">設定</button>
-        <button id="reloadBtn" type="button">更新</button>
-      </div>
+  <div id="adminWorkspace" class="admin-workspace" hidden>
+    <nav id="adminNav" class="admin-nav" aria-label="店舗メニュー">
+      <button type="button" class="admin-nav-btn" data-section="calendar">カレンダー</button>
+      <button type="button" class="admin-nav-btn" data-section="karte" id="navKarteBtn">カルテ</button>
+      <button type="button" class="admin-nav-btn" data-section="days">臨時休業・臨時営業</button>
+      <button type="button" class="admin-nav-btn" data-section="settings">設定</button>
+      <button type="button" class="admin-nav-btn" data-section="account">ログイン中の端末</button>
+    </nav>
+
+    <div id="adminContent" class="admin-content">
+      <button id="pendingBar" type="button" class="pending-bar" hidden></button>
+      <button id="notifBar" type="button" class="notif-bar" hidden></button>
+
+      <section id="calendarSection" hidden>
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <button id="prevBtn" type="button">‹ 前の週</button>
+            <button id="todayBtn" type="button">今日</button>
+            <button id="nextBtn" type="button">次の週 ›</button>
+            <span id="periodLabel" class="period-label"></span>
+          </div>
+          <div class="toolbar-group">
+            <button id="viewWeek" type="button" class="btn-toggle" aria-pressed="true">週</button>
+            <button id="viewDay" type="button" class="btn-toggle" aria-pressed="false">日</button>
+            <button id="addBtn" type="button" class="btn-primary">＋ 予約</button>
+            <button id="settingsBtn" type="button">設定</button>
+            <button id="reloadBtn" type="button">更新</button>
+          </div>
+        </div>
+        <p class="note cal-note">空き時間を押すと新しい予約・個人予定を登録できます。お客様の名前・電話番号が表示されるので、人に見せないでください。</p>
+        <div id="calScroll" class="cal-scroll">
+          <div id="calGrid" class="cal-grid week"></div>
+        </div>
+      </section>
+
+      <section id="days" hidden>
+        <h2>臨時休業・臨時営業</h2>
+        <label>日付 <input id="sd-date" type="date"></label>
+        <label><input id="sd-closed" type="checkbox"> 休みにする</label>
+        <label>営業時間（休みにしない場合） <input id="sd-open" type="time" value="10:00"> 〜 <input id="sd-close" type="time" value="19:00"></label>
+        <button id="sd-save" type="button">保存</button>
+        <button id="sd-clear" type="button">この日の設定を消す</button>
+        <p id="sd-result" class="note"></p>
+      </section>
+
+      <section id="karte" hidden>
+        <div class="karte-head">
+          <h2>カルテ</h2>
+          <button id="k-new" type="button" class="btn-primary">新しいお客様を登録</button>
+        </div>
+        <div class="karte-search-row">
+          <input id="k-q" type="search" aria-label="お名前か電話番号で探す" placeholder="お名前か電話番号（空欄で全員）">
+          <button id="k-search" type="button">探す</button>
+        </div>
+        <div id="k-list"></div>
+        <button id="k-more" type="button" class="k-list-more" hidden>もっと見る</button>
+        <div id="k-detail" hidden>
+          <h3 id="k-name"></h3>
+          <p id="k-info" class="note"></p>
+          <div id="k-stats" class="karte-stats"></div>
+          <div class="k-before-row">
+            <label for="k-first-before" class="note">導入前からの来店歴（例：2024-05）</label>
+            <input id="k-first-before" type="text" maxlength="40" placeholder="未設定">
+            <button id="k-before-save" type="button">来店歴メモを保存</button>
+          </div>
+          <div class="karte-actions">
+            <button id="k-add-booking" type="button" class="btn-primary">この方の予約を追加</button>
+            <button id="k-merge" type="button">別のカルテと統合</button>
+          </div>
+          <p id="k-msg" class="note" role="status"></p>
+
+          <h4>基本メモ</h4>
+          <label>アレルギー・好み・気をつけることなど <textarea id="k-profile" rows="3" maxlength="2000"></textarea></label>
+          <button id="k-profile-save" type="button">基本メモを保存</button>
+
+          <h4>今後の予約</h4>
+          <div id="k-upcoming"></div>
+
+          <h4>過去の来店</h4>
+          <div id="k-past"></div>
+
+          <h4>メモ帳</h4>
+          <label>新しいメモ（会話の内容・気づきなど） <textarea id="k-note" rows="3" maxlength="2000"></textarea></label>
+          <button id="k-note-add" type="button">メモを追加</button>
+          <div id="k-notes"></div>
+
+          <div class="karte-danger-footer">
+            <button id="k-delete" type="button" class="danger">このお客様のデータを削除</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="settingsSection" hidden>
+        <h2>お店の設定</h2>
+        <div id="settingsInlineBody"></div>
+      </section>
+
+      <section id="account" hidden>
+        <h2>ログイン中の端末</h2>
+        <p class="note">スマホを無くしたときは、その端末を「ログアウトさせる」で止められます。</p>
+        <div id="sessionsList"></div>
+        <div class="panel-actions">
+          <button id="logoutBtn" type="button">ログアウト</button>
+        </div>
+        <p id="accountMsg" class="note"></p>
+      </section>
     </div>
-    <p class="note">空き時間を押すと新しい予約・個人予定を登録できます。お客様の名前・電話番号が表示されるので、人に見せないでください。</p>
-    <div id="calScroll" class="cal-scroll">
-      <div id="calGrid" class="cal-grid week"></div>
-    </div>
-  </section>
-
-  <section id="days" hidden>
-    <h2>臨時休業・臨時営業</h2>
-    <label>日付 <input id="sd-date" type="date"></label>
-    <label><input id="sd-closed" type="checkbox"> 休みにする</label>
-    <label>営業時間（休みにしない場合） <input id="sd-open" type="time" value="10:00"> 〜 <input id="sd-close" type="time" value="19:00"></label>
-    <button id="sd-save" type="button">保存</button>
-    <button id="sd-clear" type="button">この日の設定を消す</button>
-    <p id="sd-result" class="note"></p>
-  </section>
-
-  <section id="karte" hidden>
-    <div class="karte-head">
-      <h2>カルテ</h2>
-      <button id="k-new" type="button" class="btn-primary">新しいお客様を登録</button>
-    </div>
-    <div class="karte-search-row">
-      <input id="k-q" type="search" aria-label="お名前か電話番号で探す" placeholder="お名前か電話番号（空欄で全員）">
-      <button id="k-search" type="button">探す</button>
-    </div>
-    <div id="k-list"></div>
-    <button id="k-more" type="button" class="k-list-more" hidden>もっと見る</button>
-    <div id="k-detail" hidden>
-      <h3 id="k-name"></h3>
-      <p id="k-info" class="note"></p>
-      <div id="k-stats" class="karte-stats"></div>
-      <div class="k-before-row">
-        <label for="k-first-before" class="note">導入前からの来店歴（例：2024-05）</label>
-        <input id="k-first-before" type="text" maxlength="40" placeholder="未設定">
-        <button id="k-before-save" type="button">来店歴メモを保存</button>
-      </div>
-      <div class="karte-actions">
-        <button id="k-add-booking" type="button" class="btn-primary">この方の予約を追加</button>
-        <button id="k-merge" type="button">別のカルテと統合</button>
-      </div>
-      <p id="k-msg" class="note" role="status"></p>
-
-      <h4>基本メモ</h4>
-      <label>アレルギー・好み・気をつけることなど <textarea id="k-profile" rows="3" maxlength="2000"></textarea></label>
-      <button id="k-profile-save" type="button">基本メモを保存</button>
-
-      <h4>今後の予約</h4>
-      <div id="k-upcoming"></div>
-
-      <h4>過去の来店</h4>
-      <div id="k-past"></div>
-
-      <h4>メモ帳</h4>
-      <label>新しいメモ（会話の内容・気づきなど） <textarea id="k-note" rows="3" maxlength="2000"></textarea></label>
-      <button id="k-note-add" type="button">メモを追加</button>
-      <div id="k-notes"></div>
-
-      <div class="karte-danger-footer">
-        <button id="k-delete" type="button" class="danger">このお客様のデータを削除</button>
-      </div>
-    </div>
-  </section>
-
-  <section id="account" hidden>
-    <h2>ログイン中の端末</h2>
-    <p class="note">スマホを無くしたときは、その端末を「ログアウトさせる」で止められます。</p>
-    <div id="sessionsList"></div>
-    <div class="panel-actions">
-      <button id="logoutBtn" type="button">ログアウト</button>
-    </div>
-    <p id="accountMsg" class="note"></p>
-  </section>
+  </div>
 
   <p id="error" class="error" role="alert"></p>
 </main>
@@ -303,6 +351,7 @@
 </div>
 
 <script src="admin-time.js"></script>
+<script src="admin-layout.js"></script>
 <script>
 'use strict';
 (function () {
@@ -324,12 +373,12 @@
   const toMin = t => t === '24:00' ? 1440 : Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
   const toTime = m => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
   const rid = () => 'admin-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(16).slice(2));
-  const PX_PER_MIN = 1;
 
   let fallbackToken = '';
   const K_PAGE_SIZE = 20;
   const karteState = { query: '', offset: 0, items: [], loadedOnce: false };
   let currentCustomer = null;
+  let settingsLoadSeq = 0;
 
   const state = {
     loggedIn: false,
@@ -351,8 +400,97 @@
     sessions: [],
     focusedId: '',
     scrolledOnce: false,
+    calendarRenderedVisible: false,
+    pxPerMin: AdminLayout.DEFAULT_PX_PER_MIN,
+    lastScrollMin: null,
+    activeSection: 'calendar',
+    initialSectionApplied: false,
+    cameFromLogin: false,
     modalTargetId: null
   };
+
+  function isWideViewport() {
+    if (typeof window.matchMedia === 'function') return window.matchMedia(`(min-width: ${AdminLayout.WIDE_BREAKPOINT_PX}px)`).matches;
+    return AdminLayout.isWideWidth(window.innerWidth);
+  }
+
+  const navButtons = [...document.querySelectorAll('#adminNav .admin-nav-btn')];
+
+  function syncNavState() {
+    const karteOn = !!state.features.karte;
+    $('navKarteBtn').hidden = !karteOn;
+    for (const btn of navButtons) {
+      if (btn.dataset.section === state.activeSection) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    }
+  }
+
+  function applyLayoutVisibility() {
+    if (!state.loggedIn) {
+      document.body.classList.remove('admin-logged-in');
+      $('adminWorkspace').hidden = true;
+      $('calendarSection').hidden = $('days').hidden = $('karte').hidden = $('settingsSection').hidden = $('account').hidden = true;
+      return;
+    }
+    document.body.classList.add('admin-logged-in');
+    $('adminWorkspace').hidden = false;
+    const wide = isWideViewport();
+    const karteOn = !!state.features.karte;
+    state.activeSection = AdminLayout.resolveActiveSection(state.activeSection, { karteEnabled: karteOn, isWide: wide });
+    syncNavState();
+
+    if (wide) {
+      $('calendarSection').hidden = state.activeSection !== 'calendar';
+      $('karte').hidden = !karteOn || state.activeSection !== 'karte';
+      $('days').hidden = state.activeSection !== 'days';
+      $('settingsSection').hidden = state.activeSection !== 'settings';
+      $('account').hidden = state.activeSection !== 'account';
+    } else {
+      $('calendarSection').hidden = false;
+      $('days').hidden = false;
+      $('karte').hidden = !karteOn;
+      $('settingsSection').hidden = true;
+      $('account').hidden = false;
+    }
+  }
+
+  function setActiveSection(section, { save = true, settingsTab = 'rules' } = {}) {
+    const wide = isWideViewport();
+    const karteOn = !!state.features.karte;
+    const next = AdminLayout.resolveActiveSection(section, { karteEnabled: karteOn, isWide: wide });
+
+    if (state.activeSection === 'calendar' && next !== 'calendar' && !$('calendarSection').hidden) {
+      const scroller = $('calScroll');
+      if (state.pxPerMin > 0 && scroller.clientHeight > 0) {
+        state.lastScrollMin = toMin(state.calStart) + scroller.scrollTop / state.pxPerMin;
+      }
+    }
+
+    const prev = state.activeSection;
+    state.activeSection = next;
+    if (save) AdminLayout.saveActiveSection(next);
+
+    if (prev === 'settings' && next !== 'settings') {
+      settingsLoadSeq++;
+      $('settingsInlineBody').textContent = '';
+    }
+
+    applyLayoutVisibility();
+
+    if (wide && next === 'settings') {
+      if (prev !== 'settings' || !$('settingsInlineBody').childNodes.length) {
+        openSettingsInline(settingsTab);
+      }
+    } else if (next === 'calendar' && state.loggedIn) {
+      renderCalendar(visibleDates(), {
+        autoScroll: !state.calendarRenderedVisible,
+        preserveScrollMin: state.calendarRenderedVisible ? state.lastScrollMin : null
+      });
+    } else if (next === 'karte' && state.loggedIn && karteOn && !karteState.loadedOnce) {
+      karteState.loadedOnce = true;
+      searchCustomers({ reset: true }).catch(() => {});
+    }
+  }
 
   function salonToday() {
     try {
@@ -391,12 +529,20 @@
     fallbackToken = '';
     state.loggedIn = false;
     state.sessions = [];
+    state.activeSection = 'calendar';
+    state.initialSectionApplied = false;
+    state.calendarRenderedVisible = false;
+    state.lastScrollMin = null;
+    state.cameFromLogin = true;
+    settingsLoadSeq++;
+    $('settingsInlineBody').textContent = '';
+    AdminLayout.clearActiveSection();
     karteState.loadedOnce = false;
     karteState.items = [];
     karteState.offset = 0;
     currentCustomer = null;
     $('k-detail').hidden = true;
-    $('calendarSection').hidden = $('days').hidden = $('karte').hidden = $('account').hidden = true;
+    applyLayoutVisibility();
     closeModal();
     await ensureLoginMode();
     applyLoginFormVisibility();
@@ -531,17 +677,50 @@
     state.openNotifications = Array.isArray(openNotifs) ? openNotifs : [];
     state.sessions = Array.isArray(sessions) ? sessions : [];
 
+    const scrollerBefore = $('calScroll');
+    let prevScrollMin = state.lastScrollMin;
+    if (!$('calendarSection').hidden && state.pxPerMin > 0 && scrollerBefore.clientHeight > 0) {
+      prevScrollMin = toMin(state.calStart) + scrollerBefore.scrollTop / state.pxPerMin;
+      state.lastScrollMin = prevScrollMin;
+    }
+
     $('login').hidden = true;
     $('loginNotice').textContent = '';
-    $('calendarSection').hidden = false;
-    $('days').hidden = false;
-    $('karte').hidden = !state.features.karte;
-    $('account').hidden = false;
+
+    const hashTarget = readHashTarget();
+    if (!state.initialSectionApplied) {
+      state.initialSectionApplied = true;
+      if (state.cameFromLogin || openTargetId || hashTarget.targetId || hashTarget.targetDate) {
+        state.activeSection = 'calendar';
+        state.cameFromLogin = false;
+        AdminLayout.saveActiveSection('calendar');
+      } else {
+        const saved = AdminLayout.loadActiveSection();
+        state.activeSection = AdminLayout.resolveActiveSection(saved, {
+          karteEnabled: !!state.features.karte,
+          isWide: isWideViewport()
+        });
+      }
+    } else if (openTargetId && isWideViewport()) {
+      state.activeSection = 'calendar';
+      AdminLayout.saveActiveSection('calendar');
+    }
+
+    applyLayoutVisibility();
 
     renderPendingBar();
     renderNotifBar();
     renderSessions();
-    renderCalendar(dates, { autoScroll: autoScroll || !state.scrolledOnce });
+
+    if (isWideViewport() && state.activeSection === 'settings' && !$('settingsInlineBody').childNodes.length) {
+      openSettingsInline('rules');
+    }
+
+    const shouldAutoScroll = autoScroll || !state.scrolledOnce || !state.calendarRenderedVisible;
+    renderCalendar(dates, {
+      autoScroll: shouldAutoScroll,
+      preserveScrollMin: shouldAutoScroll || openTargetId || state.focusedId ? null : prevScrollMin
+    });
     state.scrolledOnce = true;
 
     if (state.features.karte && !karteState.loadedOnce) {
@@ -719,6 +898,7 @@
             state.anchorDate = n.reservation.date;
             state.focusedId = n.reservationId;
             closeModal();
+            if (isWideViewport()) setActiveSection('calendar');
             loadCalendar({ openTargetId: n.reservationId }).catch(e => { $('error').textContent = e.message; });
           };
           actions.append(openBtn);
@@ -731,13 +911,15 @@
   }
 
   // ---- Overlap layout inside a single day column ----
-  function layoutDayEvents(items, startMin, endMin) {
+  function layoutDayEvents(items, startMin, endMin, pxPerMin = AdminLayout.DEFAULT_PX_PER_MIN) {
+    const minSpan = AdminLayout.minVisualDurationMinutes(pxPerMin);
     const placed = items
       .map(r => {
         const s = Math.max(startMin, toMin(r.start.time));
         const rawEnd = r.end.date > r.start.date ? 1440 : toMin(r.end.time);
-        const e = Math.min(endMin, Math.max(s + 15, rawEnd));
-        return { r, s, e, col: 0, cols: 1 };
+        const actualEnd = Math.min(endMin, Math.max(s, rawEnd));
+        const e = Math.min(endMin, Math.max(s + minSpan, rawEnd));
+        return { r, s, e, actualEnd, col: 0, cols: 1 };
       })
       .filter(x => x.e > startMin && x.s < endMin)
       .sort((a, b) => a.s - b.s || b.e - a.e);
@@ -764,11 +946,11 @@
     return placed;
   }
 
-  function renderCalendar(dates, { autoScroll = false } = {}) {
+  function renderCalendar(dates, { autoScroll = false, preserveScrollMin = null, preserveScrollOverFocus = false } = {}) {
     const startMin = toMin(state.calStart);
     const endMin = toMin(state.calEnd);
-    const totalHeight = (endMin - startMin) * PX_PER_MIN;
     const today = salonToday();
+    const scroller = $('calScroll');
 
     $('prevBtn').textContent = state.view === 'week' ? '‹ 前の週' : '‹ 前の日';
     $('nextBtn').textContent = state.view === 'week' ? '次の週 ›' : '次の日 ›';
@@ -784,6 +966,7 @@
 
     // Header row
     grid.append(el('div', 'cal-corner'));
+    let firstHead = null;
     for (const d of dates) {
       const info = state.days[d] || { closed: false, open: null, close: null, reason: null };
       const w = wdOf(d);
@@ -801,8 +984,21 @@
         if (info.reason === 'special_open') head.append(el('span', 'day-badge special-open', '臨時営業'));
         head.append(el('span', 'day-sub', `${info.open}〜${info.close}`));
       }
+      if (!firstHead) firstHead = head;
       grid.append(head);
     }
+
+    const headerH = firstHead && firstHead.offsetHeight > 0 ? firstHead.offsetHeight : 52;
+    const availH = scroller.clientHeight > headerH ? (scroller.clientHeight - headerH) : scroller.clientHeight;
+    const pxPerMin = AdminLayout.calcPxPerMin({
+      containerHeight: availH,
+      days: dates.map(d => state.days[d]),
+      calStart: state.calStart,
+      calEnd: state.calEnd,
+      isWide: isWideViewport()
+    });
+    state.pxPerMin = pxPerMin;
+    const totalHeight = (endMin - startMin) * pxPerMin;
 
     // Time axis column
     const timesCol = el('div', 'cal-times');
@@ -810,7 +1006,7 @@
     const firstHour = Math.ceil(startMin / 60) * 60;
     for (let m = firstHour; m < endMin; m += 60) {
       const mk = el('div', 'cal-time-mark', toTime(m));
-      mk.style.top = ((m - startMin) * PX_PER_MIN) + 'px';
+      mk.style.top = ((m - startMin) * pxPerMin) + 'px';
       timesCol.append(mk);
     }
     grid.append(timesCol);
@@ -829,13 +1025,13 @@
         if (openM > startMin) {
           const topShade = el('div', 'cal-outside');
           topShade.style.top = '0px';
-          topShade.style.height = (Math.min(openM, endMin) - startMin) * PX_PER_MIN + 'px';
+          topShade.style.height = (Math.min(openM, endMin) - startMin) * pxPerMin + 'px';
           col.append(topShade);
         }
         if (closeM < endMin) {
           const botShade = el('div', 'cal-outside');
-          botShade.style.top = (Math.max(closeM, startMin) - startMin) * PX_PER_MIN + 'px';
-          botShade.style.height = (endMin - Math.max(closeM, startMin)) * PX_PER_MIN + 'px';
+          botShade.style.top = (Math.max(closeM, startMin) - startMin) * pxPerMin + 'px';
+          botShade.style.height = (endMin - Math.max(closeM, startMin)) * pxPerMin + 'px';
           col.append(botShade);
         }
       } else if (info.closed) {
@@ -845,11 +1041,11 @@
       // Hour & half-hour grid lines
       for (let m = firstHour; m < endMin; m += 60) {
         const hl = el('div', 'cal-hour-line');
-        hl.style.top = ((m - startMin) * PX_PER_MIN) + 'px';
+        hl.style.top = ((m - startMin) * pxPerMin) + 'px';
         col.append(hl);
         if (m + 30 < endMin) {
           const half = el('div', 'cal-half-line');
-          half.style.top = ((m + 30 - startMin) * PX_PER_MIN) + 'px';
+          half.style.top = ((m + 30 - startMin) * pxPerMin) + 'px';
           col.append(half);
         }
       }
@@ -860,37 +1056,45 @@
         const rect = col.getBoundingClientRect();
         const y = Math.max(0, ev.clientY - rect.top);
         const step = state.slotMinutes || 10;
-        let clickedMin = startMin + Math.floor(y / PX_PER_MIN / step) * step;
-        clickedMin = Math.max(startMin, Math.min(endMin - step, clickedMin));
-        if (clickedMin >= 1440) clickedMin = 1440 - step;
+        const clickedMin = AdminLayout.yToMinutes({ y, startMin, endMin, pxPerMin, step });
         openCreateModal({ date: d, time: toTime(clickedMin) });
       });
 
       // Active reservations & blocks only (cancelled/rejected are never shown on the calendar)
       const dayItems = state.reservations.filter(r => r.start.date === d && (r.status === 'confirmed' || r.status === 'pending'));
-      const laid = layoutDayEvents(dayItems, startMin, endMin);
-      for (const { r, s, e, col: cIdx, cols } of laid) {
+      const laid = layoutDayEvents(dayItems, startMin, endMin, pxPerMin);
+      for (const { r, s, actualEnd, col: cIdx, cols } of laid) {
+        const durationMin = Math.max(0, actualEnd - s);
+        const compact = AdminLayout.isCompactEvent(durationMin, pxPerMin);
         const typeCls = r.kind === 'block' ? 'block' : (r.status === 'pending' ? 'pending' : 'confirmed');
-        const btn = el('button', `ev ${typeCls}${state.focusedId && r.id === state.focusedId ? ' focused' : ''}`);
+        const btn = el('button', `ev ${typeCls}${compact ? ' ev-compact' : ''}${state.focusedId && r.id === state.focusedId ? ' focused' : ''}`);
         btn.type = 'button';
         btn.dataset.id = r.id;
-        btn.style.top = ((s - startMin) * PX_PER_MIN) + 'px';
-        btn.style.height = Math.max(22, (e - s) * PX_PER_MIN - 2) + 'px';
+        btn.style.top = ((s - startMin) * pxPerMin) + 'px';
+        btn.style.height = AdminLayout.calcEventHeightPx(durationMin, pxPerMin) + 'px';
         const wPct = 100 / cols;
         btn.style.left = `calc(${cIdx * wPct}% + 2px)`;
         btn.style.width = `calc(${wPct}% - 4px)`;
 
-        const timeRow = el('span', 'ev-time');
-        if (r.status === 'pending') timeRow.append(el('span', 'ev-tag', '承認待ち'));
-        timeRow.append(document.createTextNode(`${r.start.time}〜${r.end.time}`));
-        btn.append(timeRow);
+        const dispName = r.kind === 'block'
+          ? `（予定）${r.title || ''}`
+          : (r.customer?.deleted ? (r.customer.name || '削除済みのお客様') : `${r.customer?.name || ''} 様`);
+        const mText = r.kind === 'block' ? '' : formatMenus(r);
+        const pendingPrefix = r.status === 'pending' ? '［承認待ち］' : '';
+        btn.title = `${pendingPrefix}${r.start.time}〜${r.end.time} ${dispName}${mText ? `（${mText}）` : ''}`;
 
-        if (r.kind === 'block') {
-          btn.append(el('span', 'ev-name', `（予定）${r.title || ''}`));
+        if (compact) {
+          const line = el('span', 'ev-one-line');
+          line.append(document.createTextNode(r.start.time + ' '));
+          if (r.status === 'pending') line.append(el('span', 'ev-tag ev-tag-mini', '承'));
+          line.append(document.createTextNode(dispName));
+          btn.append(line);
         } else {
-          const dispName = r.customer?.deleted ? (r.customer.name || '削除済みのお客様') : `${r.customer?.name || ''} 様`;
+          const timeRow = el('span', 'ev-time');
+          if (r.status === 'pending') timeRow.append(el('span', 'ev-tag', '承認待ち'));
+          timeRow.append(document.createTextNode(`${r.start.time}〜${r.end.time}`));
+          btn.append(timeRow);
           btn.append(el('span', 'ev-name', dispName));
-          const mText = formatMenus(r);
           if (mText) btn.append(el('span', 'ev-menu', mText));
         }
 
@@ -906,9 +1110,10 @@
       grid.append(col);
     }
 
-    // Auto-scroll to focused booking or slightly before earliest open time (fallback 10:00)
-    const scroller = $('calScroll');
-    if (focusedEl) {
+    // Scroll positioning: preserve scroll time on resize, else focus target or earliest open - 30 min
+    if (preserveScrollOverFocus && preserveScrollMin !== null) {
+      scroller.scrollTop = Math.max(0, (preserveScrollMin - startMin) * pxPerMin);
+    } else if (focusedEl) {
       const top = parseFloat(focusedEl.style.top) || 0;
       scroller.scrollTop = Math.max(0, top - 80);
     } else if (autoScroll) {
@@ -917,7 +1122,14 @@
         .filter(info => info && !info.closed && info.open)
         .map(info => toMin(info.open));
       const targetMin = openMins.length ? Math.max(startMin, Math.min(...openMins) - 30) : Math.max(startMin, 600);
-      scroller.scrollTop = Math.max(0, (targetMin - startMin) * PX_PER_MIN);
+      scroller.scrollTop = Math.max(0, (targetMin - startMin) * pxPerMin);
+    } else if (preserveScrollMin !== null) {
+      scroller.scrollTop = Math.max(0, (preserveScrollMin - startMin) * pxPerMin);
+    }
+
+    if (!$('calendarSection').hidden && scroller.clientHeight > 0) {
+      state.calendarRenderedVisible = true;
+      state.lastScrollMin = startMin + scroller.scrollTop / pxPerMin;
     }
   }
 
@@ -1866,9 +2078,12 @@
         state.anchorDate = payload.date;
         state.focusedId = out.reservation.id;
         closeModal();
+        if (isWideViewport() && state.activeSection !== 'calendar') {
+          setActiveSection('calendar');
+        }
         await loadCalendar();
         if (currentCustomer && out.reservation.customerId === currentCustomer.id) {
-          openCustomer(currentCustomer.id).catch(() => {});
+          openCustomer(currentCustomer.id, { switchSection: false, scroll: false }).catch(() => {});
         }
       } catch (err) {
         if (err.network) renderRetryBox(feedback, err.message, () => submit({ force, reuseReqId: true }));
@@ -1940,9 +2155,12 @@
         state.anchorDate = payload.date;
         state.focusedId = out.reservation.id;
         closeModal();
+        if (isWideViewport() && state.activeSection !== 'calendar') {
+          setActiveSection('calendar');
+        }
         await loadCalendar();
         if (currentCustomer && out.reservation.customerId === currentCustomer.id) {
-          openCustomer(currentCustomer.id).catch(() => {});
+          openCustomer(currentCustomer.id, { switchSection: false, scroll: false }).catch(() => {});
         }
       } catch (err) {
         if (err.network) renderRetryBox(feedback, err.message, () => submit({ reuseReqId: true }));
@@ -2117,8 +2335,11 @@
     return focusedCard;
   }
 
-  async function openCustomer(id, { focusReservationId = '' } = {}) {
+  async function openCustomer(id, { focusReservationId = '', switchSection = true, scroll = true } = {}) {
     currentCustomer = await api('/api/admin/customers/' + encodeURIComponent(id));
+    if (switchSection && isWideViewport() && state.features.karte && state.activeSection !== 'karte') {
+      setActiveSection('karte');
+    }
     $('k-detail').hidden = false;
     $('k-msg').textContent = '';
     $('k-name').textContent = currentCustomer.name + ' 様';
@@ -2154,8 +2375,10 @@
       }
     }
 
-    const scrollTarget = focusUp || focusPast || $('k-detail');
-    if (scrollTarget && typeof scrollTarget.scrollIntoView === 'function') scrollTarget.scrollIntoView();
+    if (scroll) {
+      const scrollTarget = focusUp || focusPast || $('k-detail');
+      if (scrollTarget && typeof scrollTarget.scrollIntoView === 'function') scrollTarget.scrollIntoView();
+    }
   }
 
   function openNewCustomerModal() {
@@ -2432,6 +2655,7 @@
   $('k-more').onclick = () => searchCustomers({ reset: false }).catch(e => { $('error').textContent = e.message; });
   $('k-add-booking').onclick = () => {
     if (!currentCustomer) return;
+    if (isWideViewport()) setActiveSection('calendar');
     openCreateModal({ date: state.anchorDate, customer: currentCustomer });
   };
   $('k-merge').onclick = () => {
@@ -2598,17 +2822,12 @@
     return parts.join(' / ');
   }
 
-  async function openSettingsModal(initialTab = 'rules') {
-    let settingsData;
-    try {
-      settingsData = await api('/api/admin/settings');
-    } catch (e) {
-      if (!e.unauthorized) $('error').textContent = e.message;
-      return;
-    }
+  function renderSettingsContent(container, initialSettingsData, { initialTab = 'rules', onUnauthorized = null } = {}) {
+    container.textContent = '';
+    let settingsData = initialSettingsData;
     let activeTab = initialTab;
+    const body = container;
 
-    openModal('お店の設定', body => {
       const tabBar = el('div', 'settings-tabs');
       const tabDefs = [
         ['rules', '受付ルール'],
@@ -3528,7 +3747,7 @@
               headers
             });
             if (res.status === 401) {
-              closeModal();
+              if (onUnauthorized) onUnauthorized();
               await setLoggedOut('ログインが切れました。もう一度ログインしてください。');
               return;
             }
@@ -3579,11 +3798,105 @@
       }
 
       renderTab();
+  }
+
+  async function openSettingsModal(initialTab = 'rules') {
+    let settingsData;
+    try {
+      settingsData = await api('/api/admin/settings');
+    } catch (e) {
+      if (!e.unauthorized) $('error').textContent = e.message;
+      return;
+    }
+    openModal('お店の設定', body => {
+      renderSettingsContent(body, settingsData, { initialTab, onUnauthorized: closeModal });
     });
   }
 
+  async function openSettingsInline(initialTab = 'rules') {
+    const container = $('settingsInlineBody');
+    container.textContent = '';
+    container.append(el('p', 'note', '設定を読み込んでいます…'));
+    const seq = ++settingsLoadSeq;
+    let settingsData;
+    try {
+      settingsData = await api('/api/admin/settings');
+    } catch (e) {
+      if (!e.unauthorized) {
+        container.textContent = '';
+        container.append(el('p', 'error', e.message));
+      }
+      return;
+    }
+    if (seq !== settingsLoadSeq || state.activeSection !== 'settings' || !isWideViewport()) return;
+    renderSettingsContent(container, settingsData, { initialTab });
+  }
+
+  for (const btn of navButtons) {
+    btn.addEventListener('click', () => {
+      if (!state.loggedIn) return;
+      closeModal();
+      setActiveSection(btn.dataset.section);
+    });
+  }
+
+  $('calScroll').addEventListener('scroll', () => {
+    const scroller = $('calScroll');
+    if (!$('calendarSection').hidden && state.pxPerMin > 0 && scroller.clientHeight > 0) {
+      state.lastScrollMin = toMin(state.calStart) + scroller.scrollTop / state.pxPerMin;
+    }
+  }, { passive: true });
+
+  let lastIsWide = isWideViewport();
+  let resizeTimer = null;
+  function handleViewportResize() {
+    if (!state.loggedIn) {
+      lastIsWide = isWideViewport();
+      return;
+    }
+    const nowWide = isWideViewport();
+    const crossed = nowWide !== lastIsWide;
+    const scroller = $('calScroll');
+    const startMin = toMin(state.calStart);
+    if (!$('calendarSection').hidden && state.pxPerMin > 0 && scroller.clientHeight > 0) {
+      state.lastScrollMin = startMin + scroller.scrollTop / state.pxPerMin;
+    }
+
+    if (crossed) {
+      lastIsWide = nowWide;
+      if (!nowWide && state.activeSection === 'settings') {
+        settingsLoadSeq++;
+        $('settingsInlineBody').textContent = '';
+        state.activeSection = 'calendar';
+        AdminLayout.saveActiveSection('calendar');
+      } else if (nowWide) {
+        state.activeSection = AdminLayout.resolveActiveSection(state.activeSection, {
+          karteEnabled: !!state.features.karte,
+          isWide: true
+        });
+      }
+      applyLayoutVisibility();
+      if (nowWide && state.activeSection === 'settings' && !$('settingsInlineBody').childNodes.length) {
+        openSettingsInline('rules');
+      }
+    }
+
+    if (!$('calendarSection').hidden) {
+      renderCalendar(visibleDates(), {
+        autoScroll: !state.calendarRenderedVisible,
+        preserveScrollMin: state.calendarRenderedVisible ? state.lastScrollMin : null,
+        preserveScrollOverFocus: true
+      });
+    }
+  }
+
+  window.addEventListener('resize', () => {
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(handleViewportResize, 150);
+  });
+
   $('reloadBtn').onclick = () => loadCalendar().catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });
-  $('settingsBtn').onclick = () => openSettingsModal('rules');
+  $('settingsBtn').onclick = () => isWideViewport() ? setActiveSection('settings') : openSettingsModal('rules');
   $('prevBtn').onclick = () => {
     state.anchorDate = addDays(state.anchorDate, state.view === 'week' ? -7 : -1);
     loadCalendar().catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });
@@ -3610,6 +3923,7 @@
     if (!first) return;
     state.anchorDate = first.start.date;
     state.focusedId = first.id;
+    if (isWideViewport()) setActiveSection('calendar');
     loadCalendar({ openTargetId: first.id }).catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });
   };
   $('notifBar').onclick = () => openNotificationsModal();
