@@ -162,6 +162,13 @@ async function openBookingPage({
     window.localStorage = localStorage;
   }
   const errors = [];
+  // The page builds its calendar from "today"; pin the clock to the mocked availability day
+  // (2026-12-10 12:00 JST) so the test does not break once that date is in the past.
+  const PAGE_NOW = Date.parse('2026-12-10T03:00:00.000Z');
+  class PageDate extends Date {
+    constructor(...args) { if (args.length) super(...args); else super(PAGE_NOW); }
+    static now() { return PAGE_NOW; }
+  }
   const ctx = vm.createContext({
     window,
     document,
@@ -171,7 +178,7 @@ async function openBookingPage({
     matchMedia: () => ({ matches: false }),
     requestAnimationFrame: () => {},
     crypto: { randomUUID: () => 'req-uuid-1' },
-    Intl, Date, Math, JSON, Promise, URLSearchParams, Map, Set, Object, Array, Number, String, Error,
+    Intl, Date: PageDate, Math, JSON, Promise, URLSearchParams, Map, Set, Object, Array, Number, String, Error,
     console: { error: e => errors.push(e), log() {} }
   });
   vm.runInContext(APP_SRC, ctx);
