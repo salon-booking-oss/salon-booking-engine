@@ -265,7 +265,7 @@ async function bootAdmin({
     'viewWeek', 'viewDay', 'addBtn', 'settingsBtn', 'reloadBtn', 'calScroll', 'calGrid',
     'karte', 'k-new', 'k-q', 'k-search', 'k-list', 'k-more', 'k-detail', 'k-name', 'k-info',
     'k-stats', 'k-first-before', 'k-before-save', 'k-add-booking', 'k-merge', 'k-msg',
-    'k-profile', 'k-profile-save', 'k-upcoming', 'k-past', 'k-notes-wrap', 'k-notes', 'k-delete',
+    'k-profile', 'k-profile-save', 'k-same-day', 'k-upcoming', 'k-past', 'k-notes-wrap', 'k-notes', 'k-delete',
     'settingsSection', 'settingsInlineBody',
     'account', 'sessionsList', 'logoutBtn', 'accountMsg',
     'error', 'modalBackdrop', 'modalPanel', 'modalTitle', 'modalClose', 'modalBody'

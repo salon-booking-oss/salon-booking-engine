@@ -65,6 +65,9 @@ function defaultValidateCustomer(c) {
   return { name, phone, email, lineUserId };
 }
 
+// Where each reminder kind keeps its claim on a reservation.
+const REMINDER_FIELD = Object.freeze({ dayBefore: 'reminder', sameDay: 'sameDayReminder' });
+
 function createBookingService({
   config: rawConfig, store, now = () => new Date(), uuid = () => crypto.randomUUID(),
   cancelSecret = null, hooks = {}, validateCustomer = defaultValidateCustomer, extension = null
@@ -170,7 +173,7 @@ function createBookingService({
   const view = (r, actor) => {
     if (!r) return null;
     const v = JSON.parse(JSON.stringify(r));
-    if (actor.kind === 'customer') { delete v.customer; delete v.customerId; delete v.staffNote; delete v.history; delete v.reminder; delete v.limitHold; }
+    if (actor.kind === 'customer') { delete v.customer; delete v.customerId; delete v.staffNote; delete v.history; delete v.reminder; delete v.sameDayReminder; delete v.limitHold; }
     return v;
   };
 
@@ -456,7 +459,7 @@ function createBookingService({
         effectiveMenuIds: evaluation.effectiveMenuIds, start: evaluation.scheduling.start, end: evaluation.scheduling.end,
         durationMinutes: evaluation.durationMinutes, pricing: evaluation.pricing, warnings: evaluation.warnings,
         scheduledAt: timeChanged ? nowIso : (old.scheduledAt || old.createdAt), updatedAt: nowIso };
-      if (timeChanged) delete next.reminder;
+      if (timeChanged) { delete next.reminder; delete next.sameDayReminder; }
       tx.set(resPath(old.id), next);
       writeDays(tx, days, old.id, occupancyItem(old), occupancyItem(next));
       const result = { ok: true, reservation: view(next, actor) };
@@ -549,8 +552,7 @@ function createBookingService({
         const isWithdraw = old.status === 'pending';
         cancelReason = isWithdraw ? 'customer_withdrawn' : 'customer_request';
         if (!isWithdraw) {
-          const limit = effConfig.booking.customerCancelMinutesBefore ?? 0, c = clock();
-          if (T.absolute(old.start.date, old.start.time) - T.absolute(c.date, c.time) < limit) {
+          if (T.cancelTooLate(effConfig.booking.customerCancelMinutesBefore, old.start, clock())) {
             return { ok: false, code: 'cancel_deadline_passed' };
           }
         }
@@ -605,22 +607,33 @@ function createBookingService({
   }
 
   // Reminders (config.notify.reminder): which confirmed reservations are due now.
+  // kind 'dayBefore' (default): the usual reminder, daysBefore at time.
+  // kind 'sameDay': on the day at sameDayTime, only for customers whose カルテ has sameDayReminder (forgetful ones).
+  // Each kind keeps its own claim on the reservation (reminder / sameDayReminder).
   // Returns null when reminders are off or it is not yet the reminder time today.
-  async function reminderRule() {
+  async function reminderRule(kind = 'dayBefore') {
     const { effConfig } = resolveEffective(await store.get(OVERRIDES));
     const rem = effConfig.notify.reminder;
     if (!rem || !rem.enabled) return null;
+    const sameDay = kind === 'sameDay';
+    const time = sameDay ? rem.sameDayTime : rem.time;
+    if (!time || (sameDay && rem.daysBefore === 0)) return null;
     const c = clock();
-    if (c.time < rem.time) return null;
-    const targetDate = T.addDays(c.date, rem.daysBefore);
-    const triggerKey = c.date + ' ' + rem.time;
+    if (c.time < time) return null;
+    const targetDate = sameDay ? c.date : T.addDays(c.date, rem.daysBefore);
+    const triggerKey = c.date + ' ' + time;
     const nowKey = c.date + ' ' + c.time;
+    const field = REMINDER_FIELD[kind];
+    const asked = sameDay
+      ? new Set((await store.list('customers/')).filter(({ data }) => data && data.sameDayReminder === true && !data.mergedInto).map(({ data }) => data.id))
+      : null;
     return r => {
       if (!r || r.status !== 'confirmed' || r.kind !== 'reservation') return false;
       if (r.start.date !== targetDate) return false;
+      if (asked && !(r.customerId && asked.has(r.customerId))) return false;
       const forKey = r.start.date + ' ' + r.start.time;
       if (forKey <= nowKey) return false;
-      if (r.reminder && r.reminder.for === forKey) return false;
+      if (r[field] && r[field].for === forKey) return false;
       const basis = r.scheduledAt || r.createdAt;
       if (basis) {
         const sc = T.clockIn(tz, new Date(basis));
@@ -630,20 +643,20 @@ function createBookingService({
     };
   }
 
-  async function claimWith(isDue, id) {
+  async function claimWith(isDue, id, kind = 'dayBefore') {
     return store.runTransaction(async tx => {
       const cur = await tx.get(resPath(String(id)));
       if (!cur.exists || !isDue(cur.data)) return null;
       const r = cur.data;
-      const next = { ...r, reminder: { for: r.start.date + ' ' + r.start.time, claimedAt: isoNow() } };
+      const next = { ...r, [REMINDER_FIELD[kind]]: { for: r.start.date + ' ' + r.start.time, claimedAt: isoNow() } };
       tx.set(resPath(r.id), next);
       return next;
     });
   }
 
   // Ids of reservations due for a reminder now, without claiming them.
-  async function listDueReminders() {
-    const isDue = await reminderRule();
+  async function listDueReminders({ kind = 'dayBefore' } = {}) {
+    const isDue = await reminderRule(kind);
     if (!isDue) return [];
     return (await store.list('reservations/')).filter(({ data }) => isDue(data)).map(({ data }) => data.id);
   }
@@ -651,10 +664,10 @@ function createBookingService({
   // Claims one reservation's reminder right before sending it: writes reminder: { for, claimedAt }
   // in a transaction without incrementing revision. Returns the claimed reservation, or null if not due
   // (already claimed by another run, moved, cancelled ...).
-  async function claimReminder(id) {
-    const isDue = await reminderRule();
+  async function claimReminder(id, { kind = 'dayBefore' } = {}) {
+    const isDue = await reminderRule(kind);
     if (!isDue) return null;
-    return claimWith(isDue, id);
+    return claimWith(isDue, id, kind);
   }
 
   // Claims every confirmed reservation due for a reminder at once.
@@ -672,18 +685,20 @@ function createBookingService({
   }
 
   // Records whether a claimed reminder succeeded (sentAt), failed (error), or was skipped (skippedAt). Never increments revision.
-  async function recordReminderResult(reservationId, { forKey, sent = false, skipped = false, error = null } = {}) {
+  async function recordReminderResult(reservationId, { forKey, sent = false, skipped = false, error = null, kind = 'dayBefore' } = {}) {
+    const field = REMINDER_FIELD[kind];
     return store.runTransaction(async tx => {
       const cur = await tx.get(resPath(String(reservationId)));
       if (!cur.exists) return null;
       const r = cur.data;
-      if (!r.reminder || (forKey && r.reminder.for !== forKey)) return null;
+      const rem = r[field];
+      if (!rem || (forKey && rem.for !== forKey)) return null;
       const reminder = sent
-        ? { for: r.reminder.for, claimedAt: r.reminder.claimedAt, sentAt: isoNow() }
+        ? { for: rem.for, claimedAt: rem.claimedAt, sentAt: isoNow() }
         : skipped
-          ? { for: r.reminder.for, claimedAt: r.reminder.claimedAt, skippedAt: isoNow() }
-          : { ...r.reminder, error: String(error || 'send_failed').slice(0, 500) };
-      const next = { ...r, reminder };
+          ? { for: rem.for, claimedAt: rem.claimedAt, skippedAt: isoNow() }
+          : { ...rem, error: String(error || 'send_failed').slice(0, 500) };
+      const next = { ...r, [field]: reminder };
       tx.set(resPath(r.id), next);
       return next;
     });
@@ -788,15 +803,14 @@ function createBookingService({
     const { effConfig } = resolveEffective(await store.get(OVERRIDES));
     const c = clock();
     const nowKey = c.date + ' ' + c.time;
-    const limit = effConfig.booking.customerCancelMinutesBefore ?? 0;
-    const nowAbs = T.absolute(c.date, c.time);
+    const limit = effConfig.booking.customerCancelMinutesBefore;
     return (await store.list('reservations/'))
       .map(x => x.data)
       .filter(r => r && r.kind === 'reservation' && ACTIVE.includes(r.status) && r.customer?.lineUserId === lineUserId && (r.start.date + ' ' + r.start.time) >= nowKey)
       .sort((a, b) => (a.start.date + a.start.time < b.start.date + b.start.time ? -1 : 1))
       .map(r => ({
         ...view(r, { kind: 'customer' }),
-        canCancel: r.status === 'pending' ? true : (T.absolute(r.start.date, r.start.time) - nowAbs >= limit)
+        canCancel: r.status === 'pending' ? true : !T.cancelTooLate(limit, r.start, c)
       }));
   }
 
@@ -973,6 +987,7 @@ function createBookingService({
       email: c.email || null,
       profileNote: c.profileNote || '',
       firstVisitBefore: c.firstVisitBefore || null,
+      sameDayReminder: c.sameDayReminder === true,
       visitCount,
       firstVisitDate,
       lastVisitDate,
@@ -1001,8 +1016,9 @@ function createBookingService({
   }
 
   // お客様の基本メモ (アレルギー・好みなど、上書き) & システム導入前からの来店歴メモ. expectedRevision guards against concurrent edits.
-  async function setCustomerProfileNote({ customerId, profileNote, firstVisitBefore, expectedRevision }, actorInput) {
+  async function setCustomerProfileNote({ customerId, profileNote, firstVisitBefore, sameDayReminder, expectedRevision }, actorInput) {
     karteActor(actorInput);
+    if (sameDayReminder !== undefined && typeof sameDayReminder !== 'boolean') fail('invalid_request');
     const hasNote = profileNote !== undefined;
     const hasBefore = firstVisitBefore !== undefined;
     let body;
@@ -1019,11 +1035,12 @@ function createBookingService({
         ...cur.data,
         ...(hasNote ? { profileNote: body } : {}),
         ...(hasBefore ? { firstVisitBefore: fvb } : {}),
+        ...(sameDayReminder !== undefined ? { sameDayReminder } : {}),
         revision: (cur.data.revision || 0) + 1,
         updatedAt: isoNow()
       };
       tx.set(customerPath(cur.data.id), next);
-      return { ok: true, revision: next.revision, firstVisitBefore: next.firstVisitBefore || null };
+      return { ok: true, revision: next.revision, firstVisitBefore: next.firstVisitBefore || null, sameDayReminder: next.sameDayReminder === true };
     });
   }
 
@@ -1281,6 +1298,7 @@ function createBookingService({
     delete next.customerId;
     delete next.staffNote;
     delete next.reminder;
+    delete next.sameDayReminder;
     delete next.history;
     return next;
   }
@@ -1293,6 +1311,7 @@ function createBookingService({
     delete next.customerId;
     delete next.staffNote;
     delete next.reminder;
+    delete next.sameDayReminder;
     delete next.history;
     return next;
   }
@@ -1888,7 +1907,7 @@ function createBookingService({
       notify: {
         owner: cfg.notify.owner,
         customer: { line: cfg.notify.customer.line, email: cfg.notify.customer.email },
-        reminder: { enabled: cfg.notify.reminder.enabled, time: cfg.notify.reminder.time, daysBefore: cfg.notify.reminder.daysBefore }
+        reminder: { enabled: cfg.notify.reminder.enabled, time: cfg.notify.reminder.time, daysBefore: cfg.notify.reminder.daysBefore, sameDayTime: cfg.notify.reminder.sameDayTime }
       },
       features: {
         aiReception: cfg.features.aiReception

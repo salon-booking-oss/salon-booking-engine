@@ -315,6 +315,7 @@
           <h4>基本メモ</h4>
           <label>アレルギー・好み・気をつけることなど <textarea id="k-profile" rows="3" maxlength="2000"></textarea></label>
           <button id="k-profile-save" type="button">基本メモを保存</button>
+          <label class="note" style="display:block;margin-top:8px"><input id="k-same-day" type="checkbox"> 予約の当日にもリマインドを送る（忘れやすいお客様に）</label>
 
           <h4>今後の予約</h4>
           <div id="k-upcoming"></div>
@@ -2446,6 +2447,7 @@
     $('k-stats').textContent = statParts.join('　/　');
     $('k-first-before').value = currentCustomer.firstVisitBefore || '';
     $('k-profile').value = currentCustomer.profileNote || '';
+    $('k-same-day').checked = currentCustomer.sameDayReminder === true;
 
     const focusUp = renderVisitList($('k-upcoming'), currentCustomer.upcoming || [], { focusReservationId, isUpcoming: true });
     const focusPast = renderVisitList($('k-past'), currentCustomer.past || [], { focusReservationId, isUpcoming: false });
@@ -2780,6 +2782,21 @@
       $('error').textContent = e.message;
     }
   };
+  $('k-same-day').onchange = async () => {
+    if (!currentCustomer) return;
+    const on = $('k-same-day').checked;
+    try {
+      const out = await api(`/api/admin/customers/${encodeURIComponent(currentCustomer.id)}/profile`, {
+        sameDayReminder: on,
+        expectedRevision: currentCustomer.revision
+      });
+      if (!out.ok) $('error').textContent = '他の画面で変更されています。開き直してください。';
+      await openCustomer(currentCustomer.id);
+      if (out.ok) $('k-msg').textContent = on ? '当日リマインドをオンにしました。' : '当日リマインドをオフにしました。';
+    } catch (e) {
+      $('error').textContent = e.message;
+    }
+  };
   $('k-profile-save').onclick = async () => {
     if (!currentCustomer) return;
     const out = await api(`/api/admin/customers/${encodeURIComponent(currentCustomer.id)}/profile`, {
@@ -2867,7 +2884,8 @@
     [360, '6時間前まで（360分）'],
     [720, '12時間前まで（720分）'],
     [1440, '24時間前まで（1440分）'],
-    [2880, '48時間前まで（2880分）']
+    [2880, '48時間前まで（2880分）'],
+    ['previous_day', '前日まで（当日は不可）']
   ];
   const SETTINGS_WEEKDAYS = [
     ['sun', '日'], ['mon', '月'], ['tue', '火'], ['wed', '水'], ['thu', '木'], ['fri', '金'], ['sat', '土']
@@ -3625,7 +3643,7 @@
               patch: {
                 booking: {
                   sameDay: { enabled: sameCb.checked, leadMinutes: lead },
-                  customerCancelMinutesBefore: Number(cancelSel.value),
+                  customerCancelMinutesBefore: cancelSel.value === 'previous_day' ? 'previous_day' : Number(cancelSel.value),
                   maxDaysAhead: maxDays,
                   approval: { enabled: appCb.checked },
                   dailyLimits: { perPhone, perEmail, total }

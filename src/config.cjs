@@ -34,7 +34,7 @@ const DEFAULT_BOOKING = Object.freeze({
   gapFill: true,                      // also offer the end time of an existing booking as a start
   capacity: 1,                        // bookings that may overlap (number of seats / stylists)
   maxDaysAhead: 90,                   // customers cannot book further ahead than this
-  customerCancelMinutesBefore: 0,     // customers can cancel online until this many minutes before the start
+  customerCancelMinutesBefore: 0,     // customers can cancel online until this many minutes before the start, or 'previous_day' (not on the day)
   sameDay: { enabled: true, leadMinutes: 60 },
   approval: { enabled: false, autoConfirmMinutesBefore: 60 },
   dailyLimits: Object.freeze({ perPhone: 3, perEmail: 3, total: 30 }),
@@ -141,7 +141,7 @@ function normalizeConfig(input) {
   }
   if (!isInt(booking.capacity, 1)) fail('invalid_config', 'booking.capacity は1以上の整数にしてください');
   if (!isInt(booking.maxDaysAhead, 0)) fail('invalid_config', '予約できる先の上限（booking.maxDaysAhead）は0以上の整数にしてください');
-  if (!isInt(booking.customerCancelMinutesBefore, 0)) fail('invalid_config', 'お客様のキャンセル期限（booking.customerCancelMinutesBefore）は0以上の整数にしてください');
+  if (!isInt(booking.customerCancelMinutesBefore, 0) && booking.customerCancelMinutesBefore !== 'previous_day') fail('invalid_config', 'お客様のキャンセル期限（booking.customerCancelMinutesBefore）は0以上の整数か "previous_day"（前日まで）にしてください');
   if (typeof booking.sameDay.enabled !== 'boolean' || !isInt(booking.sameDay.leadMinutes, 0)) fail('invalid_config', '当日予約の設定（booking.sameDay）を確認してください（enabled は true/false、leadMinutes は0以上の整数）');
   if (typeof booking.approval.enabled !== 'boolean' || !isInt(booking.approval.autoConfirmMinutesBefore, 0)) fail('invalid_config', '予約の承認制（booking.approval）を確認してください');
 
@@ -302,13 +302,16 @@ function normalizeConfig(input) {
 
   const remIn = notifyIn.reminder === undefined ? {} : notifyIn.reminder;
   if (!isObj(remIn)) fail('invalid_config', 'notify.reminder は {"enabled": true/false, "daysBefore": 1, "time": "19:00"} の形で書いてください');
-  for (const k of Object.keys(remIn)) if (!['enabled', 'daysBefore', 'time'].includes(k)) fail('invalid_config', `notify.reminder.${k} は使えません（enabled / daysBefore / time）`);
+  for (const k of Object.keys(remIn)) if (!['enabled', 'daysBefore', 'time', 'sameDayTime'].includes(k)) fail('invalid_config', `notify.reminder.${k} は使えません（enabled / daysBefore / time / sameDayTime）`);
   if (remIn.enabled !== undefined && typeof remIn.enabled !== 'boolean') fail('invalid_config', 'notify.reminder.enabled は true か false');
   const daysBefore = remIn.daysBefore ?? 1;
   if (!isInt(daysBefore, 0) || daysBefore > 7) fail('invalid_config', 'notify.reminder.daysBefore は 0〜7 の整数');
   const remTime = remIn.time ?? '19:00';
   if (!T.isTime(remTime)) fail('invalid_config', 'notify.reminder.time は "00:00"〜"23:59" の "HH:MM" 形式で書いてください');
-  const reminderNotify = Object.freeze({ enabled: remIn.enabled !== false, daysBefore, time: remTime });
+  // sameDayTime: a second reminder on the day itself, only for customers whose カルテ asks for it (sameDayReminder).
+  const sameDayTime = remIn.sameDayTime ?? null;
+  if (sameDayTime !== null && !T.isTime(sameDayTime)) fail('invalid_config', 'notify.reminder.sameDayTime は "HH:MM" 形式か null で書いてください');
+  const reminderNotify = Object.freeze({ enabled: remIn.enabled !== false, daysBefore, time: remTime, sameDayTime });
 
   const notify = Object.freeze({ owner: ownerNotify, customer: customerNotify, reminder: reminderNotify });
   // Admin calendar display range (optional). Defaults to 06:00-24:00.
@@ -600,7 +603,7 @@ function normalizeOverrides(input, { slotMinutes = DEFAULT_BOOKING.slotMinutes }
       if (Object.keys(next).length) b.sameDay = next;
     }
     if (input.booking.customerCancelMinutesBefore !== undefined) {
-      if (!isInt(input.booking.customerCancelMinutesBefore, 0)) fail('invalid_config', 'お客様のキャンセル期限は0以上の整数（分）で指定してください');
+      if (!isInt(input.booking.customerCancelMinutesBefore, 0) && input.booking.customerCancelMinutesBefore !== 'previous_day') fail('invalid_config', 'お客様のキャンセル期限は0以上の整数（分）か "previous_day"（前日まで）で指定してください');
       b.customerCancelMinutesBefore = input.booking.customerCancelMinutesBefore;
     }
     if (input.booking.maxDaysAhead !== undefined) {
