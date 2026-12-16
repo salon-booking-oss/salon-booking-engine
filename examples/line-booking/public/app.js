@@ -405,7 +405,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
       sel.append(new Option('選んでください', ''));
       for (const o of q.options) sel.append(new Option(o.label, o.value));
       sel.value = state.answers[q.id] || '';
-      sel.onchange = () => { if (sel.value) state.answers[q.id] = sel.value; else delete state.answers[q.id]; state.slot = null; requote(); };
+      sel.onchange = () => { if (sel.value) state.answers[q.id] = sel.value; else delete state.answers[q.id]; if (q.askFirst) rememberAnswers(false); state.slot = null; requote(); };
       lb.append(sel); wrap.append(lb);
     }
     return wrap;
@@ -715,6 +715,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
           clearRememberedCustomer(storage, salon.name);
         }
       }
+      rememberAnswers(true);
       const r = out.reservation;
       $('bookingForm').hidden = true;
       $('completedPanel').hidden = false;
@@ -735,6 +736,34 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     } finally { state.submitting = false; $('submitBtn').disabled = false; $('loadingMsg').hidden = true; }
   };
 
+  // ---- Questions asked first (extension askFirst), remembered on this device ----
+  const ANSWERS_KEY = 'salon-answers:' + salon.name;
+  const loadAnswers = () => { if (!storageOk) return {}; try { const v = JSON.parse(storage.getItem(ANSWERS_KEY) || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch (_) { return {}; } };
+  const saveAnswers = v => { if (storageOk) try { storage.setItem(ANSWERS_KEY, JSON.stringify(v)); } catch (_) {} };
+  function rememberAnswers(afterBooking) {
+    const kept = loadAnswers();
+    for (const q of state.questions.filter(x => x.askFirst)) {
+      const v = state.answers[q.id]; if (!v) continue;
+      const o = q.options.find(x => x.value === v);
+      kept[q.id] = afterBooking && o && o.rememberAs ? o.rememberAs : v;
+    }
+    saveAnswers(kept);
+  }
+  function askFirstGate() {
+    const q = state.questions.find(x => x.askFirst && !state.answers[x.id]);
+    const box = $('firstQuestion');
+    if (!q) { box.hidden = true; $('menus').hidden = false; $('menuHeading').hidden = false; $('menuDock').hidden = false; return false; }
+    box.textContent = ''; box.hidden = false; $('menus').hidden = true; $('menuHeading').hidden = true; $('menuDock').hidden = true;
+    box.append(el('h2', 'first-question-label', q.label));
+    for (const o of q.options) {
+      const b = el('button', 'btn first-question-option', o.label); b.type = 'button';
+      b.onclick = () => { state.answers[q.id] = o.value; rememberAnswers(false); if (!askFirstGate()) { renderMenus(); renderMenuDock(); } };
+      box.append(b);
+      if (o.note) box.append(el('p', 'hint first-question-note', o.note));
+    }
+    return true;
+  }
+
   try {
     const res = await api('/api/menus');
     state.menus = res.menus || [];
@@ -742,5 +771,10 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     state.questions = res.questions || [];
   } catch (e) { $('menuLoading').textContent = 'メニューを読み込めませんでした。ページを開き直してください。'; return; }
   $('menuLoading').hidden = true;
-  renderMenus(); renderMenuDock();
+  const remembered = loadAnswers();
+  for (const q of state.questions.filter(x => x.askFirst)) {
+    if (remembered[q.id] && q.options.some(o => o.value === remembered[q.id])) state.answers[q.id] = remembered[q.id];
+  }
+  // A linked LINE customer is not stopped by the first screen; the question stays at the top of the menu list.
+  if (state.lineLinked || !askFirstGate()) { renderMenus(); renderMenuDock(); }
 })();

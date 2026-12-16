@@ -35,7 +35,10 @@ function cleanAnswers(raw) {
 }
 
 // extension (optional): the salon's own rules, a plain object, e.g. loaded from SALON_EXTENSION.
-//   questions: [{ id, label, options: [{ value, label }], menuIds?: [...] }]  asked when one of menuIds is picked (all menus if absent)
+//   questions: [{ id, label, options: [{ value, label, note?, rememberAs? }], menuIds?: [...], askFirst? }]  asked when one of
+//     menuIds is picked (all menus if absent). askFirst (questions for all menus only): the booking page asks it on its own
+//     screen before the menus, unless this device remembers the answer or the customer is a linked LINE customer.
+//     rememberAs: the answer this device keeps after a booking with this option (e.g. a first visit becomes "returning").
 //   adjust({ authority, menuIds, items, answers, date }) -> { addItems?: [{ id, name, priceYen, durationMinutes }],
 //     reasons?: [{ code, message }], missing?: [questionId] }   pure: no clock, no store, no I/O.
 function createEvaluator(config, { extension = null } = {}) {
@@ -47,9 +50,11 @@ function createEvaluator(config, { extension = null } = {}) {
       if (!q || !/^[A-Za-z0-9_-]{1,40}$/.test(q.id) || typeof q.label !== 'string' || !q.label || !Array.isArray(q.options) || !q.options.length) fail('invalid_extension', 'questions');
       const options = q.options.map(o => {
         if (!o || typeof o.value !== 'string' || !o.value || o.value.length > 40 || typeof o.label !== 'string') fail('invalid_extension', 'questions.' + q.id);
-        return { value: o.value, label: o.label };
+        if (o.note !== undefined && typeof o.note !== 'string') fail('invalid_extension', 'questions.' + q.id);
+        if (o.rememberAs !== undefined && (typeof o.rememberAs !== 'string' || !q.options.some(x => x.value === o.rememberAs))) fail('invalid_extension', 'questions.' + q.id);
+        return { value: o.value, label: o.label, ...(o.note ? { note: o.note } : {}), ...(o.rememberAs ? { rememberAs: o.rememberAs } : {}) };
       });
-      return { id: q.id, label: q.label, options, menuIds: Array.isArray(q.menuIds) ? [...q.menuIds] : null };
+      return { id: q.id, label: q.label, options, menuIds: Array.isArray(q.menuIds) ? [...q.menuIds] : null, ...(q.askFirst === true && !q.menuIds ? { askFirst: true } : {}) };
     });
   }
 
