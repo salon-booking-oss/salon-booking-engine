@@ -128,11 +128,9 @@ test('admin.html removes manual duration number input, adds no new type="time", 
   assert.doesNotMatch(html, /type\s*=\s*["']?number["']?/i, 'duration number input must be removed');
   assert.doesNotMatch(html, /\bbuildTimeSelect\b/, 'old single 144-item select must be replaced');
 
-  // No new type="time" inputs (only the 2 pre-existing #sd-open / #sd-close in special days section)
+  // No type="time" inputs remain anywhere in admin.html (special days also uses AdminTime wheel)
   const timeInputs = html.match(/type\s*=\s*["']?time["']?/gi) || [];
-  assert.equal(timeInputs.length, 2, 'must not introduce any new type="time" inputs');
-  assert.match(html, /id="sd-open" type="time"/);
-  assert.match(html, /id="sd-close" type="time"/);
+  assert.equal(timeInputs.length, 0, 'must not contain any type="time" inputs');
 
   // Shared script + wheel + Safari alignment + reset button
   assert.match(html, /<script src="admin-time\.js"><\/script>/);

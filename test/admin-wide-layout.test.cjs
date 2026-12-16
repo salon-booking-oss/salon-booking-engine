@@ -254,7 +254,6 @@ async function bootAdmin({
     'adminWorkspace', 'adminNav', 'adminContent',
     'pendingBar', 'notifBar', 'calendarSection', 'prevBtn', 'todayBtn', 'nextBtn', 'periodLabel',
     'viewWeek', 'viewDay', 'addBtn', 'settingsBtn', 'reloadBtn', 'calScroll', 'calGrid',
-    'days', 'sd-date', 'sd-closed', 'sd-open', 'sd-close', 'sd-save', 'sd-clear', 'sd-result',
     'karte', 'k-new', 'k-q', 'k-search', 'k-list', 'k-more', 'k-detail', 'k-name', 'k-info',
     'k-stats', 'k-first-before', 'k-before-save', 'k-add-booking', 'k-merge', 'k-msg',
     'k-profile', 'k-profile-save', 'k-upcoming', 'k-past', 'k-notes-wrap', 'k-notes', 'k-delete',
@@ -265,7 +264,7 @@ async function bootAdmin({
   for (const id of knownIds) makeEl(id);
 
   // Hidden initial state matching HTML markup
-  for (const id of ['login', 'adminWorkspace', 'pendingBar', 'notifBar', 'calendarSection', 'days', 'karte', 'k-more', 'k-detail', 'k-notes-wrap', 'settingsSection', 'account', 'modalBackdrop']) {
+  for (const id of ['login', 'adminWorkspace', 'pendingBar', 'notifBar', 'calendarSection', 'karte', 'k-more', 'k-detail', 'k-notes-wrap', 'settingsSection', 'account', 'modalBackdrop']) {
     elements.get(id).hidden = true;
   }
 
@@ -600,14 +599,16 @@ test('AdminLayout.isCompactEvent & calcEventHeightPx: 10 / 20 / 30 / 60 min rese
 });
 
 test('AdminLayout nav items & sessionStorage helpers: karte gating and safe storage fallback', () => {
+  assert.equal(AdminLayout.NAV_ITEMS.some(x => x.id === 'days'), false);
   assert.deepEqual(
     AdminLayout.visibleNavItems({ karteEnabled: false }).map(x => x.id),
-    ['calendar', 'days', 'settings', 'account']
+    ['calendar', 'settings', 'account']
   );
   assert.deepEqual(
     AdminLayout.visibleNavItems({ karteEnabled: true }).map(x => x.id),
-    ['calendar', 'karte', 'days', 'settings', 'account']
+    ['calendar', 'karte', 'settings', 'account']
   );
+  assert.equal(AdminLayout.resolveActiveSection('days', { karteEnabled: true, isWide: true }), 'calendar');
   assert.equal(AdminLayout.resolveActiveSection('karte', { karteEnabled: false, isWide: true }), 'calendar');
   assert.equal(AdminLayout.resolveActiveSection('settings', { karteEnabled: true, isWide: false }), 'calendar');
   assert.equal(AdminLayout.resolveActiveSection('settings', { karteEnabled: true, isWide: true }), 'settings');
@@ -617,9 +618,14 @@ test('AdminLayout nav items & sessionStorage helpers: karte gating and safe stor
   assert.equal(AdminLayout.loadActiveSection(st), 'calendar');
   assert.equal(AdminLayout.saveActiveSection('settings', st), true);
   assert.equal(AdminLayout.loadActiveSection(st), 'settings');
+  assert.equal(AdminLayout.saveActiveSection('days', st), false);
   assert.equal(AdminLayout.saveActiveSection('invalid', st), false);
   assert.equal(AdminLayout.clearActiveSection(st), true);
   assert.equal(AdminLayout.loadActiveSection(st), 'calendar');
+
+  // Legacy 'days' left in sessionStorage falls back cleanly to 'calendar'
+  const legacyDays = fakeStorage({ [AdminLayout.ACTIVE_SECTION_KEY]: 'days' });
+  assert.equal(AdminLayout.loadActiveSection(legacyDays), 'calendar');
 
   // Throwing storage never crashes
   const bad = throwingStorage();
@@ -720,7 +726,6 @@ test('admin.html wide layout: left menu gating, single active pane, inline vs mo
   assert.equal(noKarteEnv.$('adminWorkspace').hidden, false);
   assert.equal(noKarteEnv.$('navKarteBtn').hidden, true);
   assert.equal(noKarteEnv.$('calendarSection').hidden, false);
-  assert.equal(noKarteEnv.$('days').hidden, true);
   assert.equal(noKarteEnv.$('karte').hidden, true);
   assert.equal(noKarteEnv.$('settingsSection').hidden, true);
   assert.equal(noKarteEnv.$('account').hidden, true);
@@ -810,7 +815,6 @@ test('admin.html wide layout: left menu gating, single active pane, inline vs mo
   // 4. Mobile width (390px): all sections stacked, settings opens in modal via same renderer
   const mobEnv = await bootAdmin({ width: 390, loggedIn: true, karteEnabled: true });
   assert.equal(mobEnv.$('calendarSection').hidden, false);
-  assert.equal(mobEnv.$('days').hidden, false);
   assert.equal(mobEnv.$('karte').hidden, false);
   assert.equal(mobEnv.$('account').hidden, false);
   assert.equal(mobEnv.$('settingsSection').hidden, true);
@@ -826,17 +830,24 @@ test('admin.html wide layout: left menu gating, single active pane, inline vs mo
 test('admin.html sessionStorage persistence across reload, reset via login/logout, and resize crossing 900px', async () => {
   const storage = fakeStorage();
 
-  // Open on wide screen, switch to days -> stored in sessionStorage
-  const env1 = await bootAdmin({ width: 1180, loggedIn: true, karteEnabled: true, sessionStorage: storage });
-  env1.navButtons.find(b => b.dataset.section === 'days').click();
-  await env1.flush();
-  assert.equal(AdminLayout.loadActiveSection(storage), 'days');
+  // Legacy 'days' saved in sessionStorage falls back cleanly to calendar without error
+  const legacyDaysStorage = fakeStorage({ [AdminLayout.ACTIVE_SECTION_KEY]: 'days' });
+  const envLegacyDays = await bootAdmin({ width: 1180, loggedIn: true, karteEnabled: true, sessionStorage: legacyDaysStorage });
+  assert.equal(envLegacyDays.$('calendarSection').hidden, false);
+  assert.equal(envLegacyDays.$('settingsSection').hidden, true);
+  assert.equal(envLegacyDays.navButtons.find(b => b.dataset.section === 'calendar').getAttribute('aria-current'), 'page');
 
-  // Reload while still logged in -> opens directly to 'days'
+  // Open on wide screen, switch to account -> stored in sessionStorage
+  const env1 = await bootAdmin({ width: 1180, loggedIn: true, karteEnabled: true, sessionStorage: storage });
+  env1.navButtons.find(b => b.dataset.section === 'account').click();
+  await env1.flush();
+  assert.equal(AdminLayout.loadActiveSection(storage), 'account');
+
+  // Reload while still logged in -> opens directly to 'account'
   const env2 = await bootAdmin({ width: 1180, loggedIn: true, karteEnabled: true, sessionStorage: storage });
-  assert.equal(env2.$('days').hidden, false);
+  assert.equal(env2.$('account').hidden, false);
   assert.equal(env2.$('calendarSection').hidden, true);
-  assert.equal(env2.navButtons.find(b => b.dataset.section === 'days').getAttribute('aria-current'), 'page');
+  assert.equal(env2.navButtons.find(b => b.dataset.section === 'account').getAttribute('aria-current'), 'page');
 
   // Reload while still logged in with 'settings' saved -> opens inline settings directly, then switching to calendar auto-scrolls at real scale
   AdminLayout.saveActiveSection('settings', storage);
@@ -876,7 +887,6 @@ test('admin.html sessionStorage persistence across reload, reset via login/logou
   assert.equal(env3.$('settingsSection').hidden, true);
   assert.equal(env3.$('settingsInlineBody').childNodes.length, 0);
   assert.equal(env3.$('calendarSection').hidden, false);
-  assert.equal(env3.$('days').hidden, false);
   assert.equal(env3.$('karte').hidden, false);
   assert.equal(env3.$('account').hidden, false);
 
@@ -927,10 +937,13 @@ test('admin.html & admin-layout.js static guarantees and /admin-layout.js HTTP s
   assert.match(ADMIN_HTML, /@media\s*\(min-width:\s*900px\)/);
   assert.match(ADMIN_HTML, /<script src="admin-layout\.js"><\/script>/);
 
-  // Left nav uses keyboard-accessible <button> elements
+  // Left nav uses keyboard-accessible <button> elements and excludes removed 'days'
   const navMatch = ADMIN_HTML.match(/<nav id="adminNav"[\s\S]*?<\/nav>/);
   assert.ok(navMatch);
-  assert.equal((navMatch[0].match(/<button\b/g) || []).length, 5);
+  assert.equal((navMatch[0].match(/<button\b/g) || []).length, 4);
+  assert.doesNotMatch(ADMIN_HTML, /data-section="days"/);
+  assert.doesNotMatch(ADMIN_HTML, /<section[^>]*\bid="days"/);
+  assert.equal(AdminLayout.NAV_ITEMS.some(x => x.id === 'days'), false);
 
   // Safety checks on admin-layout.js
   assert.doesNotMatch(layoutJs, /\binnerHTML\b/);
@@ -1027,5 +1040,106 @@ test('admin.html karte legacy notes: hidden when 0 notes, read-only textContent 
     await env.flush();
     assert.equal(env.$('k-notes-wrap').hidden, true);
     assert.equal(env.$('k-notes').textContent, '');
+  }
+});
+
+test('admin.html special days tab in settings: position, hours shortcut, save/clear API payloads, and calendar reload (wide & mobile)', async () => {
+  for (const width of [1180, 390]) {
+    const env = await bootAdmin({ width, loggedIn: true, karteEnabled: true });
+    let container;
+    if (width >= 900) {
+      env.navButtons.find(b => b.dataset.section === 'settings').click();
+      await env.flush();
+      container = env.$('settingsInlineBody');
+    } else {
+      env.$('settingsBtn').click();
+      await env.flush();
+      container = env.$('modalBody');
+    }
+
+    // Tab order: '臨時休業・臨時営業' is immediately after '定休日・営業時間'
+    const tabBar = container.findAll(n => n.classList.contains('settings-tabs'))[0];
+    assert.ok(tabBar);
+    const tabLabels = tabBar.childNodes.map(b => b.textContent);
+    const hoursIdx = tabLabels.indexOf('定休日・営業時間');
+    const specialIdx = tabLabels.indexOf('臨時休業・臨時営業');
+    assert.ok(hoursIdx >= 0, 'hours tab must exist');
+    assert.equal(specialIdx, hoursIdx + 1, 'specialDays tab must be immediately after hours tab');
+
+    // Open '定休日・営業時間' tab -> bottom hint & button switches to '臨時休業・臨時営業'
+    tabBar.childNodes[hoursIdx].click();
+    await env.flush();
+    assert.match(container.textContent, /特定の日だけ休む・開けるときは『臨時休業・臨時営業』タブへ/);
+    const jumpBtn = container.findAll(n => n.tagName === 'BUTTON' && n.textContent === '臨時休業・臨時営業を開く')[0];
+    assert.ok(jumpBtn);
+    jumpBtn.click();
+    await env.flush();
+    assert.equal(tabBar.childNodes[specialIdx].getAttribute('aria-pressed'), 'true');
+    assert.equal(tabBar.childNodes[hoursIdx].getAttribute('aria-pressed'), 'false');
+
+    const dateIn = container.findAll(n => n.tagName === 'INPUT' && n.type === 'date')[0];
+    const closedCb = container.findAll(n => n.tagName === 'INPUT' && n.type === 'checkbox')[0];
+    const openHourSel = container.findAll(n => n.tagName === 'SELECT' && n.getAttribute('aria-label') === '臨時営業 開店 時')[0];
+    const openMinSel = container.findAll(n => n.tagName === 'SELECT' && n.getAttribute('aria-label') === '臨時営業 開店 分')[0];
+    const closeHourSel = container.findAll(n => n.tagName === 'SELECT' && n.getAttribute('aria-label') === '臨時営業 閉店 時')[0];
+    const closeMinSel = container.findAll(n => n.tagName === 'SELECT' && n.getAttribute('aria-label') === '臨時営業 閉店 分')[0];
+    const saveBtn = container.findAll(n => n.tagName === 'BUTTON' && n.textContent === '保存')[0];
+    const clearBtn = container.findAll(n => n.tagName === 'BUTTON' && n.textContent === 'この日の設定を消す')[0];
+    const statusP = container.findAll(n => n.tagName === 'P' && n.getAttribute('role') === 'status')[0];
+
+    assert.ok(dateIn && closedCb && openHourSel && openMinSel && closeHourSel && closeMinSel && saveBtn && clearBtn && statusP);
+    assert.equal(openHourSel.value, '10');
+    assert.equal(openMinSel.value, '0');
+    assert.equal(closeHourSel.value, '19');
+    assert.equal(closeMinSel.value, '0');
+
+    // Empty date -> validation message, no API call
+    const specialCallsBefore = env.apiCalls.filter(c => c.url === '/api/admin/special-days').length;
+    saveBtn.click();
+    await env.flush();
+    assert.equal(statusP.textContent, '日付を選んでください。');
+    assert.equal(env.apiCalls.filter(c => c.url === '/api/admin/special-days').length, specialCallsBefore);
+
+    // 1) Save special closed day
+    dateIn.value = '2026-12-20';
+    closedCb.checked = true;
+    closedCb.dispatchEvent('change');
+    const bizBeforeClosed = env.apiCalls.filter(c => c.url.startsWith('/api/admin/business-days')).length;
+    saveBtn.click();
+    await env.flush();
+
+    const closedCall = env.apiCalls.filter(c => c.url === '/api/admin/special-days').slice(-1)[0];
+    assert.equal(closedCall.method, 'POST');
+    assert.deepEqual(JSON.parse(closedCall.body), { date: '2026-12-20', value: { closed: true } });
+    assert.equal(statusP.textContent, '2026-12-20 を休みにしました。');
+    assert.ok(env.apiCalls.filter(c => c.url.startsWith('/api/admin/business-days')).length > bizBeforeClosed);
+
+    // 2) Save special open hours using AdminTime wheels
+    closedCb.checked = false;
+    closedCb.dispatchEvent('change');
+    openHourSel.value = '11';
+    openMinSel.value = '30';
+    closeHourSel.value = '17';
+    closeMinSel.value = '0';
+    const bizBeforeOpen = env.apiCalls.filter(c => c.url.startsWith('/api/admin/business-days')).length;
+    saveBtn.click();
+    await env.flush();
+
+    const openCall = env.apiCalls.filter(c => c.url === '/api/admin/special-days').slice(-1)[0];
+    assert.equal(openCall.method, 'POST');
+    assert.deepEqual(JSON.parse(openCall.body), { date: '2026-12-20', value: { open: '11:30', close: '17:00' } });
+    assert.equal(statusP.textContent, '2026-12-20 を 11:30〜17:00 の営業にしました。');
+    assert.ok(env.apiCalls.filter(c => c.url.startsWith('/api/admin/business-days')).length > bizBeforeOpen);
+
+    // 3) Clear special day setting
+    const bizBeforeClear = env.apiCalls.filter(c => c.url.startsWith('/api/admin/business-days')).length;
+    clearBtn.click();
+    await env.flush();
+
+    const clearCall = env.apiCalls.filter(c => c.url === '/api/admin/special-days').slice(-1)[0];
+    assert.equal(clearCall.method, 'POST');
+    assert.deepEqual(JSON.parse(clearCall.body), { date: '2026-12-20', value: null });
+    assert.equal(statusP.textContent, '2026-12-20 の設定を消しました。');
+    assert.ok(env.apiCalls.filter(c => c.url.startsWith('/api/admin/business-days')).length > bizBeforeClear);
   }
 });

@@ -178,6 +178,8 @@
   .settings-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 4px; background: #fff2d6; color: #8a4b00; font-size: .74rem; font-weight: 700; }
   .settings-sched-card { padding: 8px 10px; border: 1px solid #e2e2dd; border-radius: 6px; background: #fff; margin-bottom: 6px; font-size: .86rem; }
   .settings-ok { color: #123f24; background: #e3f5ea; border: 1px solid #b7e2c7; border-radius: 6px; padding: 8px 10px; margin: 8px 0; font-size: .88rem; }
+  .settings-hint-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; padding-top: 10px; border-top: 1px solid #eee; font-size: .84rem; color: #555; }
+  .settings-hint-row button { font-size: .82rem; padding: 5px 10px; }
   .session-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid #eee; }
   .session-item:last-child { border-bottom: 0; }
   .session-info { min-width: 0; }
@@ -235,7 +237,6 @@
     <nav id="adminNav" class="admin-nav" aria-label="店舗メニュー">
       <button type="button" class="admin-nav-btn" data-section="calendar">カレンダー</button>
       <button type="button" class="admin-nav-btn" data-section="karte" id="navKarteBtn">カルテ</button>
-      <button type="button" class="admin-nav-btn" data-section="days">臨時休業・臨時営業</button>
       <button type="button" class="admin-nav-btn" data-section="settings">設定</button>
       <button type="button" class="admin-nav-btn" data-section="account">ログイン中の端末</button>
     </nav>
@@ -264,16 +265,6 @@
         <div id="calScroll" class="cal-scroll">
           <div id="calGrid" class="cal-grid week"></div>
         </div>
-      </section>
-
-      <section id="days" hidden>
-        <h2>臨時休業・臨時営業</h2>
-        <label>日付 <input id="sd-date" type="date"></label>
-        <label><input id="sd-closed" type="checkbox"> 休みにする</label>
-        <label>営業時間（休みにしない場合） <input id="sd-open" type="time" value="10:00"> 〜 <input id="sd-close" type="time" value="19:00"></label>
-        <button id="sd-save" type="button">保存</button>
-        <button id="sd-clear" type="button">この日の設定を消す</button>
-        <p id="sd-result" class="note"></p>
       </section>
 
       <section id="karte" hidden>
@@ -432,7 +423,7 @@
     if (!state.loggedIn) {
       document.body.classList.remove('admin-logged-in');
       $('adminWorkspace').hidden = true;
-      $('calendarSection').hidden = $('days').hidden = $('karte').hidden = $('settingsSection').hidden = $('account').hidden = true;
+      $('calendarSection').hidden = $('karte').hidden = $('settingsSection').hidden = $('account').hidden = true;
       return;
     }
     document.body.classList.add('admin-logged-in');
@@ -445,12 +436,10 @@
     if (wide) {
       $('calendarSection').hidden = state.activeSection !== 'calendar';
       $('karte').hidden = !karteOn || state.activeSection !== 'karte';
-      $('days').hidden = state.activeSection !== 'days';
       $('settingsSection').hidden = state.activeSection !== 'settings';
       $('account').hidden = state.activeSection !== 'account';
     } else {
       $('calendarSection').hidden = false;
-      $('days').hidden = false;
       $('karte').hidden = !karteOn;
       $('settingsSection').hidden = true;
       $('account').hidden = false;
@@ -2698,17 +2687,6 @@
     if (out.ok) $('k-msg').textContent = '基本メモを保存しました。';
   };
 
-  // ---- 臨時休業・臨時営業 ----
-  async function special(value) {
-    const date = $('sd-date').value;
-    if (!date) { $('sd-result').textContent = '日付を選んでください。'; return; }
-    await api('/api/admin/special-days', { date, value });
-    $('sd-result').textContent = value === null ? `${date} の設定を消しました。` : value.closed ? `${date} を休みにしました。` : `${date} を ${value.open}〜${value.close} の営業にしました。`;
-    await loadCalendar();
-  }
-  $('sd-save').onclick = () => special($('sd-closed').checked ? { closed: true } : { open: $('sd-open').value, close: $('sd-close').value }).catch(e => { $('sd-result').textContent = e.message; });
-  $('sd-clear').onclick = () => special(null).catch(e => { $('sd-result').textContent = e.message; });
-
   // ---- Navigation & Startup ----
   async function applyHashAndLoad({ silentUnauthorized = false } = {}) {
     const { targetId, targetDate } = readHashTarget();
@@ -2831,6 +2809,7 @@
       const tabDefs = [
         ['rules', '受付ルール'],
         ['hours', '定休日・営業時間'],
+        ['specialDays', '臨時休業・臨時営業'],
         ['notify', '通知'],
         ['cancelReasons', '取消理由・文面'],
         ['ai', 'AI受付'],
@@ -3140,7 +3119,93 @@
         };
 
         actions.append(previewBtn);
-        contentBox.append(gNew, gNth, confirmArea, actions);
+        const specialHint = el('div', 'settings-hint-row');
+        const specialNote = el('span', 'note', '特定の日だけ休む・開けるときは『臨時休業・臨時営業』タブへ');
+        const specialBtn = el('button', null, '臨時休業・臨時営業を開く');
+        specialBtn.type = 'button';
+        specialBtn.onclick = () => {
+          activeTab = 'specialDays';
+          statusBox.textContent = '';
+          renderTab();
+        };
+        specialHint.append(specialNote, specialBtn);
+        contentBox.append(gNew, gNth, confirmArea, actions, specialHint);
+      }
+
+      function renderSpecialDaysTab() {
+        const g = el('div', 'settings-group');
+        g.append(el('h3', null, '臨時休業・臨時営業'));
+
+        const dateRow = el('div', 'form-row');
+        const dateIn = document.createElement('input');
+        dateIn.type = 'date';
+        dateIn.setAttribute('aria-label', '日付');
+        dateRow.append(el('label', null, '日付'), dateIn);
+
+        const closedLb = el('label', 'settings-check');
+        const closedCb = document.createElement('input');
+        closedCb.type = 'checkbox';
+        closedLb.append(closedCb, document.createTextNode('休みにする'));
+
+        const hoursRow = el('div', 'form-row');
+        hoursRow.append(el('label', null, '営業時間（休みにしない場合）'));
+        const times = el('div', 'settings-wd-times');
+        const openWheel = createTimeWheel('10:00', { ariaPrefix: '臨時営業 開店' });
+        const closeWheel = createTimeWheel('19:00', { ariaPrefix: '臨時営業 閉店' });
+        times.append(el('span', 'note', '開店'), openWheel.el, el('span', null, '〜'), el('span', 'note', '閉店'), closeWheel.el);
+        hoursRow.append(times);
+        const syncHoursVis = () => { hoursRow.hidden = closedCb.checked; };
+        closedCb.addEventListener('change', syncHoursVis);
+        syncHoursVis();
+
+        const actions = el('div', 'panel-actions');
+        const saveBtn = el('button', 'btn-primary', '保存');
+        saveBtn.type = 'button';
+        const clearBtn = el('button', null, 'この日の設定を消す');
+        clearBtn.type = 'button';
+        actions.append(saveBtn, clearBtn);
+
+        const resultEl = el('p', 'note');
+        resultEl.setAttribute('role', 'status');
+
+        async function submitSpecialDay(value) {
+          statusBox.textContent = '';
+          const date = dateIn.value;
+          if (!date) {
+            resultEl.textContent = '日付を選んでください。';
+            return;
+          }
+          saveBtn.disabled = true;
+          clearBtn.disabled = true;
+          try {
+            await api('/api/admin/special-days', { date, value });
+            resultEl.textContent = value === null
+              ? `${date} の設定を消しました。`
+              : value.closed
+                ? `${date} を休みにしました。`
+                : `${date} を ${value.open}〜${value.close} の営業にしました。`;
+            await loadCalendar();
+          } catch (e) {
+            if (e.unauthorized && onUnauthorized) onUnauthorized();
+            else resultEl.textContent = e.message;
+          } finally {
+            saveBtn.disabled = false;
+            clearBtn.disabled = false;
+          }
+        }
+
+        saveBtn.onclick = () => {
+          const val = closedCb.checked
+            ? { closed: true }
+            : { open: openWheel.getValue(), close: closeWheel.getValue() };
+          submitSpecialDay(val);
+        };
+        clearBtn.onclick = () => {
+          submitSpecialDay(null);
+        };
+
+        g.append(dateRow, closedLb, hoursRow, actions, resultEl);
+        contentBox.append(g);
       }
 
       function renderNotifyTab() {
@@ -3787,6 +3852,7 @@
         contentBox.textContent = '';
         if (activeTab === 'rules') renderRulesTab();
         else if (activeTab === 'hours') renderHoursTab();
+        else if (activeTab === 'specialDays') renderSpecialDaysTab();
         else if (activeTab === 'notify') renderNotifyTab();
         else if (activeTab === 'cancelReasons') renderCancelReasonsTab();
         else if (activeTab === 'ai') renderAiTab();

@@ -465,12 +465,13 @@ test('admin.html settings UI includes all required sections, cancel options, Adm
   assert.doesNotMatch(html, /https?:\/\//);
   assert.doesNotMatch(html, /type\s*=\s*["']?number["']?/i);
   const timeInputs = html.match(/type\s*=\s*["']?time["']?/gi) || [];
-  assert.equal(timeInputs.length, 2, 'must not add any new type="time" inputs');
+  assert.equal(timeInputs.length, 0, 'must not contain any type="time" inputs');
 
   for (const label of [
     'id="settingsBtn"',
     '受付ルール',
     '定休日・営業時間',
+    '臨時休業・臨時営業',
     '通知',
     'AI受付',
     '現在の設定値',
