@@ -18,7 +18,6 @@
   const NAV_ITEMS = Object.freeze([
     Object.freeze({ id: 'calendar', label: 'カレンダー', requiresKarte: false }),
     Object.freeze({ id: 'karte', label: 'カルテ', requiresKarte: true }),
-    Object.freeze({ id: 'days', label: '臨時休業・臨時営業', requiresKarte: false }),
     Object.freeze({ id: 'settings', label: '設定', requiresKarte: false }),
     Object.freeze({ id: 'account', label: 'ログイン中の端末', requiresKarte: false })
   ]);
