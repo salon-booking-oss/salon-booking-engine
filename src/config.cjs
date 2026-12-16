@@ -184,7 +184,6 @@ function normalizeConfig(input) {
     const menuHasRange = m => m.variants
       ? Object.values(m.variants).some(v => v.priceMaxYen > v.priceYen)
       : m.priceMaxYen > m.priceYen;
-    const COUPON_KEYS = ['id', 'name', 'description', 'menuIds', 'priceYen', 'discountYen', 'durationMinutes', 'validFrom', 'validUntil', 'weekdays', 'online', 'sortOrder'];
     for (let i = 0; i < input.coupons.length; i++) {
       const c = input.coupons[i];
       if (!isObj(c)) fail('invalid_config', `coupons[${i}] はオブジェクトで書いてください`);
@@ -565,7 +564,8 @@ function normalizeBusinessHoursSchedule(input) {
   return out;
 }
 
-const ALLOWED_OVERRIDE_TOP = ['booking', 'notify', 'features', 'businessHoursSchedule', 'faq', 'menus'];
+const COUPON_KEYS = ['id', 'name', 'description', 'menuIds', 'priceYen', 'discountYen', 'durationMinutes', 'validFrom', 'validUntil', 'weekdays', 'online', 'sortOrder'];
+const ALLOWED_OVERRIDE_TOP = ['booking', 'notify', 'features', 'businessHoursSchedule', 'faq', 'menus', 'coupons'];
 const ALLOWED_OVERRIDE_BOOKING = ['sameDay', 'customerCancelMinutesBefore', 'maxDaysAhead', 'approval', 'dailyLimits', 'cancelReasons'];
 const ALLOWED_OVERRIDE_NOTIFY = ['owner', 'customer', 'reminder'];
 const ALLOWED_OVERRIDE_FEATURES = ['aiReception'];
@@ -695,6 +695,21 @@ function normalizeOverrides(input, { slotMinutes = DEFAULT_BOOKING.slotMinutes }
   if (input.faq !== undefined) {
     out.faq = normalizeFaq(input.faq).map(f => ({ id: f.id, question: f.question, answer: f.answer, keywords: [...f.keywords] }));
   }
+  if (input.coupons !== undefined) {
+    // Shape only here: menu references, prices and dates are checked by normalizeConfig on the merged config.
+    if (!Array.isArray(input.coupons)) fail('invalid_config', 'coupons は配列で書いてください');
+    if (input.coupons.length > 50) fail('invalid_config', 'クーポンは50件までです');
+    out.coupons = input.coupons.map((c, i) => {
+      if (!isObj(c)) fail('invalid_config', `coupons[${i}] はオブジェクトで書いてください`);
+      for (const k of Object.keys(c)) if (!COUPON_KEYS.includes(k)) fail('invalid_config', `coupons[${i}].${k} は使えません`);
+      const x = {};
+      for (const k of COUPON_KEYS) {
+        if (c[k] === undefined || c[k] === null) continue;
+        x[k] = Array.isArray(c[k]) ? [...c[k]] : c[k];
+      }
+      return x;
+    });
+  }
   if (input.menus !== undefined) {
     out.menus = normalizeMenuList(input.menus, slotMinutes, { strict: true })
       .sort((a, b) => a.sortOrder - b.sortOrder || (a.id < b.id ? -1 : 1));
@@ -713,6 +728,7 @@ function applyConfigOverrides(rawConfig, overrideValues) {
   const merged = {
     ...rawConfig,
     ...(ov.faq !== undefined ? { faq: ov.faq } : {}),
+    ...(ov.coupons !== undefined ? { coupons: ov.coupons } : {}),
     ...(effectiveMenus !== undefined ? { menus: effectiveMenus } : {}),
     booking: {
       ...(rawConfig.booking || {}),

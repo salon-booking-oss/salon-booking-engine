@@ -168,6 +168,9 @@
   .settings-group { border: 1px solid #e6e6e0; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; background: #fafaf8; }
   .settings-group h3 { margin: 0 0 8px; font-size: .95rem; }
   .settings-check { display: flex; align-items: center; gap: 6px; margin: 6px 0; font-size: .92rem; }
+  .coupon-menu-picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 0 10px; max-height: 260px; overflow: auto; padding: 4px 8px; border: 1px solid #ddd; border-radius: 6px; margin: 4px 0 8px; }
+  .coupon-menu-picks .settings-check { margin: 3px 0; font-size: .88rem; }
+  .field-label { display: block; font-size: .92rem; margin-top: 6px; }
   .settings-check input[type=checkbox], .settings-check input[type=radio] { width: auto; margin: 0; }
   .settings-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
   .settings-inline input[type=text] { width: 90px; }
@@ -2955,10 +2958,134 @@
         }
       }
 
+      // ---- セット・クーポン（メニュータブの先頭）----
+      // Lists config + overridden coupons and saves the whole list as the "coupons" override.
+      function renderCouponGroup(rawMenus) {
+        const list = Array.isArray(settingsData.effective.coupons) ? settingsData.effective.coupons : [];
+        const menuById = new Map(rawMenus.map(m => [m.id, m]));
+        const yenMark = n => '¥' + Number(n).toLocaleString('ja-JP');
+        const cloneCoupon = c => JSON.parse(JSON.stringify(c));
+        function priceLine(c) {
+          let lo = 0, hi = 0, from = false;
+          for (const id of c.menuIds || []) {
+            const m = menuById.get(id);
+            if (!m) return '';
+            if (m.variants) {
+              const vs = Object.values(m.variants);
+              lo += Math.min(...vs.map(v => v.priceYen)); hi += Math.max(...vs.map(v => v.priceMaxYen ?? v.priceYen));
+            } else { lo += m.priceYen; hi += m.priceMaxYen ?? m.priceYen; if (m.priceFrom) from = true; }
+          }
+          const after = c.priceYen != null ? c.priceYen : Math.max(0, lo - (c.discountYen || 0));
+          const mark = from || hi > lo ? '〜' : '';
+          return `${yenMark(lo)}${mark} → ${yenMark(after)}${mark}`;
+        }
+        async function saveList(next, msg) {
+          const body = next.map((c, i) => ({ ...cloneCoupon(c), sortOrder: i + 1 }));
+          return saveSettings({ patch: { coupons: body } }, msg);
+        }
+        const g = el('div', 'settings-group');
+        g.append(el('h3', null, `セット・クーポン（${list.length}件）`),
+          el('p', 'note', '複数のメニューをまとめたセットや割引です。お客様の予約画面ではメニューの上に並びます。'));
+
+        function openForm(container, idx) {
+          container.textContent = '';
+          const editing = idx >= 0 ? list[idx] : null;
+          const ed = el('div', 'k-visit-editor');
+          const nameIn = document.createElement('input'); nameIn.type = 'text'; nameIn.maxLength = 40;
+          nameIn.value = editing ? editing.name : ''; nameIn.placeholder = '例：カット＋ヘッドスパ';
+          const descIn = document.createElement('textarea'); descIn.rows = 2; descIn.maxLength = 200;
+          descIn.value = editing ? (editing.description || '') : '';
+          const menuBox = el('div', 'coupon-menu-picks');
+          const picks = new Set(editing ? editing.menuIds : []);
+          for (const m of rawMenus.filter(x => !x.hidden || picks.has(x.id))) {
+            const lb = el('label', 'settings-check'); const cb = document.createElement('input'); cb.type = 'checkbox';
+            cb.checked = picks.has(m.id);
+            cb.onchange = () => { if (cb.checked) picks.add(m.id); else picks.delete(m.id); preview.textContent = previewText(); };
+            lb.append(cb, document.createTextNode(m.name)); menuBox.append(lb);
+          }
+          const modeSel = document.createElement('select');
+          modeSel.append(new Option('合計から割り引く（円）', 'discount'), new Option('セット価格にする（円）', 'price'));
+          modeSel.value = editing && editing.priceYen != null ? 'price' : 'discount';
+          const amtIn = document.createElement('input'); amtIn.type = 'text'; amtIn.inputMode = 'numeric'; amtIn.maxLength = 7; amtIn.placeholder = '例：300';
+          amtIn.value = editing ? String(editing.priceYen != null ? editing.priceYen : editing.discountYen) : '';
+          const onlineLb = el('label', 'settings-check'); const onlineCb = document.createElement('input'); onlineCb.type = 'checkbox';
+          onlineCb.checked = editing ? editing.online !== false : true;
+          onlineLb.append(onlineCb, document.createTextNode('お客様の予約画面に出す'));
+          const preview = el('p', 'note');
+          function draft() {
+            const base = editing ? cloneCoupon(editing) : { id: 'cp-' + Date.now().toString(36) };
+            delete base.priceYen; delete base.discountYen;
+            const amount = Number(String(amtIn.value).normalize('NFKC').replace(/[,円\s]/g, ''));
+            return { ...base, name: nameIn.value.trim(), description: descIn.value.trim(), menuIds: rawMenus.map(m => m.id).filter(id => picks.has(id)),
+              ...(modeSel.value === 'price' ? { priceYen: amount } : { discountYen: amount }), online: onlineCb.checked };
+          }
+          const previewText = () => { const d = draft(); return d.menuIds.length && d[modeSel.value === 'price' ? 'priceYen' : 'discountYen'] > 0 ? '料金：' + priceLine(d) : ''; };
+          amtIn.oninput = modeSel.onchange = () => { preview.textContent = previewText(); };
+          preview.textContent = previewText();
+          const l1 = el('label', null, '名前（40文字以内・必須）'); l1.append(nameIn);
+          const l2 = el('label', null, '説明（任意）'); l2.append(descIn);
+          const l3 = el('div', null); l3.append(el('span', 'field-label', 'まとめるメニュー（1つ以上）'), menuBox);
+          const l4 = el('label', null, '割引のしかた'); l4.append(modeSel);
+          const l5 = el('label', null, '金額'); l5.append(amtIn);
+          const row = el('div', 'panel-actions');
+          const saveBtn = el('button', 'btn-primary', editing ? 'このセットを更新' : 'このセットを追加'); saveBtn.type = 'button';
+          const cancelBtn = el('button', null, 'やめる'); cancelBtn.type = 'button';
+          cancelBtn.onclick = () => { container.textContent = ''; };
+          saveBtn.onclick = async () => {
+            const d = draft();
+            const next = list.map(cloneCoupon);
+            if (editing) next[idx] = d; else next.push(d);
+            saveBtn.disabled = true;
+            try { await saveList(next, editing ? 'セットを更新しました。' : 'セットを追加しました。'); }
+            finally { saveBtn.disabled = false; }
+          };
+          row.append(saveBtn, cancelBtn);
+          ed.append(l1, l2, l3, l4, l5, onlineLb, preview, row);
+          container.append(ed);
+        }
+
+        if (!list.length) g.append(el('p', 'note', 'まだ登録されていません。'));
+        for (let idx = 0; idx < list.length; idx++) {
+          const c = list[idx];
+          const card = el('div', 'settings-sched-card');
+          card.append(el('strong', null, c.name + (c.online === false ? '（非表示）' : '')));
+          const pl = priceLine(c); if (pl) card.append(el('div', 'note', pl));
+          card.append(el('div', 'note', (c.menuIds || []).map(id => menuById.get(id)?.name || id).join(' ＋ ')));
+          if (c.description) card.append(el('div', 'note', c.description));
+          const area = el('div');
+          const btns = el('div', 'panel-actions');
+          const upBtn = el('button', null, '↑'); upBtn.type = 'button'; upBtn.disabled = idx === 0; upBtn.setAttribute('aria-label', '上へ');
+          upBtn.onclick = async () => { const next = list.map(cloneCoupon); [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]]; upBtn.disabled = true; try { await saveList(next, '並び順を変えました。'); } finally { upBtn.disabled = false; } };
+          const editBtn = el('button', null, '編集'); editBtn.type = 'button'; editBtn.onclick = () => openForm(area, idx);
+          const delBtn = el('button', 'danger', '削除'); delBtn.type = 'button';
+          delBtn.onclick = () => {
+            area.textContent = '';
+            const cBox = el('div', 'inline-confirm'); cBox.append(el('p', null, `「${c.name}」を削除しますか？`));
+            const cRow = el('div', 'panel-actions');
+            const okBtn = el('button', 'danger-solid', '削除を確定する'); okBtn.type = 'button';
+            const noBtn = el('button', null, 'やめる'); noBtn.type = 'button';
+            noBtn.onclick = () => { area.textContent = ''; };
+            okBtn.onclick = async () => { okBtn.disabled = true; try { await saveList(list.filter((_, j) => j !== idx), 'セットを削除しました。'); } finally { okBtn.disabled = false; } };
+            cRow.append(okBtn, noBtn); cBox.append(cRow); area.append(cBox);
+          };
+          btns.append(upBtn, editBtn, delBtn);
+          card.append(btns, area);
+          g.append(card);
+        }
+        const addArea = el('div');
+        if (list.length < 50) {
+          const addBtn = el('button', 'btn-primary', 'セットを追加'); addBtn.type = 'button';
+          addBtn.onclick = () => openForm(addArea, -1);
+          g.append(addBtn, addArea);
+        }
+        return g;
+      }
+
       function renderMenusTab() {
         const slot = settingsData.slotMinutes || state.slotMinutes || 10;
         const rawMenus = Array.isArray(settingsData.effective.menus) ? settingsData.effective.menus : [];
         const { groups, hidden } = AdminMenu.groupVisibleMenus(rawMenus);
+        contentBox.append(renderCouponGroup(rawMenus));
         const visibleCount = groups.reduce((s, g) => s + g.items.length, 0);
         const reorderButtons = [];
         let savingOrder = false;
