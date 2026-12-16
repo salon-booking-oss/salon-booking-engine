@@ -31,16 +31,19 @@ function loadEnv(file) {
   }
 }
 
-function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log = console, firestoreDb = null, anthropicClient = null, aiClient = null, mailTransport = null, lineTimeoutMs = undefined, extension = undefined } = {}) {
+// For hosts without a file system (Cloudflare Workers, see examples/cloudflare): pass config (the salon's
+// config.json as an object), store (e.g. createD1Store) and readPublicFile(rel) -> Promise<Uint8Array|string|null>.
+function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log = console, firestoreDb = null, anthropicClient = null, aiClient = null, mailTransport = null, lineTimeoutMs = undefined, extension = undefined, config: configIn = null, store: storeIn = null, readPublicFile = null } = {}) {
   // Brackets / spaces pasted around keys and ids (「（ここにLIFF_ID）」 templates) are removed; odd values are explained.
   const checked = checkEnv(env);
   env = checked.env;
   for (const msg of [...checked.notices, ...checked.warnings]) (log.warn || log.error).call(log, msg);
-  const config = JSON.parse(fs.readFileSync(path.resolve(__dirname, env.SALON_CONFIG || '../sample-salon/config.json'), 'utf8'));
+  const config = configIn || JSON.parse(fs.readFileSync(path.resolve(__dirname, env.SALON_CONFIG || '../sample-salon/config.json'), 'utf8'));
   // FIRESTORE_ROOT set: save to Firestore (Cloud Run etc.). Otherwise: memory, optionally saved to DATA_FILE.
-  const useFirestore = !!env.FIRESTORE_ROOT;
+  const useFirestore = !storeIn && !!env.FIRESTORE_ROOT;
   let store;
-  if (useFirestore) {
+  if (storeIn) store = storeIn;
+  else if (useFirestore) {
     let db = firestoreDb;
     if (!db) {
       const { initializeApp, getApps } = require('firebase-admin/app'); // npm install firebase-admin
@@ -50,7 +53,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     }
     store = createFirestoreStore({ db, root: env.FIRESTORE_ROOT });
   } else store = createMemoryStore();
-  const dataFile = !useFirestore && env.DATA_FILE ? path.resolve(__dirname, env.DATA_FILE) : null;
+  const dataFile = !storeIn && !useFirestore && env.DATA_FILE ? path.resolve(__dirname, env.DATA_FILE) : null;
   if (dataFile && fs.existsSync(dataFile)) store.load(JSON.parse(fs.readFileSync(dataFile, 'utf8')));
   const save = () => { if (dataFile) fs.writeFileSync(dataFile, JSON.stringify(store.dump(), null, 1), { mode: 0o600 }); };
   const line = createLine({
@@ -136,7 +139,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
   startupWarnings.push(...adminAuth.startupWarnings);
 
   // Customer notices: prepare mailer regardless of initial config so toggling ON in settings works without restart.
-  const customerMailInit = createMailer({ env, transport: mailTransport, fromName: svc.config.salon.name });
+  const customerMailInit = createMailer({ env, transport: mailTransport, fromName: svc.config.salon.name, fetchImpl });
   const customerMailer = customerMailInit.mailer || null;
   if (svc.config.notify.customer.email && !customerMailer) {
     if (customerMailInit.noLibrary) startupWarnings.push('お客様へのメール通知はオフです。nodemailer が入っていません（npm install を実行してください）。予約は通常どおり受け付けます');
@@ -154,7 +157,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
   });
 
   // Owner notices: prepare both email and LINE senders so switching notify.owner in settings works without restart.
-  const ownerMailInit = createOwnerMailer({ env, transport: mailTransport });
+  const ownerMailInit = createOwnerMailer({ env, transport: mailTransport, fetchImpl });
   const ownerMailer = ownerMailInit.mailer || null;
   const ownerLineMissing = ['OWNER_LINE_USER_ID', 'LINE_CHANNEL_ACCESS_TOKEN'].filter(k => !env[k]);
   const ownerLineReady = !ownerLineMissing.length;
@@ -342,7 +345,15 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     if (out) await line.reply(ev.replyToken, out.text, out.quickReply);
   }
 
-  const PUBLIC = path.join(__dirname, 'public');
+  const PUBLIC = readPublicFile ? '' : path.join(__dirname, 'public');
+  // Static files from readPublicFile (no file system): same paths and headers as the files in public/.
+  const sendPublic = async (res, rel, extraHeaders = {}) => {
+    const body = await readPublicFile(rel);
+    if (body === null || body === undefined) return false;
+    res.writeHead(200, { 'Content-Type': TYPES[path.extname(rel)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', ...extraHeaders });
+    res.end(body);
+    return true;
+  };
   const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
   const send = (res, status, body, headers = {}) => {
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
@@ -468,7 +479,8 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
           return send(res, 400, { ok: false, code: 'email_required' });
         }
       }
-      const out = await svc.create({ requestId: body.requestId, menuIds: body.menuIds, variants: body.variants, couponId: body.couponId || null, date: body.date, time: body.time, customer, note: body.note }, CUSTOMER);
+      const answers = body.answers && typeof body.answers === 'object' && !Array.isArray(body.answers) ? body.answers : undefined;
+      const out = await svc.create({ requestId: body.requestId, menuIds: body.menuIds, variants: body.variants, couponId: body.couponId || null, ...(answers ? { answers } : {}), date: body.date, time: body.time, customer, note: body.note }, CUSTOMER);
       save();
       if (!out.ok) {
         if (out.code === 'daily_limit_reached') return send(res, 429, { ok: false, code: 'daily_limit_reached' });
@@ -734,8 +746,9 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     }
     if (req.method === 'GET' && p === '/' && svc.config.features.homepage) {
       // A hand-made public/home.html wins; otherwise the page is built from the config.
+      if (readPublicFile && await sendPublic(res, 'home.html')) return;
       const custom = path.join(PUBLIC, 'home.html');
-      if (fs.existsSync(custom)) { res.writeHead(200, { 'Content-Type': TYPES['.html'], 'X-Content-Type-Options': 'nosniff' }); return fs.createReadStream(custom).pipe(res); }
+      if (!readPublicFile && fs.existsSync(custom)) { res.writeHead(200, { 'Content-Type': TYPES['.html'], 'X-Content-Type-Options': 'nosniff' }); return fs.createReadStream(custom).pipe(res); }
       const sd = await store.get('settings/specialDays');
       const effConfig = await svc.getEffectiveConfig();
       const html = renderHomepage(effConfig, { specialDays: sd.exists ? sd.data.days : {}, liffId: env.LIFF_ID || '', ...(now ? { now: now() } : {}) });
@@ -760,6 +773,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       if (!rel || rel.startsWith('/') || rel.includes('\0') || rel.includes('\\') || rel.split('/').includes('..')) {
         return send(res, 404, { code: 'not_found' });
       }
+      if (readPublicFile) return (await sendPublic(res, rel)) ? undefined : send(res, 404, { code: 'not_found' });
       const file = path.resolve(PUBLIC, rel);
       if (!file.startsWith(PUBLIC + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return send(res, 404, { code: 'not_found' });
       res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' });

@@ -139,6 +139,8 @@
   .karte-stats { margin: 6px 0 8px; padding: 8px 10px; background: #fafaf8; border: 1px solid #e6e6e0; border-radius: 6px; font-size: .9rem; }
   .k-before-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0 12px; }
   .k-before-row input { width: auto; flex: 1; min-width: 140px; max-width: 240px; margin-top: 0; }
+  #karte .k-check { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+  #karte .k-check input { width: auto; margin: 0; }
   .k-visit-card { padding: 10px 0; border-bottom: 1px solid #eee; }
   .k-visit-card:last-child { border-bottom: 0; }
   .k-visit-cancelled { opacity: .62; }
@@ -315,7 +317,7 @@
           <h4>基本メモ</h4>
           <label>アレルギー・好み・気をつけることなど <textarea id="k-profile" rows="3" maxlength="2000"></textarea></label>
           <button id="k-profile-save" type="button">基本メモを保存</button>
-          <label class="note" style="display:block;margin-top:8px"><input id="k-same-day" type="checkbox"> 予約の当日にもリマインドを送る（忘れやすいお客様に）</label>
+          <label class="note k-check"><input id="k-same-day" type="checkbox"> 予約の当日にもリマインドを送る（忘れやすいお客様に）</label>
 
           <h4>今後の予約</h4>
           <div id="k-upcoming"></div>

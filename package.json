@@ -6,7 +6,9 @@
   "main": "src/index.cjs",
   "files": [
     "src",
-    "examples/sample-salon"
+    "examples/sample-salon",
+    "examples/line-booking",
+    "examples/cloudflare"
   ],
   "engines": {
     "node": ">=20"
