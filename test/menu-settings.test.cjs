@@ -776,3 +776,199 @@ test('admin.html Menu tab UI (wide & mobile): tab order, quick-add, reorder disa
     assert.match(container.textContent, /画面で変更済み/);
   }
 });
+
+test('config.json updates after UI menu override: newly added menu + coupon works without crashing, menu-only addition appears in /api/menus, and pruneMatchingDefaults compares merged menus', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'salon-redeploy-'));
+  const dataFile = path.join(dir, 'data.json');
+  const baseCfg = {
+    ...sample,
+    features: { ...(sample.features || {}), homepage: true },
+    site: { ...(sample.site || {}), ...SITE }
+  };
+
+  // Step 1: Boot server #1 with baseCfg and save a menu override via API (cut 4000 -> 4500), persisted to dataFile
+  const app1 = createApp({
+    env: {
+      CANCEL_SECRET: 'm'.repeat(40),
+      ADMIN_TOKEN,
+      PUBLIC_URL: 'https://booking.example',
+      SALON_CONFIG: tmpConfig(baseCfg),
+      DATA_FILE: dataFile
+    },
+    now: () => new Date('2026-12-01T00:00:00.000Z'),
+    log: { error() {}, warn() {}, info() {} }
+  });
+  await new Promise(r => app1.server.listen(0, '127.0.0.1', r));
+  const base0 = 'http://127.0.0.1:' + app1.server.address().port;
+  const st0 = await (await fetch(base0 + '/api/admin/settings', { headers: ADMIN_HDR })).json();
+  const editedMenus = st0.effective.menus.map(m => (m.id === 'cut' ? { ...m, priceYen: 4500, priceMaxYen: 4500 } : m));
+  const saved = await (await fetch(base0 + '/api/admin/settings', {
+    method: 'POST',
+    headers: { ...ADMIN_HDR, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expectedRevision: st0.revision, patch: { menus: editedMenus } })
+  })).json();
+  assert.equal(saved.ok, true);
+  const ovDoc = await app1.store.get('settings/overrides');
+  await new Promise(r => app1.server.close(r));
+
+  // Step 2: Owner edits my-salon.json to add a new menu 'newm' AND a coupon 'spa_wari' referencing 'newm', then redeploys
+  const updatedCfgWithCoupon = {
+    ...baseCfg,
+    menus: [
+      ...baseCfg.menus,
+      { id: 'newm', name: '極上スパ', category: 'ケア', priceYen: 5000, durationMinutes: 40 }
+    ],
+    coupons: [
+      { id: 'spa_wari', name: 'スパ割', menuIds: ['newm'], discountYen: 1000 }
+    ]
+  };
+
+  // applyConfigOverrides directly must NOT throw and must append 'newm' at the end with continuing sortOrder
+  const effDirect = applyConfigOverrides(updatedCfgWithCoupon, ovDoc.data.values);
+  assert.equal(effDirect.menus.has('newm'), true);
+  assert.equal(effDirect.menus.get('cut').priceYen, 4500);
+  const maxOvOrder = Math.max(...ovDoc.data.values.menus.map(m => m.sortOrder));
+  assert.equal(effDirect.menus.get('newm').sortOrder, maxOvOrder + 1);
+  assert.equal(effDirect.coupons.has('spa_wari'), true);
+
+  // Full server #2 booted against the SAME dataFile with updatedCfgWithCoupon
+  const appWithCoupon = createApp({
+    env: {
+      CANCEL_SECRET: 'm'.repeat(40),
+      ADMIN_TOKEN,
+      PUBLIC_URL: 'https://booking.example',
+      SALON_CONFIG: tmpConfig(updatedCfgWithCoupon),
+      DATA_FILE: dataFile
+    },
+    now: () => new Date('2026-12-01T00:00:00.000Z'),
+    log: { error() {}, warn() {}, info() {} }
+  });
+  await new Promise(r => appWithCoupon.server.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise(r => appWithCoupon.server.close(r)));
+  const base1 = 'http://127.0.0.1:' + appWithCoupon.server.address().port;
+
+  const pubMenus = await (await fetch(base1 + '/api/menus')).json();
+  assert.equal(pubMenus.menus[pubMenus.menus.length - 1].id, 'newm');
+  assert.equal(pubMenus.menus.find(m => m.id === 'cut').priceYen, 4500);
+  assert.equal(pubMenus.coupons.some(c => c.id === 'spa_wari'), true);
+
+  // Availability & booking with the new menu + coupon work!
+  const av = await (await fetch(base1 + '/api/availability?menuIds=newm&couponId=spa_wari&startDate=2026-12-02&days=1')).json();
+  assert.equal(av['2026-12-02'].pricing.total.minYen, 4000);
+  assert.equal(av['2026-12-02'].pricing.coupon.id, 'spa_wari');
+
+  const booked = await (await fetch(base1 + '/api/reservations', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      requestId: rid(),
+      menuIds: ['newm'],
+      couponId: 'spa_wari',
+      date: '2026-12-02',
+      time: '11:00',
+      customer: { name: 'スパ 花子', phone: '09012345678' }
+    })
+  })).json();
+  assert.equal(booked.ok, true);
+  assert.equal(booked.reservation.pricing.total.minYen, 4000);
+
+  // Step 3: Menu-only addition in my-salon.json (no coupon) also shows up in /api/menus & homepage
+  const updatedCfgMenuOnly = {
+    ...baseCfg,
+    menus: [
+      ...baseCfg.menus,
+      { id: 'new_only', name: '前髪カット', category: 'カット', priceYen: 1100, durationMinutes: 20 }
+    ]
+  };
+  const appMenuOnly = createApp({
+    env: {
+      CANCEL_SECRET: 'm'.repeat(40),
+      ADMIN_TOKEN,
+      PUBLIC_URL: 'https://booking.example',
+      SALON_CONFIG: tmpConfig(updatedCfgMenuOnly),
+      DATA_FILE: dataFile
+    },
+    now: () => new Date('2026-12-01T00:00:00.000Z'),
+    log: { error() {}, warn() {}, info() {} }
+  });
+  await new Promise(r => appMenuOnly.server.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise(r => appMenuOnly.server.close(r)));
+  const base2 = 'http://127.0.0.1:' + appMenuOnly.server.address().port;
+
+  const pub2 = await (await fetch(base2 + '/api/menus')).json();
+  assert.equal(pub2.menus.some(m => m.id === 'new_only' && m.priceYen === 1100), true);
+  assert.equal(pub2.menus.find(m => m.id === 'cut').priceYen, 4500);
+  assert.equal(pub2.menus[pub2.menus.length - 1].id, 'new_only');
+  const home2 = await (await fetch(base2 + '/')).text();
+  assert.match(home2, /前髪カット/);
+
+  // Step 4: pruneMatchingDefaults compares merged menus against config defaults
+  const curSt = await appMenuOnly.svc.getSettings(STAFF);
+  // Restore 'cut' back to 4000 (matching config.json) without explicitly listing 'new_only'
+  const backToDefaultMinusNew = curSt.overrides.menus.map(m => (m.id === 'cut' ? { ...m, priceYen: 4000, priceMaxYen: 4000 } : m));
+  const pruned = await appMenuOnly.svc.updateSettings({ expectedRevision: curSt.revision, patch: { menus: backToDefaultMinusNew } }, STAFF);
+  assert.equal(pruned.ok, true);
+  assert.equal(pruned.settings.changedKeys.includes('menus'), false, 'merged menus equal config defaults so override is pruned');
+});
+
+test('config.json backward compatibility: unknown keys (memo) and legacy values pass normalizeConfig, while admin UI saves reject them', async t => {
+  const legacyCfg = {
+    ...sample,
+    menus: [
+      {
+        id: 'cut',
+        name: 'あ'.repeat(45),
+        category: 'カ'.repeat(25),
+        description: '説'.repeat(250),
+        priceYen: 1500000,
+        durationMinutes: 660,
+        memo: '店長用メモ（未知キー）'
+      },
+      ...sample.menus.slice(1)
+    ]
+  };
+
+  // normalizeConfig succeeds and silently drops unknown key 'memo'
+  const normalized = normalizeConfig(legacyCfg);
+  assert.equal(normalized.menus.get('cut').name, 'あ'.repeat(45));
+  assert.equal(normalized.menus.get('cut').priceYen, 1500000);
+  assert.equal(normalized.menus.get('cut').durationMinutes, 660);
+  assert.equal('memo' in normalized.menus.get('cut'), false);
+
+  // Admin UI save (POST /api/admin/settings) rejects unknown key 'memo' and UI caps
+  const s = await startServer();
+  t.after(s.close);
+  const st0 = (await s.call('/api/admin/settings', { headers: ADMIN_HDR })).body;
+
+  const withMemo = st0.effective.menus.map(m => (m.id === 'cut' ? { ...m, memo: 'bad' } : m));
+  const resMemo = await s.call('/api/admin/settings', {
+    method: 'POST', headers: ADMIN_HDR,
+    body: { expectedRevision: st0.revision, patch: { menus: withMemo } }
+  });
+  assert.equal(resMemo.status, 400);
+  assert.match(resMemo.body.message, /menus\.cut\.memo/);
+
+  const withLongName = st0.effective.menus.map(m => (m.id === 'cut' ? { ...m, name: 'あ'.repeat(41) } : m));
+  const resLongName = await s.call('/api/admin/settings', {
+    method: 'POST', headers: ADMIN_HDR,
+    body: { expectedRevision: st0.revision, patch: { menus: withLongName } }
+  });
+  assert.equal(resLongName.status, 400);
+  assert.match(resLongName.body.message, /1〜40文字/);
+
+  const withOverPrice = st0.effective.menus.map(m => (m.id === 'cut' ? { ...m, priceYen: 1000001, priceMaxYen: 1000001 } : m));
+  const resOverPrice = await s.call('/api/admin/settings', {
+    method: 'POST', headers: ADMIN_HDR,
+    body: { expectedRevision: st0.revision, patch: { menus: withOverPrice } }
+  });
+  assert.equal(resOverPrice.status, 400);
+  assert.match(resOverPrice.body.message, /1,000,000円/);
+
+  const withOverDur = st0.effective.menus.map(m => (m.id === 'cut' ? { ...m, durationMinutes: 610 } : m));
+  const resOverDur = await s.call('/api/admin/settings', {
+    method: 'POST', headers: ADMIN_HDR,
+    body: { expectedRevision: st0.revision, patch: { menus: withOverDur } }
+  });
+  assert.equal(resOverDur.status, 400);
+  assert.match(resOverDur.body.message, /1〜600分/);
+});
