@@ -32,6 +32,7 @@ function formatTotal(r) {
 }
 
 function formatCancelDeadline(minutes) {
+  if (minutes === 'previous_day') return 'ご予約の前日までキャンセル可能です（当日はキャンセルできません）。';
   const cm = Number(minutes) || 0;
   if (!cm) return 'ご予約の開始時刻までキャンセル可能です。';
   if (cm % 1440 === 0) return `ご予約の${cm / 1440}日前の同じ時刻までキャンセル可能です。`;
@@ -155,8 +156,8 @@ function customerNoticeFor(event, config, { publicUrl = '', liffId = '', cancelT
       });
     }
     case 'reminder': {
-      const daysBefore = config.notify?.reminder?.daysBefore ?? 1;
-      const dayLabel = daysBefore === 1 ? '明日' : `${Number(r.start.date.slice(5, 7))}月${Number(r.start.date.slice(8, 10))}日`;
+      const daysBefore = event.sameDay ? 0 : (config.notify?.reminder?.daysBefore ?? 1);
+      const dayLabel = daysBefore === 0 ? '本日' : daysBefore === 1 ? '明日' : `${Number(r.start.date.slice(5, 7))}月${Number(r.start.date.slice(8, 10))}日`;
       return formatMessage({
         salonName, customerName, mypageUrl,
         subject: `【${salonName}】${dayLabel}のご予約のお知らせ`,
@@ -251,10 +252,10 @@ function createCustomerNotifier({ config, getConfig = null, line, mailer = null,
     return deliver(r, notice, { retryKey, cfg });
   }
 
-  async function sendReminder(reservation, { retryKey = null } = {}) {
+  async function sendReminder(reservation, { retryKey = null, sameDay = false } = {}) {
     const cfg = await resolveConfig();
     const cancelToken = cancelTokenFor ? cancelTokenFor(reservation.id) : null;
-    const notice = customerNoticeFor({ type: 'reminder', reservation }, cfg, { publicUrl, liffId, cancelToken });
+    const notice = customerNoticeFor({ type: 'reminder', reservation, ...(sameDay ? { sameDay: true } : {}) }, cfg, { publicUrl, liffId, cancelToken });
     if (!notice) return { sent: false, channel: 'none', applicable: false };
     return deliver(reservation, notice, { retryKey, cfg });
   }

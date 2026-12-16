@@ -31,7 +31,7 @@ function createNotificationQueue({
 
   async function recordFailure({
     id = crypto.randomUUID(), reservation, target, type, channel, error,
-    actorKind = null, fromAi = false, previousStart = null, reminderFor = null, customerLineNotFriend = false
+    actorKind = null, fromAi = false, previousStart = null, reminderFor = null, reminderKind = null, customerLineNotFriend = false
   }) {
     const t = isoNow();
     const doc = {
@@ -45,6 +45,7 @@ function createNotificationQueue({
       ...(fromAi ? { fromAi: true } : {}),
       ...(previousStart ? { previousStart } : {}),
       ...(reminderFor ? { reminderFor } : {}),
+      ...(reminderKind === 'sameDay' ? { reminderKind } : {}),
       ...(customerLineNotFriend ? { customerLineNotFriend: true } : {}),
       attempts: 1,
       status: 'retrying',
@@ -57,7 +58,7 @@ function createNotificationQueue({
     return doc;
   }
 
-  async function recordNoDestination({ reservation, type, actorKind = 'customer', reason = null, reminderFor = null }) {
+  async function recordNoDestination({ reservation, type, actorKind = 'customer', reason = null, reminderFor = null, reminderKind = null }) {
     const t = isoNow();
     const doc = {
       id: crypto.randomUUID(),
@@ -69,6 +70,7 @@ function createNotificationQueue({
       actorKind,
       ...(reason ? { reason } : {}),
       ...(reminderFor ? { reminderFor } : {}),
+      ...(reminderKind === 'sameDay' ? { reminderKind } : {}),
       attempts: 0,
       status: 'no_destination',
       lastError: null,
@@ -121,7 +123,7 @@ function createNotificationQueue({
       return sendOwnerNotice(notice, { retryKey: doc.id });
     }
     if (doc.type === 'reminder') {
-      return customerNotifier.sendReminder(reservation, { retryKey: doc.id });
+      return customerNotifier.sendReminder(reservation, { retryKey: doc.id, sameDay: doc.reminderKind === 'sameDay' });
     }
     const event = rebuildEvent(doc, reservation);
     return customerNotifier.notifyEvent(event, { retryKey: doc.id });
@@ -157,8 +159,8 @@ function createNotificationQueue({
       });
     }
 
-    for (const { data } of await store.list('reservations/')) {
-      const rem = data.reminder;
+    for (const [field, reminderKind] of [['reminder', null], ['sameDayReminder', 'sameDay']]) for (const { data } of await store.list('reservations/')) {
+      const rem = data[field];
       if (!rem || !rem.claimedAt || rem.sentAt || rem.error || rem.skippedAt || rem.unknownRecordedAt) continue;
       if (rem.claimedAt > cutoffIso) continue;
       const ch = customerNotifier.channelFor ? await customerNotifier.channelFor(data) : 'none';
@@ -168,11 +170,11 @@ function createNotificationQueue({
         const cur = await tx.get(resPath(data.id));
         if (!cur.exists) return null;
         const r = cur.data;
-        const rr = r.reminder;
+        const rr = r[field];
         if (!rr || !rr.claimedAt || rr.sentAt || rr.error || rr.skippedAt || rr.unknownRecordedAt || rr.claimedAt > cutoffIso) return null;
         // Mark the reservation's reminder as recorded without incrementing revision,
         // and create the 'unknown' notification atomically in the same transaction.
-        tx.set(resPath(r.id), { ...r, reminder: { ...rr, unknownRecordedAt: nowIso } });
+        tx.set(resPath(r.id), { ...r, [field]: { ...rr, unknownRecordedAt: nowIso } });
         tx.set(notifPath(notifId), {
           id: notifId,
           reservationId: r.id,
@@ -182,6 +184,7 @@ function createNotificationQueue({
           channel: ch,
           actorKind: 'system',
           reminderFor: rr.for,
+          ...(reminderKind ? { reminderKind } : {}),
           attempts: 1,
           status: 'unknown',
           lastError: STALE_ERROR,

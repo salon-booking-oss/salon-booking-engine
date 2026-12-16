@@ -208,7 +208,7 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
   const short = r => `${Number(r.start.date.slice(5, 7))}/${Number(r.start.date.slice(8))}（${wdOf(r.start.date)}）${r.start.time}`;
   const label = r => `${short(r)}〜 ${menusOf(r)}${r.status === 'pending' ? '（お店の確認待ち）' : ''}`;
   // Same rule as the cancel link: customers can change or cancel until customerCancelMinutesBefore.
-  const tooLate = (r, cfg = config) => { const c = T.clockIn(tz, now()); return T.absolute(r.start.date, r.start.time) - T.absolute(c.date, c.time) < (cfg.booking.customerCancelMinutesBefore ?? 0); };
+  const tooLate = (r, cfg = config) => { const c = T.clockIn(tz, now()); return T.cancelTooLate(cfg.booking.customerCancelMinutesBefore, r.start, c); };
   const yen = t => t.minYen === t.maxYen ? `${t.minYen.toLocaleString('ja-JP')}円` : `${t.minYen.toLocaleString('ja-JP')}〜${t.maxYen.toLocaleString('ja-JP')}円`;
   const menuPriceStr = m => (m.priceFrom && (m.priceMaxYen === undefined || m.priceMaxYen === m.priceYen))
     ? `${m.priceYen.toLocaleString('ja-JP')}円〜`

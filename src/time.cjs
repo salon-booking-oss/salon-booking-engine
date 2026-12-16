@@ -44,4 +44,11 @@ function clockIn(timeZone, instant = new Date()) {
   return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
 }
 
-module.exports = { WEEKDAYS, isDate, isTime, toMinutes, toTime, dayNumber, addDays, weekday, weekOfMonth, absolute, clockIn };
+// Customer cancel deadline (booking.customerCancelMinutesBefore): minutes before the start, or 'previous_day'
+// (until the end of the day before; not on the day itself, in the salon's time zone).
+function cancelTooLate(limit, start, now) {
+  if (limit === 'previous_day') return now.date >= start.date;
+  return absolute(start.date, start.time) - absolute(now.date, now.time) < (Number(limit) || 0);
+}
+
+module.exports = { cancelTooLate, WEEKDAYS, isDate, isTime, toMinutes, toTime, dayNumber, addDays, weekday, weekOfMonth, absolute, clockIn };

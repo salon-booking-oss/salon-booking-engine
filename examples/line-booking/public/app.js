@@ -141,7 +141,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
 
   // キャンセルについて: built from booking.customerCancelMinutesBefore.
   const cm = Number(salon.cancelMinutesBefore) || 0;
-  const deadline = !cm ? 'ご予約の開始時刻まで' : cm % 1440 === 0 ? `ご予約の${cm / 1440}日前の同じ時刻まで` : cm % 60 === 0 ? `ご予約の${cm / 60}時間前まで` : `ご予約の${cm}分前まで`;
+  const deadline = salon.cancelMinutesBefore === 'previous_day' ? 'ご予約の前日まで' : !cm ? 'ご予約の開始時刻まで' : cm % 1440 === 0 ? `ご予約の${cm / 1440}日前の同じ時刻まで` : cm % 60 === 0 ? `ご予約の${cm / 60}時間前まで` : `ご予約の${cm}分前まで`;
   $('cancelPolicyText').textContent = `キャンセルは、予約完了画面に表示されるキャンセル用リンクから${deadline}ご自身で行えます。それを過ぎた場合や、日時・メニューの変更、遅れそうな場合は${salon.lineUrl ? '公式LINE' : 'お店'}${salon.phone ? '（' + salon.phone + '）' : ''}へご連絡ください。当日のキャンセルでも、必ずご連絡をお願いいたします。`;
 
   // ---- LINE (LIFF): only when opened with a LIFF id ----

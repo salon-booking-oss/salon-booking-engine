@@ -95,8 +95,10 @@ test('config: notify.customer and notify.reminder defaults and Japanese validati
   assert.deepEqual(def.notify, {
     owner: 'email',
     customer: { line: true, email: true },
-    reminder: { enabled: true, daysBefore: 1, time: '19:00' }
+    reminder: { enabled: true, daysBefore: 1, time: '19:00', sameDayTime: null }
   });
+  assert.equal(normalizeConfig({ ...sample, notify: { reminder: { sameDayTime: '08:00' } } }).notify.reminder.sameDayTime, '08:00');
+  assert.throws(() => normalizeConfig({ ...sample, notify: { reminder: { sameDayTime: '8時' } } }), /notify\.reminder\.sameDayTime/);
   const ok = normalizeConfig({ ...sample, notify: { owner: 'none', customer: { line: false, email: true }, reminder: { enabled: true, daysBefore: 0, time: '09:30' } } });
   assert.equal(ok.notify.reminder.daysBefore, 0);
   assert.equal(ok.notify.reminder.time, '09:30');

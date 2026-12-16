@@ -209,50 +209,56 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
 
     // Claim each reminder right before sending it: if this run stops partway (instance stopped, timeout),
     // the reminders not yet attempted stay unclaimed and the next run sends them.
+    // Two kinds: the usual one (dayBefore) and the same-day one for customers whose カルテ asks for it (sameDay).
     const reminded = [], failed = [];
-    let dueIds = [];
-    try {
-      dueIds = await svc.listDueReminders();
-    } catch (err) {
-      logScheduledError('リマインド', err);
-      errors.push({ step: 'reminder', message: String(err?.message || err) });
-    }
-    for (const id of dueIds) {
+    for (const kind of ['dayBefore', 'sameDay']) {
+      const field = kind === 'sameDay' ? 'sameDayReminder' : 'reminder';
+      const kindOpt = kind === 'sameDay' ? { reminderKind: 'sameDay' } : {};
+      let dueIds = [];
       try {
-        const r = await svc.claimReminder(id);
-        if (!r) continue;
-        const retryKey = crypto.randomUUID();
-        let res;
-        try {
-          res = await customerNotifier.sendReminder(r, { retryKey });
-        } catch (sendErr) {
-          res = { sent: false, channel: await customerNotifier.channelFor(r), error: sendErr?.message || 'send_failed' };
-        }
-        if (res.sent) {
-          await svc.recordReminderResult(r.id, { forKey: r.reminder.for, sent: true });
-          reminded.push(r.id);
-        } else if (res.error) {
-          log.error('リマインド送信に失敗しました:', res.error);
-          await svc.recordReminderResult(r.id, { forKey: r.reminder.for, sent: false, error: res.error });
-          await notifQueue.recordFailure({
-            id: retryKey, reservation: r, target: 'customer', type: 'reminder',
-            channel: res.channel, error: res.error, actorKind: 'system', reminderFor: r.reminder.for
-          });
-          failed.push(r.id);
-        } else if (res.noDestination) {
-          await svc.recordReminderResult(r.id, { forKey: r.reminder.for, skipped: true });
-          if (notifQueue && (r.source === 'customer' || res.reason === 'line_not_friend')) {
-            await notifQueue.recordNoDestination({
-              reservation: r, type: 'reminder', actorKind: 'system',
-              reason: res.reason || null, reminderFor: r.reminder.for
-            });
-          }
-        } else {
-          await svc.recordReminderResult(r.id, { forKey: r.reminder.for, skipped: true });
-        }
+        dueIds = await svc.listDueReminders({ kind });
       } catch (err) {
-        logScheduledError('リマインド', err, id);
-        errors.push({ step: 'reminder', id, message: String(err?.message || err) });
+        logScheduledError('リマインド', err);
+        errors.push({ step: 'reminder', message: String(err?.message || err) });
+      }
+      for (const id of dueIds) {
+        try {
+          const r = await svc.claimReminder(id, { kind });
+          if (!r) continue;
+          const forKey = r[field].for;
+          const retryKey = crypto.randomUUID();
+          let res;
+          try {
+            res = await customerNotifier.sendReminder(r, { retryKey, sameDay: kind === 'sameDay' });
+          } catch (sendErr) {
+            res = { sent: false, channel: await customerNotifier.channelFor(r), error: sendErr?.message || 'send_failed' };
+          }
+          if (res.sent) {
+            await svc.recordReminderResult(r.id, { forKey, sent: true, kind });
+            reminded.push(r.id);
+          } else if (res.error) {
+            log.error('リマインド送信に失敗しました:', res.error);
+            await svc.recordReminderResult(r.id, { forKey, sent: false, error: res.error, kind });
+            await notifQueue.recordFailure({
+              id: retryKey, reservation: r, target: 'customer', type: 'reminder',
+              channel: res.channel, error: res.error, actorKind: 'system', reminderFor: forKey, ...kindOpt
+            });
+            failed.push(r.id);
+          } else if (res.noDestination) {
+            await svc.recordReminderResult(r.id, { forKey, skipped: true, kind });
+            if (notifQueue && (r.source === 'customer' || res.reason === 'line_not_friend')) {
+              await notifQueue.recordNoDestination({
+                reservation: r, type: 'reminder', actorKind: 'system',
+                reason: res.reason || null, reminderFor: forKey, ...kindOpt
+              });
+            }
+          } else {
+            await svc.recordReminderResult(r.id, { forKey, skipped: true, kind });
+          }
+        } catch (err) {
+          logScheduledError('リマインド', err, id);
+          errors.push({ step: 'reminder', id, message: String(err?.message || err) });
+        }
       }
     }
 
