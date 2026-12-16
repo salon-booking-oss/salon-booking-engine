@@ -3006,7 +3006,7 @@
           const modeSel = document.createElement('select');
           modeSel.append(new Option('合計から割り引く（円）', 'discount'), new Option('セット価格にする（円）', 'price'));
           modeSel.value = editing && editing.priceYen != null ? 'price' : 'discount';
-          const amtIn = document.createElement('input'); amtIn.type = 'number'; amtIn.min = '1'; amtIn.step = '1'; amtIn.inputMode = 'numeric';
+          const amtIn = document.createElement('input'); amtIn.type = 'text'; amtIn.inputMode = 'numeric'; amtIn.maxLength = 7; amtIn.placeholder = '例：300';
           amtIn.value = editing ? String(editing.priceYen != null ? editing.priceYen : editing.discountYen) : '';
           const onlineLb = el('label', 'settings-check'); const onlineCb = document.createElement('input'); onlineCb.type = 'checkbox';
           onlineCb.checked = editing ? editing.online !== false : true;
@@ -3015,7 +3015,7 @@
           function draft() {
             const base = editing ? cloneCoupon(editing) : { id: 'cp-' + Date.now().toString(36) };
             delete base.priceYen; delete base.discountYen;
-            const amount = Number(amtIn.value);
+            const amount = Number(String(amtIn.value).normalize('NFKC').replace(/[,円\s]/g, ''));
             return { ...base, name: nameIn.value.trim(), description: descIn.value.trim(), menuIds: rawMenus.map(m => m.id).filter(id => picks.has(id)),
               ...(modeSel.value === 'price' ? { priceYen: amount } : { discountYen: amount }), online: onlineCb.checked };
           }
