@@ -363,6 +363,7 @@
 <script src="admin-time.js"></script>
 <script src="admin-layout.js"></script>
 <script src="admin-menu.js"></script>
+<script src="admin-settings-id.js"></script>
 <script>
 'use strict';
 (function () {
@@ -3863,10 +3864,6 @@
           container.textContent = '';
           const editing = existingIndex >= 0 ? list[existingIndex] : null;
           const ed = el('div', 'k-visit-editor');
-          const idIn = document.createElement('input');
-          idIn.type = 'text'; idIn.maxLength = 40;
-          idIn.value = editing ? editing.id : ('faq-' + (list.length + 1));
-          idIn.placeholder = '例：parking（英数字・ハイフン・_）';
           const qIn = document.createElement('input');
           qIn.type = 'text'; qIn.maxLength = 100;
           qIn.value = editing ? editing.question : '';
@@ -3880,7 +3877,6 @@
           kIn.value = editing ? (editing.keywords || []).join('、') : '';
           kIn.placeholder = '例：駐車場、車、パーキング（読点・カンマ区切り）';
 
-          const l0 = el('label', null, 'ID（英数字・ハイフン・_）'); l0.append(idIn);
           const l1 = el('label', null, '質問文（100文字以内・必須）'); l1.append(qIn);
           const l2 = el('label', null, '回答文（1,000文字以内・必須）'); l2.append(aIn);
           const l3 = el('label', null, 'キーワード（任意・1件だけ一致するとAIを使わず即回答）'); l3.append(kIn);
@@ -3890,7 +3886,7 @@
           cancelBtn.onclick = () => { container.textContent = ''; };
           saveBtn.onclick = async () => {
             const item = {
-              id: idIn.value.trim(),
+              id: editing ? editing.id : AdminSettingsId.generateFaqId(list.map(f => f.id)),
               question: qIn.value.trim(),
               answer: aIn.value.trim(),
               keywords: parseKeywords(kIn.value)
@@ -3906,7 +3902,7 @@
             }
           };
           row.append(saveBtn, cancelBtn);
-          ed.append(l0, l1, l2, l3, row);
+          ed.append(l1, l2, l3, row);
           container.append(ed);
         }
 
@@ -3916,7 +3912,7 @@
           for (let idx = 0; idx < list.length; idx++) {
             const f = list[idx];
             const card = el('div', 'settings-sched-card');
-            card.append(el('strong', null, `${f.question}（${f.id}）`));
+            card.append(el('strong', null, f.question));
             const ansEl = el('div', 'note', f.answer);
             ansEl.style.whiteSpace = 'pre-line';
             card.append(ansEl);
@@ -3970,25 +3966,19 @@
       function renderCancelReasonsTab() {
         const list = Array.isArray(settingsData.effective.booking.cancelReasons) ? settingsData.effective.booking.cancelReasons : [];
         const REQUIRED = new Set(['customer_request', 'store']);
+        const custReqLabel = list.find(x => x.id === 'customer_request')?.label || 'お客様のご都合';
+        const storeLabel = list.find(x => x.id === 'store')?.label || '店舗都合';
 
         const gList = el('div', 'settings-group');
         gList.append(
           el('h3', null, `取消理由・お客様への文面（${list.length} / 10件）`),
-          el('p', 'note', '店主が予約を取り消すときに選ぶ理由と、お客様へ送る通知の見出し文面を設定できます。customer_request と store は削除できませんが、文面や通知の有無は変更できます。')
+          el('p', 'note', `店主が予約を取り消すときに選ぶ理由と、お客様へ送る通知の見出し文面を設定できます。「${custReqLabel}」と「${storeLabel}」は削除できませんが、文面や通知の有無は変更できます。`)
         );
 
         function openReasonForm(container, existingIndex) {
           container.textContent = '';
           const editing = existingIndex >= 0 ? list[existingIndex] : null;
-          const isRequired = !!(editing && REQUIRED.has(editing.id));
           const ed = el('div', 'k-visit-editor');
-
-          const idIn = document.createElement('input');
-          idIn.type = 'text';
-          idIn.maxLength = 30;
-          idIn.value = editing ? editing.id : '';
-          idIn.placeholder = '例：weather（英小文字・数字・_、1〜30文字）';
-          if (isRequired) idIn.disabled = true;
 
           const labelIn = document.createElement('input');
           labelIn.type = 'text';
@@ -4012,7 +4002,6 @@
           notifyCb.addEventListener('change', syncMsg);
           syncMsg();
 
-          const l0 = el('label', null, '理由ID（英小文字・数字・_、1〜30文字）'); l0.append(idIn);
           const l1 = el('label', null, '表示名（40文字以内・必須）'); l1.append(labelIn);
           const l2 = el('label', null, 'お客様への文面（200文字以内・改行可）'); l2.append(msgIn);
 
@@ -4022,7 +4011,7 @@
           cancelBtn.onclick = () => { container.textContent = ''; };
           saveBtn.onclick = async () => {
             const item = {
-              id: isRequired ? editing.id : idIn.value.trim(),
+              id: editing ? editing.id : AdminSettingsId.generateCancelReasonId(list.map(x => x.id)),
               label: labelIn.value.trim(),
               notifyCustomer: notifyCb.checked,
               customerMessage: msgIn.value
@@ -4043,7 +4032,7 @@
             }
           };
           row.append(saveBtn, cancelBtn);
-          ed.append(l0, l1, notifyLb, l2, row);
+          ed.append(l1, notifyLb, l2, row);
           container.append(ed);
         }
 
@@ -4051,7 +4040,7 @@
           const item = list[idx];
           const card = el('div', 'settings-sched-card');
           const titleLine = el('div');
-          titleLine.append(el('strong', null, `${item.label}（${item.id}）`));
+          titleLine.append(el('strong', null, item.label));
           if (REQUIRED.has(item.id)) titleLine.append(el('span', 'settings-badge', '必須'));
           card.append(titleLine);
           card.append(el('div', 'note', item.notifyCustomer ? 'お客様への通知：する' : 'お客様への通知：しない'));

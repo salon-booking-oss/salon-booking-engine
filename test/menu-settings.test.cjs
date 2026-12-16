@@ -19,6 +19,7 @@ const vm = require('node:vm');
 const AdminTime = require('../examples/line-booking/public/admin-time.js');
 const AdminLayout = require('../examples/line-booking/public/admin-layout.js');
 const AdminMenu = require('../examples/line-booking/public/admin-menu.js');
+const AdminSettingsId = require('../examples/line-booking/public/admin-settings-id.js');
 const { normalizeConfig, applyConfigOverrides, createBookingService, createMemoryStore } = require('../src/index.cjs');
 const { createReception, BUTTONS } = require('../src/ai/reception.cjs');
 const { createApp } = require('../examples/line-booking/server.cjs');
@@ -638,7 +639,7 @@ async function bootAdminAgainstServer(server, { width = 1180 } = {}) {
     location: { hash: '' },
     sessionStorage: { getItem: k => storageMap.get(k) ?? null, setItem: (k, v) => storageMap.set(k, String(v)), removeItem: k => storageMap.delete(k) },
     fetch: liveFetch,
-    AdminTime, AdminLayout, AdminMenu,
+    AdminTime, AdminLayout, AdminMenu, AdminSettingsId,
     setTimeout, clearTimeout
   };
   sandbox.globalThis = sandbox;

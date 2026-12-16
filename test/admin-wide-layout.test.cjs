@@ -13,6 +13,8 @@ const vm = require('node:vm');
 const AdminTime = require('../examples/line-booking/public/admin-time.js');
 const AdminLayout = require('../examples/line-booking/public/admin-layout.js');
 const AdminMenu = require('../examples/line-booking/public/admin-menu.js');
+const AdminSettingsId = require('../examples/line-booking/public/admin-settings-id.js');
+const { normalizeCancelReasons, normalizeFaq } = require('../src/config.cjs');
 const { createApp } = require('../examples/line-booking/server.cjs');
 const sample = require('../examples/sample-salon/config.json');
 
@@ -243,6 +245,7 @@ async function bootAdmin({
   openNotifications = [],
   customers = null,
   days = null,
+  settingsPayload = null,
   hash = ''
 } = {}) {
   let viewportWidth = width;
@@ -372,7 +375,16 @@ async function bootAdmin({
       return { ok: true, status: 200, json: async () => [{ id: 's1', label: 'iPad Safari', current: true, createdAt: '2026-12-08T00:00:00Z', lastUsedAt: '2026-12-08T01:00:00Z' }] };
     }
     if (url === '/api/admin/settings') {
-      return { ok: true, status: 200, json: async () => defaultSettingsPayload() };
+      const basePayload = settingsPayload ? JSON.parse(JSON.stringify(settingsPayload)) : defaultSettingsPayload();
+      if (opts && opts.method === 'POST') {
+        const body = JSON.parse(opts.body || '{}');
+        const nextPayload = JSON.parse(JSON.stringify(basePayload));
+        nextPayload.revision = (basePayload.revision || 1) + 1;
+        if (body.patch?.booking?.cancelReasons) nextPayload.effective.booking.cancelReasons = body.patch.booking.cancelReasons;
+        if (body.patch?.faq) nextPayload.effective.faq = body.patch.faq;
+        return { ok: true, status: 200, json: async () => ({ ok: true, revision: nextPayload.revision, settings: nextPayload }) };
+      }
+      return { ok: true, status: 200, json: async () => basePayload };
     }
     if (url.startsWith('/api/admin/customers/')) {
       const cid = decodeURIComponent(url.split('/').pop());
@@ -450,6 +462,7 @@ async function bootAdmin({
     AdminTime,
     AdminLayout,
     AdminMenu,
+    AdminSettingsId,
     setTimeout: (fn, ms) => {
       const id = timers.length + 1;
       timers.push({ id, fn, ms, cleared: false });
@@ -1149,4 +1162,177 @@ test('admin.html special days tab in settings: position, hours shortcut, save/cl
     assert.equal(statusP.textContent, '2026-12-20 の設定を消しました。');
     assert.ok(env.apiCalls.filter(c => c.url.startsWith('/api/admin/business-days')).length > bizBeforeClear);
   }
+});
+
+test('AdminSettingsId: generates valid, non-colliding IDs for cancel reasons (r_*) and FAQ (faq_*) and serves /admin-settings-id.js', async t => {
+  // Format & server validator compatibility
+  const rId = AdminSettingsId.generateCancelReasonId(['customer_request', 'store', 'no_show']);
+  assert.match(rId, /^r_[a-z0-9]{8}$/);
+  assert.doesNotThrow(() => normalizeCancelReasons([
+    { id: 'customer_request', label: 'お客様のご都合', customerMessage: '承りました', notifyCustomer: true },
+    { id: 'store', label: '店舗都合', customerMessage: '申し訳ありません', notifyCustomer: true },
+    { id: rId, label: '台風', customerMessage: '台風のため取消', notifyCustomer: true }
+  ]));
+
+  const fId = AdminSettingsId.generateFaqId(['faq-1', 'parking']);
+  assert.match(fId, /^faq_[a-z0-9]{8}$/);
+  assert.doesNotThrow(() => normalizeFaq([
+    { id: 'faq-1', question: '駐車場は？', answer: 'あります', keywords: [] },
+    { id: fId, question: '支払い方法は？', answer: '現金とカードです', keywords: [] }
+  ]));
+
+  // Collision avoidance (when randomFn collides initially, picks next non-colliding)
+  const seq = ['abcd1234', 'abcd1234', 'zyxw9876'];
+  let idx = 0;
+  assert.equal(AdminSettingsId.generateCancelReasonId(['r_abcd1234'], () => seq[idx++]), 'r_zyxw9876');
+  idx = 0;
+  assert.equal(AdminSettingsId.generateFaqId(['faq_abcd1234'], () => seq[idx++]), 'faq_zyxw9876');
+
+  // Exhausted randomFn collisions still fall back to a unique valid ID
+  const forcedR = AdminSettingsId.generateCancelReasonId(['r_aaaaaaaa'], () => 'aaaaaaaa');
+  assert.match(forcedR, /^r_[a-z0-9]{8}$/);
+  assert.notEqual(forcedR, 'r_aaaaaaaa');
+  const forcedF = AdminSettingsId.generateFaqId(['faq_aaaaaaaa'], () => 'aaaaaaaa');
+  assert.match(forcedF, /^faq_[a-z0-9]{8}$/);
+  assert.notEqual(forcedF, 'faq_aaaaaaaa');
+
+  // Static safety & HTTP serving
+  const idJsPath = path.join(__dirname, '../examples/line-booking/public/admin-settings-id.js');
+  const idJs = fs.readFileSync(idJsPath, 'utf8');
+  assert.doesNotMatch(idJs, /\binnerHTML\b/);
+  assert.doesNotMatch(idJs, /\b(window\.)?(confirm|alert)\s*\(/);
+  assert.ok(ADMIN_HTML.includes('<script src="admin-settings-id.js"></script>'));
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'salon-setid-'));
+  const cfgPath = path.join(dir, 'config.json');
+  fs.writeFileSync(cfgPath, JSON.stringify(sample));
+  const app = createApp({
+    env: { CANCEL_SECRET: 'c'.repeat(40), ADMIN_TOKEN: 'admin-token-0123456789', SALON_CONFIG: cfgPath },
+    log: { error() {}, warn() {} }
+  });
+  await new Promise(r => app.server.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise(r => app.server.close(r)));
+  const res = await fetch(`http://127.0.0.1:${app.server.address().port}/admin-settings-id.js`);
+  assert.equal(res.status, 200);
+  assert.equal(await res.text(), idJs);
+});
+
+test('admin.html settings UI hides internal IDs in cancel reasons, FAQ, and Current tab, and auto-generates IDs on add while preserving IDs on edit', async () => {
+  // Static checks: no ID input labels or (${item.id}) / (${f.id}) interpolation
+  assert.doesNotMatch(ADMIN_HTML, /理由ID（/);
+  assert.doesNotMatch(ADMIN_HTML, /ID（英数字・ハイフン・_）/);
+  assert.doesNotMatch(ADMIN_HTML, /customer_request と store は削除できません/);
+
+  const payload = defaultSettingsPayload();
+  payload.effective.booking.cancelReasons = [
+    { id: 'customer_request', label: 'お客様ご都合', customerMessage: '承りました', notifyCustomer: true },
+    { id: 'store', label: 'お店都合', customerMessage: '申し訳ありません', notifyCustomer: true },
+    { id: 'no_show', label: '無断キャンセル', customerMessage: '', notifyCustomer: false }
+  ];
+  payload.effective.faq = [
+    { id: 'faq-1', question: '駐車場はありますか？', answer: '2台分あります。', keywords: ['駐車場'] }
+  ];
+
+  const env = await bootAdmin({ width: 1180, settingsPayload: payload });
+  env.navButtons.find(b => b.dataset.section === 'settings').click();
+  await env.flush();
+  const container = env.$('settingsInlineBody');
+  const tabBar = container.findAll(n => n.classList.contains('settings-tabs'))[0];
+  const openTab = label => {
+    const btn = tabBar.childNodes.find(b => b.textContent === label);
+    assert.ok(btn, `tab ${label} should exist`);
+    btn.click();
+  };
+
+  // --- 1) Cancel Reasons tab ---
+  openTab('取消理由・文面');
+  await env.flush();
+  const crText = container.textContent;
+  assert.doesNotMatch(crText, /customer_request/, 'description and cards must not show customer_request');
+  assert.doesNotMatch(crText, /\bstore\b/, 'description and cards must not show store');
+  assert.doesNotMatch(crText, /no_show/, 'cards must not show no_show');
+  assert.match(crText, /「お客様ご都合」と「お店都合」は削除できませんが、文面や通知の有無は変更できます。/, 'description uses live labels');
+  const crTitles = container.findAll(n => n.classList.contains('settings-sched-card')).map(c => c.findAll(x => x.tagName === 'STRONG')[0].textContent);
+  assert.deepEqual(crTitles, ['お客様ご都合', 'お店都合', '無断キャンセル']);
+  const reqBadges = container.findAll(n => n.classList.contains('settings-badge') && n.textContent === '必須');
+  assert.equal(reqBadges.length, 2, 'required badges preserved');
+
+  // Add new cancel reason -> NO ID input; saves with auto-generated r_xxxxxxxx ID
+  const addCrBtn = container.findAll(n => n.tagName === 'BUTTON' && n.textContent === '取消理由を追加')[0];
+  addCrBtn.click();
+  await env.flush();
+  assert.doesNotMatch(container.textContent, /理由ID/);
+  const crEditor = container.findAll(n => n.classList.contains('k-visit-editor'))[0];
+  const crTextInputs = crEditor.findAll(n => n.tagName === 'INPUT' && n.type === 'text');
+  assert.equal(crTextInputs.length, 1, 'only label text input (no ID input)');
+  crTextInputs[0].value = '体調不良';
+  crEditor.findAll(n => n.tagName === 'TEXTAREA')[0].value = 'お大事になさってください。';
+  crEditor.findAll(n => n.tagName === 'BUTTON' && n.textContent === 'この理由を追加')[0].click();
+  await env.flush();
+  const crAddCall = env.apiCalls.filter(c => c.url === '/api/admin/settings' && c.method === 'POST').slice(-1)[0];
+  const addedCrList = JSON.parse(crAddCall.body).patch.booking.cancelReasons;
+  assert.equal(addedCrList.length, 4);
+  assert.match(addedCrList[3].id, /^r_[a-z0-9]{8}$/);
+  assert.equal(addedCrList[3].label, '体調不良');
+
+  // Edit existing cancel reason -> NO ID input; preserves original ID ('customer_request')
+  const firstEditCr = container.findAll(n => n.classList.contains('settings-sched-card'))[0]
+    .findAll(n => n.tagName === 'BUTTON' && n.textContent === '編集')[0];
+  firstEditCr.click();
+  await env.flush();
+  const crEditBox = container.findAll(n => n.classList.contains('k-visit-editor'))[0];
+  assert.equal(crEditBox.findAll(n => n.tagName === 'INPUT' && n.type === 'text').length, 1, 'no ID input when editing');
+  crEditBox.findAll(n => n.tagName === 'INPUT' && n.type === 'text')[0].value = 'お客様のご都合（改）';
+  crEditBox.findAll(n => n.tagName === 'BUTTON' && n.textContent === 'この理由を更新')[0].click();
+  await env.flush();
+  const crEditCall = env.apiCalls.filter(c => c.url === '/api/admin/settings' && c.method === 'POST').slice(-1)[0];
+  assert.equal(JSON.parse(crEditCall.body).patch.booking.cancelReasons[0].id, 'customer_request');
+  assert.equal(JSON.parse(crEditCall.body).patch.booking.cancelReasons[0].label, 'お客様のご都合（改）');
+
+  // --- 2) FAQ tab ---
+  openTab('よくある質問');
+  await env.flush();
+  const faqText = container.textContent;
+  assert.doesNotMatch(faqText, /faq-1/, 'FAQ list must not show internal faq-1 ID');
+  const faqTitles = container.findAll(n => n.classList.contains('settings-sched-card')).map(c => c.findAll(x => x.tagName === 'STRONG')[0].textContent);
+  assert.deepEqual(faqTitles, ['駐車場はありますか？']);
+
+  // Add new FAQ -> NO ID input; saves with auto-generated faq_xxxxxxxx ID
+  const addFaqBtn = container.findAll(n => n.tagName === 'BUTTON' && n.textContent === 'よくある質問を追加')[0];
+  addFaqBtn.click();
+  await env.flush();
+  assert.doesNotMatch(container.textContent, /ID（英数字/);
+  const faqEditor = container.findAll(n => n.classList.contains('k-visit-editor'))[0];
+  const faqInputs = faqEditor.findAll(n => n.tagName === 'INPUT' && n.type === 'text');
+  assert.equal(faqInputs.length, 2, 'only question & keywords text inputs (no ID input)');
+  faqInputs[0].value = 'カードは使えますか？';
+  faqEditor.findAll(n => n.tagName === 'TEXTAREA')[0].value = '各種クレジットカードをご利用いただけます。';
+  faqInputs[1].value = 'カード、クレジット';
+  faqEditor.findAll(n => n.tagName === 'BUTTON' && n.textContent === 'この質問を追加')[0].click();
+  await env.flush();
+  const faqAddCall = env.apiCalls.filter(c => c.url === '/api/admin/settings' && c.method === 'POST').slice(-1)[0];
+  const addedFaqList = JSON.parse(faqAddCall.body).patch.faq;
+  assert.equal(addedFaqList.length, 2);
+  assert.match(addedFaqList[1].id, /^faq_[a-z0-9]{8}$/);
+  assert.equal(addedFaqList[1].question, 'カードは使えますか？');
+
+  // Edit existing FAQ -> NO ID input; preserves original ID ('faq-1')
+  const firstEditFaq = container.findAll(n => n.classList.contains('settings-sched-card'))[0]
+    .findAll(n => n.tagName === 'BUTTON' && n.textContent === '編集')[0];
+  firstEditFaq.click();
+  await env.flush();
+  const faqEditBox = container.findAll(n => n.classList.contains('k-visit-editor'))[0];
+  assert.equal(faqEditBox.findAll(n => n.tagName === 'INPUT' && n.type === 'text').length, 2, 'no ID input when editing FAQ');
+  faqEditBox.findAll(n => n.tagName === 'INPUT' && n.type === 'text')[0].value = '駐車場について';
+  faqEditBox.findAll(n => n.tagName === 'BUTTON' && n.textContent === 'この質問を更新')[0].click();
+  await env.flush();
+  const faqEditCall = env.apiCalls.filter(c => c.url === '/api/admin/settings' && c.method === 'POST').slice(-1)[0];
+  assert.equal(JSON.parse(faqEditCall.body).patch.faq[0].id, 'faq-1');
+  assert.equal(JSON.parse(faqEditCall.body).patch.faq[0].question, '駐車場について');
+
+  // --- 3) Current Settings tab ---
+  openTab('現在の設定値');
+  await env.flush();
+  const curText = container.textContent;
+  assert.doesNotMatch(curText, /customer_request|\bstore\b|no_show|faq-1/);
 });
