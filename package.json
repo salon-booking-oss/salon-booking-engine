@@ -6,6 +6,7 @@
   "main": "src/index.cjs",
   "files": [
     "src",
+    "scripts",
     "examples/sample-salon",
     "examples/line-booking",
     "examples/cloudflare"
