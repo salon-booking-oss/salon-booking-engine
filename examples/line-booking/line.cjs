@@ -20,7 +20,6 @@ function fetchWithTimeout(fetchImpl, url, opts = {}, timeoutMs = DEFAULT_TIMEOUT
       controller.abort();
       reject(timeoutErr);
     }, ms);
-    if (timer.unref) timer.unref();
   });
   const fetchPromise = Promise.resolve().then(() => fetchImpl(url, { ...opts, signal: controller.signal }));
   fetchPromise.catch(() => {});
