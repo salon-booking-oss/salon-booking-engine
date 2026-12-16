@@ -292,6 +292,26 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     if (m.priceFrom && max === m.priceYen) return `${yen(m.priceYen)}〜`;
     return range(m.priceYen, max);
   }
+  // Coupon card price: the regular total of its menus and the price after the coupon, e.g. "¥10,300 → ¥10,000".
+  // A menu priced "〜" or by length keeps the "〜". Falls back to "300円引き" if a menu is not in the list.
+  const yenMark = n => '¥' + n.toLocaleString('ja-JP');
+  function couponPriceText(c) {
+    let lo = 0, hi = 0, from = false;
+    for (const id of c.menuIds) {
+      const m = state.menus.find(x => x.id === id);
+      if (!m) return c.priceYen !== null && c.priceYen !== undefined ? yen(c.priceYen) : `${yen(c.discountYen)}引き`;
+      if (m.variants) {
+        const vs = Object.values(m.variants);
+        lo += Math.min(...vs.map(v => v.priceYen)); hi += Math.max(...vs.map(v => v.priceMaxYen ?? v.priceYen));
+      } else {
+        lo += m.priceYen; hi += m.priceMaxYen ?? m.priceYen;
+        if (m.priceFrom) from = true;
+      }
+    }
+    const after = c.priceYen !== null && c.priceYen !== undefined ? c.priceYen : Math.max(0, lo - c.discountYen);
+    const mark = from || hi > lo ? '〜' : '';
+    return `${yenMark(lo)}${mark} → ${yenMark(after)}${mark}`;
+  }
   function durationText(m) {
     if (m.variants) { const ds = Object.values(m.variants).map(v => v.durationMinutes); const lo = Math.min(...ds), hi = Math.max(...ds); return lo === hi ? `約${lo}分` : `約${lo}〜${hi}分`; }
     return `約${m.durationMinutes}分`;
@@ -303,7 +323,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
       for (const c of state.coupons) {
         const on = state.couponId === c.id;
         const b = el('button', 'menu-card coupon-card'); b.type = 'button'; b.setAttribute('aria-pressed', String(on));
-        const priceMeta = c.priceYen !== null && c.priceYen !== undefined ? yen(c.priceYen) : `${yen(c.discountYen)}引き`;
+        const priceMeta = couponPriceText(c);
         const durMeta = c.durationMinutes ? `　約${c.durationMinutes}分` : '';
         const cond = couponConditionText(c);
         b.append(el('span', 'card-name', c.name), el('span', 'card-meta', `${priceMeta}${durMeta}${cond ? '　' + cond : ''}`));
