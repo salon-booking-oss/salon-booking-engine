@@ -210,6 +210,21 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
   // Same rule as the cancel link: customers can change or cancel until customerCancelMinutesBefore.
   const tooLate = (r, cfg = config) => { const c = T.clockIn(tz, now()); return T.absolute(r.start.date, r.start.time) - T.absolute(c.date, c.time) < (cfg.booking.customerCancelMinutesBefore ?? 0); };
   const yen = t => t.minYen === t.maxYen ? `${t.minYen.toLocaleString('ja-JP')}円` : `${t.minYen.toLocaleString('ja-JP')}〜${t.maxYen.toLocaleString('ja-JP')}円`;
+  const menuPriceStr = m => (m.priceFrom && (m.priceMaxYen === undefined || m.priceMaxYen === m.priceYen))
+    ? `${m.priceYen.toLocaleString('ja-JP')}円〜`
+    : yen({ minYen: m.priceYen, maxYen: m.priceMaxYen ?? m.priceYen });
+  const effectiveMenus = (cfg = config) => {
+    const src = cfg && cfg.menus instanceof Map ? [...cfg.menus.values()] : service.listMenus();
+    return src
+      .filter(m => !m.hidden && m.online !== false)
+      .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || (a.id < b.id ? -1 : 1));
+  };
+  const effectiveCoupons = (cfg = config) => {
+    const src = cfg && cfg.coupons instanceof Map ? [...cfg.coupons.values()] : (service.listCoupons ? service.listCoupons() : []);
+    return src
+      .filter(c => c.online !== false && !(cfg?.menus instanceof Map && c.menuIds.some(mid => cfg.menus.get(mid)?.hidden)))
+      .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || (a.id < b.id ? -1 : 1));
+  };
 
   async function upcomingOf(userId) {
     const c = T.clockIn(tz, now());
@@ -241,10 +256,11 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
   async function runTool(name, input, ctx) {
     switch (name) {
       case 'list_menus': {
-        const menus = service.listMenus().map(m => ({ id: m.id, name: m.name, category: m.category, description: m.description || undefined,
+        const cfg = ctx.effConfig || await effectiveConfig();
+        const menus = effectiveMenus(cfg).map(m => ({ id: m.id, name: m.name, category: m.category, description: m.description || undefined,
           ...(m.variants ? { variants: Object.fromEntries(Object.entries(m.variants).map(([k, v]) => [k, `${v.label} ${yen({ minYen: v.priceYen, maxYen: v.priceMaxYen })} ${v.durationMinutes}分`])) }
-            : { price: yen({ minYen: m.priceYen, maxYen: m.priceMaxYen }), durationMinutes: m.durationMinutes }) }));
-        const coupons = (service.listCoupons ? service.listCoupons() : []).map(c => ({
+            : { price: menuPriceStr(m), durationMinutes: m.durationMinutes }) }));
+        const coupons = effectiveCoupons(cfg).map(c => ({
           id: c.id, name: c.name, description: c.description || undefined, menuIds: c.menuIds,
           ...(c.priceYen !== null ? { price: `${c.priceYen.toLocaleString('ja-JP')}円` } : { discount: `${c.discountYen.toLocaleString('ja-JP')}円引き` }),
           ...(c.durationMinutes ? { durationMinutes: c.durationMinutes } : {}),
@@ -391,8 +407,8 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
         const unavailableMenus = [];
         for (const id of rawIds) {
           const m = cfg.menus.get(id);
-          if (!m || !m.online) {
-            unavailableMenus.push({ id, name: m ? m.name : (oldNameById.get(id) || id), reason: !m ? 'removed' : 'offline' });
+          if (!m || m.hidden || !m.online) {
+            unavailableMenus.push({ id, name: m ? m.name : (oldNameById.get(id) || id), reason: !m ? 'removed' : m.hidden ? 'hidden' : 'offline' });
             continue;
           }
           availableMenuIds.push(id);
@@ -405,7 +421,7 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
         if (last.couponId) {
           const cp = cfg.coupons ? cfg.coupons.get(last.couponId) : null;
           const expired = !!(cp && cp.validUntil && cp.validUntil < c.date);
-          const missingMenu = !!(cp && cp.menuIds.some(mid => !cfg.menus.get(mid) || !cfg.menus.get(mid).online));
+          const missingMenu = !!(cp && cp.menuIds.some(mid => !cfg.menus.get(mid) || cfg.menus.get(mid).hidden || !cfg.menus.get(mid).online));
           if (!cp || !cp.online || expired || missingMenu) {
             unavailableCoupon = {
               id: last.couponId,
@@ -498,7 +514,7 @@ function createReception({ service, store, client, model = DEFAULT_MODEL, effort
       return { text: 'ご質問の内容をそのままメッセージで送ってください。', quickReply: [STOP] };
     }
     if (t === BUTTONS.book) {
-      const names = service.listMenus().map(m => m.name);
+      const names = effectiveMenus(effConfig).map(m => m.name);
       const menus = names.length && names.length <= 12 ? `\nメニュー：${names.join('、')}` : '';
       return { text: `ご予約ですね。ご希望のメニューと日時を送ってください（例：カット 来週の土曜の午後）。${menus}`, quickReply: [STOP] };
     }

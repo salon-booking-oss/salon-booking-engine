@@ -1703,8 +1703,15 @@ function createBookingService({
   }
 
   // ------------------------------------------------------------------ 店舗設定（settings/overrides）
+  function extractMenusList(cfg) {
+    return [...cfg.menus.values()]
+      .sort((a, b) => a.sortOrder - b.sortOrder || (a.id < b.id ? -1 : 1))
+      .map(m => JSON.parse(JSON.stringify(m)));
+  }
+
   function extractEditableSettings(cfg) {
     return {
+      menus: extractMenusList(cfg),
       booking: {
         sameDay: { enabled: cfg.booking.sameDay.enabled, leadMinutes: cfg.booking.sameDay.leadMinutes },
         customerCancelMinutesBefore: cfg.booking.customerCancelMinutesBefore,
@@ -1765,6 +1772,7 @@ function createBookingService({
     }
     if (ov.features && 'aiReception' in ov.features) keys.push('features.aiReception');
     if ('faq' in ov) keys.push('faq');
+    if ('menus' in ov) keys.push('menus');
     if (Array.isArray(ov.businessHoursSchedule) && ov.businessHoursSchedule.length) keys.push('businessHoursSchedule');
     return keys;
   }
@@ -1814,6 +1822,7 @@ function createBookingService({
       if (!pruneObj(out.features)) delete out.features;
     }
     if ('faq' in out && canonical(out.faq) === canonical(config.faq || [])) delete out.faq;
+    if ('menus' in out && canonical(out.menus) === canonical(extractMenusList(config))) delete out.menus;
     if (Array.isArray(out.businessHoursSchedule) && !out.businessHoursSchedule.length) delete out.businessHoursSchedule;
     return out;
   }
@@ -1843,6 +1852,10 @@ function createBookingService({
 
   async function getEffectiveConfig() {
     return resolveEffective(await store.get(OVERRIDES)).effConfig;
+  }
+
+  async function getEffectiveEvaluator() {
+    return resolveEffective(await store.get(OVERRIDES)).effEvaluator;
   }
 
   async function getSettings(actorInput) {
@@ -1908,6 +1921,7 @@ function createBookingService({
         for (const key of resetKeys) {
           if (key === 'businessHoursSchedule') delete nextValues.businessHoursSchedule;
           else if (key === 'faq') delete nextValues.faq;
+          else if (key === 'menus') delete nextValues.menus;
           else if (key === 'features.aiReception' && nextValues.features) delete nextValues.features.aiReception;
           else if (key === 'notify.owner' && nextValues.notify) delete nextValues.notify.owner;
           else if (key === 'notify.customer' && nextValues.notify) delete nextValues.notify.customer;
@@ -1975,7 +1989,7 @@ function createBookingService({
           }
         }
 
-        const validatedPatch = normalizeOverrides(cleanPatch);
+        const validatedPatch = normalizeOverrides(cleanPatch, { slotMinutes: config.booking.slotMinutes });
         if (validatedPatch.booking) {
           nextValues.booking = nextValues.booking || {};
           if (validatedPatch.booking.sameDay) nextValues.booking.sameDay = { ...(nextValues.booking.sameDay || {}), ...validatedPatch.booking.sameDay };
@@ -2000,6 +2014,9 @@ function createBookingService({
         if (validatedPatch.faq !== undefined) {
           nextValues.faq = validatedPatch.faq;
         }
+        if (validatedPatch.menus !== undefined) {
+          nextValues.menus = validatedPatch.menus;
+        }
       }
 
       // Check AI availability if AI reception is being enabled
@@ -2008,7 +2025,7 @@ function createBookingService({
         return { ok: false, code: 'ai_not_available', message: aiAvailability.reason || '必要な環境変数が設定されていないためAI受付をONにできません。' };
       }
 
-      nextValues = pruneMatchingDefaults(normalizeOverrides(nextValues));
+      nextValues = pruneMatchingDefaults(normalizeOverrides(nextValues, { slotMinutes: config.booking.slotMinutes }));
       // Run full normalizeConfig validation on the merged result before committing.
       applyConfigOverrides(rawConfig, nextValues);
 
@@ -2021,7 +2038,7 @@ function createBookingService({
   return Object.freeze({ config, evaluator, listMenus: evaluator.listMenus, listCoupons: evaluator.listCoupons, create, reschedule, cancel, approve, reject,
     autoConfirmDue, claimDueReminders, listDueReminders, claimReminder, recordReminderResult, cancelTokenFor: tokenFor,
     availability, getReservation, listReservations, listBusinessDays, setSpecialDay,
-    getEffectiveConfig, getSettings, previewBusinessHoursChange, updateSettings,
+    getEffectiveConfig, getEffectiveEvaluator, getSettings, previewBusinessHoursChange, updateSettings,
     getLineLink, unlinkLine, listLineReservations,
     searchCustomers, createCustomer, getCustomer, addCustomerNote, setCustomerProfileNote, setCustomerVisitRecord, mergeCustomers, deleteCustomer,
     searchReservationsForDeletion, previewCustomerDeletion, deleteCustomerData });

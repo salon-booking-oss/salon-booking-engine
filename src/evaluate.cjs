@@ -45,7 +45,8 @@ function createEvaluator(config) {
     for (const id of menuIds) {
       const m = menus.get(id);
       if (!m) { result.reasons.push({ code: 'unknown_menu', menuIds: [id] }); continue; }
-      if (!store && !m.online) result.reasons.push({ code: 'menu_not_bookable_online', menuIds: [id] });
+      if (!store && m.hidden) result.reasons.push({ code: 'menu_hidden', menuIds: [id] });
+      else if (!store && !m.online) result.reasons.push({ code: 'menu_not_bookable_online', menuIds: [id] });
     }
     if (result.reasons.length) return null;
 
@@ -65,7 +66,12 @@ function createEvaluator(config) {
         if (!picked) { result.reasons.push({ code: 'unknown_variant', menuIds: [id] }); continue; }
         items.push({ menuId: id, name: m.name, variant: key, variantLabel: picked.label, priceYen: picked.priceYen, priceMaxYen: picked.priceMaxYen, durationMinutes: picked.durationMinutes });
       } else {
-        items.push({ menuId: id, name: m.name, variant: null, variantLabel: null, priceYen: m.priceYen, priceMaxYen: m.priceMaxYen, durationMinutes: m.durationMinutes });
+        items.push({
+          menuId: id, name: m.name, variant: null, variantLabel: null,
+          priceYen: m.priceYen, priceMaxYen: m.priceMaxYen,
+          ...(m.priceFrom ? { priceFrom: true } : {}),
+          durationMinutes: m.durationMinutes
+        });
       }
     }
     return { effective, items };
@@ -274,13 +280,16 @@ function createEvaluator(config) {
     return out;
   }
 
-  function listMenus({ includeOffline = false } = {}) {
-    return [...menus.values()].filter(m => includeOffline || m.online).sort((a, b) => a.sortOrder - b.sortOrder)
+  function listMenus({ includeOffline = false, includeHidden = false } = {}) {
+    return [...menus.values()]
+      .filter(m => (includeHidden || !m.hidden) && (includeOffline || m.online))
+      .sort((a, b) => a.sortOrder - b.sortOrder || (a.id < b.id ? -1 : 1))
       .map(m => JSON.parse(JSON.stringify(m)));
   }
 
-  function listCoupons({ includeOffline = false } = {}) {
-    return [...coupons.values()].filter(c => includeOffline || c.online)
+  function listCoupons({ includeOffline = false, includeHidden = false } = {}) {
+    return [...coupons.values()]
+      .filter(c => (includeOffline || c.online) && (includeHidden || !c.menuIds.some(mid => menus.get(mid)?.hidden)))
       .sort((a, b) => a.sortOrder - b.sortOrder || (a.id < b.id ? -1 : 1))
       .map(c => JSON.parse(JSON.stringify(c)));
   }

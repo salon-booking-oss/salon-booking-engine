@@ -180,6 +180,15 @@
   .settings-ok { color: #123f24; background: #e3f5ea; border: 1px solid #b7e2c7; border-radius: 6px; padding: 8px 10px; margin: 8px 0; font-size: .88rem; }
   .settings-hint-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; padding-top: 10px; border-top: 1px solid #eee; font-size: .84rem; color: #555; }
   .settings-hint-row button { font-size: .82rem; padding: 5px 10px; }
+  .btn-reorder { min-width: 44px; min-height: 44px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; font-size: 1rem; font-weight: 700; }
+  .btn-reorder:disabled { opacity: .38; cursor: not-allowed; }
+  .menu-cat-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 12px 0 6px; padding-bottom: 4px; border-bottom: 1px solid #e2e2dd; }
+  .menu-cat-head:first-of-type { margin-top: 4px; }
+  .menu-cat-actions, .menu-item-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+  .menu-cat-actions { margin-top: 0; }
+  .menu-quick-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .menu-quick-row input { flex: 1 1 220px; min-width: 0; font-size: 16px; }
+  .menu-quick-preview { margin-top: 6px; font-size: .88rem; }
   .session-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid #eee; }
   .session-item:last-child { border-bottom: 0; }
   .session-info { min-width: 0; }
@@ -346,6 +355,7 @@
 
 <script src="admin-time.js"></script>
 <script src="admin-layout.js"></script>
+<script src="admin-menu.js"></script>
 <script>
 'use strict';
 (function () {
@@ -386,6 +396,7 @@
     anchorDate: isoLocal(new Date()),
     features: { karte: false },
     menus: [],
+    allMenus: [],
     coupons: [],
     days: {},
     reservations: [],
@@ -446,7 +457,7 @@
     }
   }
 
-  function setActiveSection(section, { save = true, settingsTab = 'rules' } = {}) {
+  function setActiveSection(section, { save = true, settingsTab = 'menus' } = {}) {
     const wide = isWideViewport();
     const karteOn = !!state.features.karte;
     const next = AdminLayout.resolveActiveSection(section, { karteEnabled: karteOn, isWide: wide });
@@ -645,6 +656,7 @@
     state.timeZone = biz.timeZone || 'Asia/Tokyo';
     state.salonName = biz.salonName || '';
     state.menus = biz.menus || [];
+    state.allMenus = biz.allMenus || state.menus;
     state.coupons = biz.coupons || [];
     state.cancelReasons = Array.isArray(biz.cancelReasons) && biz.cancelReasons.length ? biz.cancelReasons : [
       { id: 'customer_request', label: 'お客様のご都合', customerMessage: 'ご予約のキャンセルを承りました。', notifyCustomer: true },
@@ -707,7 +719,7 @@
     renderSessions();
 
     if (isWideViewport() && state.activeSection === 'settings' && !$('settingsInlineBody').childNodes.length) {
-      openSettingsInline('rules');
+      openSettingsInline('menus');
     }
 
     const shouldAutoScroll = autoScroll || !state.scrolledOnce || !state.calendarRenderedVisible;
@@ -1251,7 +1263,10 @@
     const variants = { ...(initialVariants || {}) };
     const controls = [];
     const notify = () => { if (onChange) onChange(); };
-    for (const m of state.menus) {
+    const visibleIds = new Set(state.menus.map(m => m.id));
+    const extraSelectedHidden = (state.allMenus || []).filter(m => !visibleIds.has(m.id) && selectedSet.has(m.id));
+    const list = [...state.menus, ...extraSelectedHidden];
+    for (const m of list) {
       const wrap = el('div', 'menu-opt');
       const lb = document.createElement('label');
       const cb = document.createElement('input');
@@ -1260,8 +1275,9 @@
       cb.checked = selectedSet.has(m.id);
       const priceStr = m.variants
         ? ''
-        : `（${m.priceYen.toLocaleString('ja-JP')}${m.priceMaxYen > m.priceYen ? '〜' + m.priceMaxYen.toLocaleString('ja-JP') : ''}円 / ${m.durationMinutes}分）`;
-      lb.append(cb, document.createTextNode(m.name + (m.online === false ? '［店頭のみ］' : '') + priceStr));
+        : `（${AdminMenu.formatMenuPrice(m)} / ${m.durationMinutes}分）`;
+      const flags = (m.hidden ? '［非表示］' : '') + (m.online === false ? '［店頭のみ］' : '');
+      lb.append(cb, document.createTextNode(m.name + flags + priceStr));
       wrap.append(lb);
       let varSel = null;
       if (m.variants) {
@@ -1319,14 +1335,15 @@
   }
 
   function estimateDurationWithCoupon(menuIds, variants, couponId) {
+    const srcMenus = state.allMenus && state.allMenus.length ? state.allMenus : state.menus;
     const c = couponById(couponId);
     if (c && c.durationMinutes) {
       const extraIds = (menuIds || []).filter(id => !c.menuIds.includes(id));
       if (!extraIds.length) return c.durationMinutes;
-      const extraDur = AdminTime.estimateMenuDuration(state.menus, extraIds, variants);
+      const extraDur = AdminTime.estimateMenuDuration(srcMenus, extraIds, variants);
       return extraDur !== null ? c.durationMinutes + extraDur : null;
     }
-    return AdminTime.estimateMenuDuration(state.menus, menuIds, variants);
+    return AdminTime.estimateMenuDuration(srcMenus, menuIds, variants);
   }
 
   function buildCouponSelect(initialCouponId = '', { onChange } = {}) {
@@ -2800,7 +2817,7 @@
     return parts.join(' / ');
   }
 
-  function renderSettingsContent(container, initialSettingsData, { initialTab = 'rules', onUnauthorized = null } = {}) {
+  function renderSettingsContent(container, initialSettingsData, { initialTab = 'menus', onUnauthorized = null } = {}) {
     container.textContent = '';
     let settingsData = initialSettingsData;
     let activeTab = initialTab;
@@ -2808,6 +2825,7 @@
 
       const tabBar = el('div', 'settings-tabs');
       const tabDefs = [
+        ['menus', 'メニュー'],
         ['rules', '受付ルール'],
         ['hours', '定休日・営業時間'],
         ['specialDays', '臨時休業・臨時営業'],
@@ -2849,13 +2867,470 @@
           if (Array.isArray(settingsData?.effective?.booking?.cancelReasons)) {
             state.cancelReasons = settingsData.effective.booking.cancelReasons;
           }
+          if (Array.isArray(settingsData?.effective?.menus)) {
+            state.allMenus = settingsData.effective.menus;
+            state.menus = settingsData.effective.menus.filter(m => !m.hidden);
+          }
           statusBox.append(el('p', 'settings-ok', okMessage));
           renderTab();
           loadCalendar().catch(() => {});
           return true;
         } catch (err) {
-          statusBox.append(el('p', 'error', err.message));
+          if (err.unauthorized && onUnauthorized) onUnauthorized();
+          else statusBox.append(el('p', 'error', err.message));
           return false;
+        }
+      }
+
+      function renderMenusTab() {
+        const slot = settingsData.slotMinutes || state.slotMinutes || 10;
+        const rawMenus = Array.isArray(settingsData.effective.menus) ? settingsData.effective.menus : [];
+        const { groups, hidden } = AdminMenu.groupVisibleMenus(rawMenus);
+        const visibleCount = groups.reduce((s, g) => s + g.items.length, 0);
+        const reorderButtons = [];
+        let savingOrder = false;
+
+        function setReorderBusy(busy) {
+          savingOrder = busy;
+          for (const entry of reorderButtons) {
+            entry.btn.disabled = busy || entry.baseDisabled;
+          }
+        }
+
+        function cloneMenuForSave(m) {
+          const base = {
+            id: m.id,
+            name: m.name,
+            category: m.category || '',
+            description: m.description || '',
+            online: m.online !== false,
+            hidden: m.hidden === true,
+            sortOrder: m.sortOrder
+          };
+          if (m.variants) {
+            base.variants = JSON.parse(JSON.stringify(m.variants));
+          } else {
+            base.priceYen = m.priceYen;
+            base.priceMaxYen = m.priceMaxYen ?? m.priceYen;
+            base.priceFrom = m.priceFrom === true && base.priceMaxYen === base.priceYen;
+            base.durationMinutes = m.durationMinutes;
+          }
+          return base;
+        }
+
+        // ---- かんたん追加 ----
+        const gQuick = el('div', 'settings-group');
+        gQuick.append(el('h3', null, 'かんたん追加'));
+        const quickRow = el('div', 'menu-quick-row');
+        const quickIn = document.createElement('input');
+        quickIn.type = 'text';
+        quickIn.placeholder = 'カット 60分 4500円';
+        quickIn.setAttribute('aria-label', 'かんたん追加（例：カット 60分 4500円）');
+        const quickAddBtn = el('button', 'btn-primary', '追加');
+        quickAddBtn.type = 'button';
+        quickAddBtn.disabled = true;
+        quickRow.append(quickIn, quickAddBtn);
+        const quickPreview = el('div', 'menu-quick-preview');
+        const quickHintDefault = '『名前 時間 料金』の順で入力できます（例：カット 60分 4500円／縮毛矯正 180分 15000円〜）';
+        quickPreview.append(el('span', 'note', quickHintDefault));
+        gQuick.append(quickRow, quickPreview);
+
+        let lastParsed = null;
+        function updateQuickPreview() {
+          quickPreview.textContent = '';
+          const val = quickIn.value.trim();
+          if (!val) {
+            lastParsed = null;
+            quickAddBtn.disabled = true;
+            quickPreview.append(el('span', 'note', quickHintDefault));
+            return;
+          }
+          const parsed = AdminMenu.parseQuickMenuInput(val, { slotMinutes: slot });
+          if (parsed.ok) {
+            lastParsed = parsed;
+            quickAddBtn.disabled = false;
+            const priceLabel = parsed.priceYen.toLocaleString('ja-JP') + '円' + (parsed.priceFrom ? '〜' : '');
+            quickPreview.append(el('span', null, `${parsed.name}／${parsed.durationMinutes}分／${priceLabel} で追加します`));
+          } else {
+            lastParsed = null;
+            quickAddBtn.disabled = true;
+            quickPreview.append(el('span', 'error', parsed.error));
+          }
+        }
+        quickIn.addEventListener('input', updateQuickPreview);
+        quickIn.addEventListener('keydown', ev => {
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            if (lastParsed && !quickAddBtn.disabled) quickAddBtn.click();
+          }
+        });
+        quickAddBtn.onclick = async () => {
+          updateQuickPreview();
+          if (!lastParsed) return;
+          if (rawMenus.length >= 100) {
+            statusBox.textContent = '';
+            statusBox.append(el('p', 'error', 'メニューは最大100件までです。'));
+            return;
+          }
+          const newId = AdminMenu.generateMenuId(rawMenus.map(m => m.id));
+          const newMenu = {
+            id: newId,
+            name: lastParsed.name,
+            category: '',
+            description: '',
+            priceYen: lastParsed.priceYen,
+            priceMaxYen: lastParsed.priceYen,
+            priceFrom: lastParsed.priceFrom,
+            durationMinutes: lastParsed.durationMinutes,
+            online: true,
+            hidden: false,
+            sortOrder: visibleCount + 1
+          };
+          const next = AdminMenu.normalizeSortOrders([...rawMenus.map(cloneMenuForSave), newMenu]);
+          quickAddBtn.disabled = true;
+          try {
+            await saveSettings({ patch: { menus: next } }, `「${newMenu.name}」を追加しました。`);
+          } finally {
+            quickAddBtn.disabled = !lastParsed;
+          }
+        };
+
+        // ---- 今のメニュー一覧（カテゴリごと、並び順どおり） ----
+        const gList = el('div', 'settings-group');
+        gList.append(el('h3', null, `メニュー一覧（${visibleCount}件）`));
+
+        for (let gIdx = 0; gIdx < groups.length; gIdx++) {
+          const group = groups[gIdx];
+          const catLabel = group.category || 'カテゴリなし';
+          const catHead = el('div', 'menu-cat-head');
+          catHead.append(el('strong', null, catLabel));
+          const catActions = el('div', 'menu-cat-actions');
+
+          const catUpBtn = el('button', 'btn-reorder', '↑');
+          catUpBtn.type = 'button';
+          catUpBtn.setAttribute('aria-label', `${catLabel}カテゴリを上に移動`);
+          const catUpBaseDisabled = gIdx === 0;
+          catUpBtn.disabled = catUpBaseDisabled;
+          reorderButtons.push({ btn: catUpBtn, baseDisabled: catUpBaseDisabled });
+          catUpBtn.onclick = async () => {
+            if (savingOrder || catUpBaseDisabled) return;
+            const moved = AdminMenu.moveCategory(rawMenus.map(cloneMenuForSave), group.category, -1);
+            if (!moved) return;
+            setReorderBusy(true);
+            try {
+              await saveSettings({ patch: { menus: moved } }, `カテゴリ「${catLabel}」の順番を変更しました。`);
+            } finally {
+              setReorderBusy(false);
+            }
+          };
+
+          const catDownBtn = el('button', 'btn-reorder', '↓');
+          catDownBtn.type = 'button';
+          catDownBtn.setAttribute('aria-label', `${catLabel}カテゴリを下に移動`);
+          const catDownBaseDisabled = gIdx === groups.length - 1;
+          catDownBtn.disabled = catDownBaseDisabled;
+          reorderButtons.push({ btn: catDownBtn, baseDisabled: catDownBaseDisabled });
+          catDownBtn.onclick = async () => {
+            if (savingOrder || catDownBaseDisabled) return;
+            const moved = AdminMenu.moveCategory(rawMenus.map(cloneMenuForSave), group.category, 1);
+            if (!moved) return;
+            setReorderBusy(true);
+            try {
+              await saveSettings({ patch: { menus: moved } }, `カテゴリ「${catLabel}」の順番を変更しました。`);
+            } finally {
+              setReorderBusy(false);
+            }
+          };
+
+          catActions.append(catUpBtn, catDownBtn);
+          catHead.append(catActions);
+          gList.append(catHead);
+
+          for (let iIdx = 0; iIdx < group.items.length; iIdx++) {
+            const m = group.items[iIdx];
+            const card = el('div', 'settings-sched-card');
+            const summaryLine = el('div');
+            summaryLine.append(el('strong', null, `${m.name}　${AdminMenu.formatMenuDuration(m)}　${AdminMenu.formatMenuPrice(m)}`));
+            if (m.online === false) summaryLine.append(el('span', 'settings-badge', '店頭のみ'));
+            card.append(summaryLine);
+            if (m.variants) {
+              card.append(el('div', 'note', '種類ごとの料金は設定ファイルで変えます'));
+            }
+            if (m.description) {
+              const descEl = el('div', 'note', m.description);
+              descEl.style.whiteSpace = 'pre-line';
+              card.append(descEl);
+            }
+
+            const itemArea = el('div');
+            const actions = el('div', 'menu-item-actions');
+
+            const editBtn = el('button', null, '編集');
+            editBtn.type = 'button';
+            editBtn.onclick = () => {
+              itemArea.textContent = '';
+              const ed = el('div', 'k-visit-editor');
+
+              const nameIn = document.createElement('input');
+              nameIn.type = 'text';
+              nameIn.maxLength = 40;
+              nameIn.value = m.name;
+              const lName = el('label', null, 'メニュー名（1〜40文字）');
+              lName.append(nameIn);
+
+              const catIn = document.createElement('input');
+              catIn.type = 'text';
+              catIn.maxLength = 20;
+              catIn.value = m.category || '';
+              catIn.placeholder = '例：カット（空欄可）';
+              const lCat = el('label', null, 'カテゴリ（20文字以内・任意）');
+              lCat.append(catIn);
+
+              ed.append(lName, lCat);
+
+              let durSel = null;
+              let priceIn = null;
+              let maxPriceIn = null;
+              let priceFromCb = null;
+
+              if (m.variants) {
+                ed.append(el('p', 'note', '種類ごとの料金は設定ファイルで変えます'));
+              } else {
+                durSel = document.createElement('select');
+                const durSet = new Set();
+                for (let d = slot; d <= 600; d += slot) durSet.add(d);
+                if (m.durationMinutes) durSet.add(m.durationMinutes);
+                for (const d of [...durSet].sort((a, b) => a - b)) {
+                  durSel.append(new Option(`${d}分`, String(d)));
+                }
+                durSel.value = String(m.durationMinutes);
+                const lDur = el('label', null, `所要時間（${slot}分単位）`);
+                lDur.append(durSel);
+
+                priceIn = document.createElement('input');
+                priceIn.type = 'text';
+                priceIn.inputMode = 'numeric';
+                priceIn.maxLength = 10;
+                priceIn.value = String(m.priceYen);
+                const lPrice = el('label', null, '料金（円）');
+                lPrice.append(priceIn);
+
+                maxPriceIn = document.createElement('input');
+                maxPriceIn.type = 'text';
+                maxPriceIn.inputMode = 'numeric';
+                maxPriceIn.maxLength = 10;
+                maxPriceIn.placeholder = '空欄なら固定料金';
+                maxPriceIn.value = m.priceMaxYen > m.priceYen ? String(m.priceMaxYen) : '';
+                const lMaxPrice = el('label', null, '上限料金（円・任意）');
+                lMaxPrice.append(maxPriceIn);
+
+                const fromLb = el('label', 'settings-check');
+                priceFromCb = document.createElement('input');
+                priceFromCb.type = 'checkbox';
+                priceFromCb.checked = !!m.priceFrom && !(m.priceMaxYen > m.priceYen);
+                fromLb.append(priceFromCb, document.createTextNode('「〜」を付けて表示する（この料金から）'));
+                const syncFrom = () => {
+                  const hasMax = maxPriceIn.value.trim() !== '';
+                  priceFromCb.disabled = hasMax;
+                  if (hasMax) priceFromCb.checked = false;
+                };
+                maxPriceIn.addEventListener('input', syncFrom);
+                syncFrom();
+
+                ed.append(lDur, lPrice, lMaxPrice, fromLb);
+              }
+
+              const descIn = document.createElement('textarea');
+              descIn.rows = 2;
+              descIn.maxLength = 200;
+              descIn.value = m.description || '';
+              const lDesc = el('label', null, '説明（200文字以内・任意）');
+              lDesc.append(descIn);
+
+              const onlineLb = el('label', 'settings-check');
+              const onlineCb = document.createElement('input');
+              onlineCb.type = 'checkbox';
+              onlineCb.checked = m.online !== false;
+              onlineLb.append(onlineCb, document.createTextNode('お客様の予約画面に出す'));
+
+              const errArea = el('div');
+              const row = el('div', 'panel-actions');
+              const saveBtn = el('button', 'btn-primary', '保存');
+              saveBtn.type = 'button';
+              const cancelBtn = el('button', null, 'やめる');
+              cancelBtn.type = 'button';
+              cancelBtn.onclick = () => { itemArea.textContent = ''; };
+
+              saveBtn.onclick = async () => {
+                errArea.textContent = '';
+                const nextName = nameIn.value.trim();
+                const nextCat = catIn.value.trim();
+                const nextDesc = descIn.value;
+                if (!nextName || [...nextName].length > 40) {
+                  errArea.append(el('p', 'error', 'メニュー名は1〜40文字で書いてください。'));
+                  return;
+                }
+                if ([...nextCat].length > 20) {
+                  errArea.append(el('p', 'error', 'カテゴリは20文字以内で書いてください。'));
+                  return;
+                }
+                if ([...nextDesc.trim()].length > 200) {
+                  errArea.append(el('p', 'error', '説明は200文字以内で書いてください。'));
+                  return;
+                }
+
+                const updated = cloneMenuForSave(m);
+                updated.name = nextName;
+                updated.category = nextCat;
+                updated.description = nextDesc;
+                updated.online = onlineCb.checked;
+
+                if (!m.variants) {
+                  const pYen = parseNonNegInt(priceIn.value.replace(/[,，]/g, ''));
+                  if (pYen === null || pYen > 1000000) {
+                    errArea.append(el('p', 'error', '料金は0〜1,000,000円の整数で入力してください。'));
+                    return;
+                  }
+                  const rawMax = maxPriceIn.value.trim().replace(/[,，]/g, '');
+                  let pMax = pYen;
+                  if (rawMax !== '') {
+                    const parsedMax = parseNonNegInt(rawMax);
+                    if (parsedMax === null || parsedMax < pYen || parsedMax > 1000000) {
+                      errArea.append(el('p', 'error', '上限料金は料金以上・1,000,000円以下の整数で入力してください。'));
+                      return;
+                    }
+                    pMax = parsedMax;
+                  }
+                  updated.durationMinutes = Number(durSel.value);
+                  updated.priceYen = pYen;
+                  updated.priceMaxYen = pMax;
+                  updated.priceFrom = pMax === pYen && !!priceFromCb.checked;
+                }
+
+                const next = AdminMenu.normalizeSortOrders(
+                  rawMenus.map(x => (x.id === m.id ? updated : cloneMenuForSave(x)))
+                );
+                saveBtn.disabled = true;
+                try {
+                  await saveSettings({ patch: { menus: next } }, `「${updated.name}」を保存しました。`);
+                } finally {
+                  saveBtn.disabled = false;
+                }
+              };
+
+              row.append(saveBtn, cancelBtn);
+              ed.append(lDesc, onlineLb, errArea, row);
+              itemArea.append(ed);
+            };
+
+            const upBtn = el('button', 'btn-reorder', '↑');
+            upBtn.type = 'button';
+            upBtn.setAttribute('aria-label', `${m.name}を上に移動`);
+            const upBaseDisabled = iIdx === 0;
+            upBtn.disabled = upBaseDisabled;
+            reorderButtons.push({ btn: upBtn, baseDisabled: upBaseDisabled });
+            upBtn.onclick = async () => {
+              if (savingOrder || upBaseDisabled) return;
+              const moved = AdminMenu.moveMenuInCategory(rawMenus.map(cloneMenuForSave), m.id, -1);
+              if (!moved) return;
+              setReorderBusy(true);
+              try {
+                await saveSettings({ patch: { menus: moved } }, `「${m.name}」の順番を変更しました。`);
+              } finally {
+                setReorderBusy(false);
+              }
+            };
+
+            const downBtn = el('button', 'btn-reorder', '↓');
+            downBtn.type = 'button';
+            downBtn.setAttribute('aria-label', `${m.name}を下に移動`);
+            const downBaseDisabled = iIdx === group.items.length - 1;
+            downBtn.disabled = downBaseDisabled;
+            reorderButtons.push({ btn: downBtn, baseDisabled: downBaseDisabled });
+            downBtn.onclick = async () => {
+              if (savingOrder || downBaseDisabled) return;
+              const moved = AdminMenu.moveMenuInCategory(rawMenus.map(cloneMenuForSave), m.id, 1);
+              if (!moved) return;
+              setReorderBusy(true);
+              try {
+                await saveSettings({ patch: { menus: moved } }, `「${m.name}」の順番を変更しました。`);
+              } finally {
+                setReorderBusy(false);
+              }
+            };
+
+            const hideBtn = el('button', 'danger', '非表示');
+            hideBtn.type = 'button';
+            hideBtn.onclick = () => {
+              itemArea.textContent = '';
+              if (visibleCount <= 1) {
+                itemArea.append(el('p', 'error', 'お客様が選べるメニューが1つ以上必要です'));
+                return;
+              }
+              const cBox = el('div', 'inline-confirm');
+              cBox.append(el('p', null, `「${m.name}」を非表示にしますか？`));
+              cBox.append(el('p', 'note', 'お客様の予約画面や新規予約の選択肢から隠れますが、過去の予約やクーポンはそのまま残ります。'));
+              const cRow = el('div', 'panel-actions');
+              const okBtn = el('button', 'danger-solid', '非表示にする');
+              okBtn.type = 'button';
+              const noBtn = el('button', null, 'やめる');
+              noBtn.type = 'button';
+              noBtn.onclick = () => { itemArea.textContent = ''; };
+              okBtn.onclick = async () => {
+                okBtn.disabled = true;
+                try {
+                  const next = AdminMenu.normalizeSortOrders(
+                    rawMenus.map(x => {
+                      const c = cloneMenuForSave(x);
+                      if (c.id === m.id) c.hidden = true;
+                      return c;
+                    })
+                  );
+                  await saveSettings({ patch: { menus: next } }, `「${m.name}」を非表示にしました。`);
+                } finally {
+                  okBtn.disabled = false;
+                }
+              };
+              cRow.append(okBtn, noBtn);
+              cBox.append(cRow);
+              itemArea.append(cBox);
+            };
+
+            actions.append(editBtn, upBtn, downBtn, hideBtn);
+            card.append(actions, itemArea);
+            gList.append(card);
+          }
+        }
+
+        contentBox.append(gQuick, gList);
+
+        // ---- 非表示のメニュー ----
+        if (hidden.length) {
+          const gHidden = el('div', 'settings-group');
+          gHidden.append(el('h3', null, `非表示のメニュー（${hidden.length}件）`));
+          for (const m of hidden) {
+            const card = el('div', 'settings-sched-card');
+            const title = el('div');
+            const catPrefix = m.category ? `[${m.category}] ` : '';
+            title.append(el('strong', null, `${catPrefix}${m.name}　${AdminMenu.formatMenuDuration(m)}　${AdminMenu.formatMenuPrice(m)}`));
+            const row = el('div', 'panel-actions');
+            const restoreBtn = el('button', null, '表示に戻す');
+            restoreBtn.type = 'button';
+            restoreBtn.onclick = async () => {
+              restoreBtn.disabled = true;
+              try {
+                const next = AdminMenu.restoreHiddenMenu(rawMenus.map(cloneMenuForSave), m.id);
+                if (!next) return;
+                await saveSettings({ patch: { menus: next } }, `「${m.name}」を表示に戻しました。`);
+              } finally {
+                restoreBtn.disabled = false;
+              }
+            };
+            row.append(restoreBtn);
+            card.append(title, row);
+            gHidden.append(card);
+          }
+          contentBox.append(gHidden);
         }
       }
 
@@ -3568,7 +4043,13 @@
         const gList = el('div', 'settings-group');
         gList.append(el('h3', null, '現在効いている設定値'));
 
+        const allMenus = eff.menus || [];
+        const visMenus = allMenus.filter(m => !m.hidden).length;
+        const hidMenus = allMenus.length - visMenus;
+        const menuValText = hidMenus ? `${visMenus}件（非表示 ${hidMenus}件）` : `${visMenus}件`;
+
         const rows = [
+          ['メニュー', menuValText, ['menus'], ['menus']],
           ['当日予約', eff.booking.sameDay.enabled ? `受け付ける（${eff.booking.sameDay.leadMinutes}分前まで）` : '受け付けない', ['booking.sameDay.enabled', 'booking.sameDay.leadMinutes'], ['booking.sameDay']],
           ['お客様のキャンセル期限', formatCancelMinutesLabel(eff.booking.customerCancelMinutesBefore), ['booking.customerCancelMinutesBefore'], ['booking.customerCancelMinutesBefore']],
           ['予約できる先の上限', `${eff.booking.maxDaysAhead}日先まで`, ['booking.maxDaysAhead'], ['booking.maxDaysAhead']],
@@ -3851,7 +4332,8 @@
           b.setAttribute('aria-pressed', String(activeTab === key));
         }
         contentBox.textContent = '';
-        if (activeTab === 'rules') renderRulesTab();
+        if (activeTab === 'menus') renderMenusTab();
+        else if (activeTab === 'rules') renderRulesTab();
         else if (activeTab === 'hours') renderHoursTab();
         else if (activeTab === 'specialDays') renderSpecialDaysTab();
         else if (activeTab === 'notify') renderNotifyTab();
@@ -3866,7 +4348,7 @@
       renderTab();
   }
 
-  async function openSettingsModal(initialTab = 'rules') {
+  async function openSettingsModal(initialTab = 'menus') {
     let settingsData;
     try {
       settingsData = await api('/api/admin/settings');
@@ -3879,7 +4361,7 @@
     });
   }
 
-  async function openSettingsInline(initialTab = 'rules') {
+  async function openSettingsInline(initialTab = 'menus') {
     const container = $('settingsInlineBody');
     container.textContent = '';
     container.append(el('p', 'note', '設定を読み込んでいます…'));
@@ -3943,7 +4425,7 @@
       }
       applyLayoutVisibility();
       if (nowWide && state.activeSection === 'settings' && !$('settingsInlineBody').childNodes.length) {
-        openSettingsInline('rules');
+        openSettingsInline('menus');
       }
     }
 
@@ -3962,7 +4444,7 @@
   });
 
   $('reloadBtn').onclick = () => loadCalendar().catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });
-  $('settingsBtn').onclick = () => isWideViewport() ? setActiveSection('settings') : openSettingsModal('rules');
+  $('settingsBtn').onclick = () => isWideViewport() ? setActiveSection('settings') : openSettingsModal('menus');
   $('prevBtn').onclick = () => {
     state.anchorDate = addDays(state.anchorDate, state.view === 'week' ? -7 : -1);
     loadCalendar().catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });

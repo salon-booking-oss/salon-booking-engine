@@ -12,6 +12,7 @@ const vm = require('node:vm');
 
 const AdminTime = require('../examples/line-booking/public/admin-time.js');
 const AdminLayout = require('../examples/line-booking/public/admin-layout.js');
+const AdminMenu = require('../examples/line-booking/public/admin-menu.js');
 const { createApp } = require('../examples/line-booking/server.cjs');
 const sample = require('../examples/sample-salon/config.json');
 
@@ -173,8 +174,13 @@ function defaultSettingsPayload() {
   return {
     revision: 1,
     today: '2026-12-08',
+    slotMinutes: 10,
     changedKeys: [],
     effective: {
+      menus: [
+        { id: 'cut', name: 'カット', category: 'カット', description: '', priceYen: 4000, priceMaxYen: 4000, priceFrom: false, durationMinutes: 60, online: true, hidden: false, sortOrder: 1 },
+        { id: 'color', name: 'カラー', category: 'カラー', description: '', priceYen: 6000, priceMaxYen: 6000, priceFrom: false, durationMinutes: 90, online: true, hidden: false, sortOrder: 2 }
+      ],
       booking: {
         sameDay: { enabled: true, leadMinutes: 60 },
         customerCancelMinutesBefore: 120,
@@ -443,6 +449,7 @@ async function bootAdmin({
     fetch,
     AdminTime,
     AdminLayout,
+    AdminMenu,
     setTimeout: (fn, ms) => {
       const id = timers.length + 1;
       timers.push({ id, fn, ms, cleared: false });
