@@ -2210,6 +2210,7 @@
     if (hit) return hit.label;
     if (reasonId === 'store') return '店舗都合';
     if (reasonId === 'customer_request') return 'お客様のご都合';
+    if (reasonId === 'weather') return '天候・災害';
     return String(reasonId);
   }
 
@@ -3230,7 +3231,7 @@
         remLb.append(remCb, document.createTextNode('前日リマインドを送る'));
         const remTimeRow = el('div', 'settings-inline');
         const remWheel = createTimeWheel(eff.reminder.time || '19:00', { ariaPrefix: '前日リマインド時刻' });
-        remTimeRow.append(el('span', null, '送信時刻：'), remWheel.el);
+        remTimeRow.append(el('span', null, '前日リマインドを送る時刻：'), remWheel.el);
         gCust.append(remLb, remTimeRow);
 
         const gOwner = el('div', 'settings-group');
