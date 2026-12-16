@@ -133,7 +133,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   const today = (() => { try { return new Intl.DateTimeFormat('en-CA', { timeZone: salon.timeZone || 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); } catch (_) { return iso(new Date()); } })();
   const mondayOf = s => addDays(s, -((wdOf(s) + 6) % 7));
   const thisMonday = mondayOf(today);
-  const state = { menus: [], coupons: [], couponId: null, selected: [], variants: {}, quote: null, step: 'menu', weekStart: thisMonday, week: null, weekKey: '', slot: null,
+  const state = { menus: [], coupons: [], questions: [], answers: {}, couponId: null, selected: [], variants: {}, quote: null, step: 'menu', weekStart: thisMonday, week: null, weekKey: '', slot: null,
     requestId: newRequestId(), lineIdToken: null, lineFriend: null, lineLinked: null, editingLineCustomer: false, submitting: false };
   if (salon.themeColor) document.documentElement.style.setProperty('--accent', salon.themeColor);
   if (salon.name) { $('salon').textContent = salon.name; document.title = salon.name + ' ご予約'; }
@@ -247,7 +247,12 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   const couponById = id => state.coupons.find(c => c.id === id);
   const variantsParam = () => state.selected.filter(id => state.variants[id]).map(id => `${id}:${state.variants[id]}`).join(',');
   const missingVariant = () => state.selected.some(id => menuById(id)?.variants && !state.variants[id]);
-  const selectionKey = () => state.selected.join(',') + '|' + variantsParam() + '|' + (state.couponId || '');
+  // The salon's own questions (server extension) that apply to the picked menus; a question without menuIds applies to any.
+  const activeQuestions = () => state.selected.length ? state.questions.filter(q => !q.menuIds || q.menuIds.some(id => state.selected.includes(id))) : [];
+  const answersParam = () => activeQuestions().filter(q => state.answers[q.id]).map(q => `${q.id}:${state.answers[q.id]}`).join(',');
+  const answersBody = () => Object.fromEntries(activeQuestions().filter(q => state.answers[q.id]).map(q => [q.id, state.answers[q.id]]));
+  const missingAnswer = () => activeQuestions().find(q => !state.answers[q.id]) || null;
+  const selectionKey = () => state.selected.join(',') + '|' + variantsParam() + '|' + (state.couponId || '') + '|' + answersParam();
   const menuNames = () => state.selected.map(id => { const m = menuById(id); const v = m.variants && state.variants[id] ? m.variants[state.variants[id]] : null; return m.name + (v ? `（${v.label}）` : ''); });
   const quoteText = q => {
     if (!q || !q.pricing) return '';
@@ -382,7 +387,28 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
         sel.onchange = () => { if (sel.value) state.variants[m.id] = sel.value; else delete state.variants[m.id]; state.slot = null; requote(); };
         lb.append(sel); wrap.append(lb); box.append(wrap);
       }
+      if (on) {
+        // Questions tied to menus appear under the first picked menu they concern.
+        const firstPicked = q => state.selected.find(id => q.menuIds.includes(id)) === m.id;
+        const mine = activeQuestions().filter(q => q.menuIds && firstPicked(q));
+        if (mine.length) box.append(questionBox(mine));
+      }
     }
+    const globalQs = activeQuestions().filter(q => !q.menuIds);
+    if (globalQs.length) box.prepend(questionBox(globalQs));
+  }
+  function questionBox(qs) {
+    const wrap = el('div', 'conditions salon-questions');
+    for (const q of qs) {
+      const lb = el('label', null, q.label);
+      const sel = document.createElement('select');
+      sel.append(new Option('選んでください', ''));
+      for (const o of q.options) sel.append(new Option(o.label, o.value));
+      sel.value = state.answers[q.id] || '';
+      sel.onchange = () => { if (sel.value) state.answers[q.id] = sel.value; else delete state.answers[q.id]; state.slot = null; requote(); };
+      lb.append(sel); wrap.append(lb);
+    }
+    return wrap;
   }
 
   // The price and time of the selection come from the server (same rules as the booking itself, set discounts included).
@@ -390,9 +416,9 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   async function requote() {
     const seq = ++quoteSeq;
     state.quote = null; renderMenuDock();
-    if (!state.selected.length || missingVariant()) return;
+    if (!state.selected.length || missingVariant() || missingAnswer()) return;
     try {
-      const q = new URLSearchParams({ menuIds: state.selected.join(','), variants: variantsParam(), startDate: today, days: '1' });
+      const q = new URLSearchParams({ menuIds: state.selected.join(','), variants: variantsParam(), answers: answersParam(), startDate: today, days: '1' });
       if (state.couponId) q.set('couponId', state.couponId);
       const data = await api('/api/availability?' + q);
       if (seq !== quoteSeq) return;
@@ -403,9 +429,13 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   function menuProblem() {
     if (!state.selected.length) return 'メニューを選択してください';
     if (missingVariant()) return '髪の長さを選んでください';
+    const unanswered = missingAnswer();
+    if (unanswered) return `「${unanswered.label}」を選んでください`;
     if (!state.quote) return '料金を確認しています…';
     if (state.quote.error) return state.quote.message || '料金を確認できませんでした。通信状況をご確認ください。';
     if (state.quote.state === 'rejected') {
+      const rule = state.quote.reasons?.find(r => r.code === 'salon_rule' && r.message);
+      if (rule) return rule.message;
       if (state.quote.reasons?.some(r => r.code === 'coupon_not_available')) return 'このクーポンは現在ご利用いただけません。別のメニューをお選びください。';
       if (state.quote.reasons?.some(r => r.code === 'menu_hidden' || r.code === 'menu_not_bookable_online' || r.code === 'unknown_menu')) return '選べないメニューです。';
       return 'この組み合わせは一緒に予約できません。メニューを選び直してください。';
@@ -431,7 +461,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   // The tap on ◎ and the booking itself are never cached (see pickSlot).
   const weekCache = new Map();
   function fetchWeek(start) {
-    const q = new URLSearchParams({ menuIds: state.selected.join(','), variants: variantsParam(), startDate: start, days: '7' });
+    const q = new URLSearchParams({ menuIds: state.selected.join(','), variants: variantsParam(), answers: answersParam(), startDate: start, days: '7' });
     if (state.couponId) q.set('couponId', state.couponId);
     const url = '/api/availability?' + q, hit = weekCache.get(url);
     if (hit && Date.now() - hit.at < 60000) return hit.promise;
@@ -464,7 +494,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     state.slot = { date, time }; renderWeek();
     $('toCustomer').disabled = true; $('selectionStatus').textContent = '空きを確認しています…';
     try {
-      const q = new URLSearchParams({ menuIds: state.selected.join(','), variants: variantsParam(), startDate: date, days: '1' });
+      const q = new URLSearchParams({ menuIds: state.selected.join(','), variants: variantsParam(), answers: answersParam(), startDate: date, days: '1' });
       if (state.couponId) q.set('couponId', state.couponId);
       const day = (await api('/api/availability?' + q))[date];
       if (!state.slot || state.slot.date !== date || state.slot.time !== time) return;
@@ -658,7 +688,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
         if (emailVal || emailRequired()) customer.email = emailVal;
       }
       const payload = {
-        requestId: state.requestId, menuIds: state.selected, variants: state.variants, date: state.slot.date, time: state.slot.time,
+        requestId: state.requestId, menuIds: state.selected, variants: state.variants, ...(Object.keys(answersBody()).length ? { answers: answersBody() } : {}), date: state.slot.date, time: state.slot.time,
         customer, note: $('note').value, lineIdToken: state.lineIdToken,
         ...(state.couponId ? { couponId: state.couponId } : {})
       };
@@ -709,6 +739,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     const res = await api('/api/menus');
     state.menus = res.menus || [];
     state.coupons = res.coupons || [];
+    state.questions = res.questions || [];
   } catch (e) { $('menuLoading').textContent = 'メニューを読み込めませんでした。ページを開き直してください。'; return; }
   $('menuLoading').hidden = true;
   renderMenus(); renderMenuDock();
