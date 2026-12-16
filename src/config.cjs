@@ -19,12 +19,6 @@ const DEFAULT_CANCEL_REASONS = Object.freeze([
     notifyCustomer: true
   }),
   Object.freeze({
-    id: 'weather',
-    label: '天候・災害',
-    customerMessage: '天候・災害のため、ご予約を取り消しました。改めてのご予約をお待ちしております。',
-    notifyCustomer: true
-  }),
-  Object.freeze({
     id: 'no_show',
     label: '無断キャンセル',
     customerMessage: '',

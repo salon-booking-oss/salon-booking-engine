@@ -123,9 +123,9 @@ async function startServer({
 }
 
 test('booking.cancelReasons validation: defaults, Japanese errors for bad id/duplicate/>10/missing required/length, and settings override + reset', async t => {
-  // Defaults include 4 standard reasons
+  // Defaults include 3 standard reasons (weather is no longer included by default)
   const defCfg = normalizeConfig(sample);
-  assert.deepEqual(defCfg.booking.cancelReasons.map(x => x.id), ['customer_request', 'store', 'weather', 'no_show']);
+  assert.deepEqual(defCfg.booking.cancelReasons.map(x => x.id), ['customer_request', 'store', 'no_show']);
   assert.equal(defCfg.booking.cancelReasons.find(x => x.id === 'no_show').notifyCustomer, false);
 
   const reqPair = [
@@ -185,7 +185,9 @@ test('booking.cancelReasons validation: defaults, Japanese errors for bad id/dup
   const s = await startServer();
   t.after(s.close);
   const st0 = (await s.call('/api/admin/settings', { headers: ADMIN_HDR })).body;
-  assert.equal(st0.effective.booking.cancelReasons.length, 4);
+  assert.deepEqual(st0.effective.booking.cancelReasons.map(x => x.id), ['customer_request', 'store', 'no_show']);
+  const biz0 = (await s.call('/api/admin/business-days?from=2026-12-01&to=2026-12-07', { headers: ADMIN_HDR })).body;
+  assert.deepEqual(biz0.cancelReasons.map(x => x.id), ['customer_request', 'store', 'no_show']);
 
   const customList = [
     ...DEFAULT_CANCEL_REASONS.map(x => ({ ...x })),
@@ -197,7 +199,7 @@ test('booking.cancelReasons validation: defaults, Japanese errors for bad id/dup
   });
   assert.equal(saved.status, 200);
   assert.ok(saved.body.settings.changedKeys.includes('booking.cancelReasons'));
-  assert.equal(saved.body.settings.effective.booking.cancelReasons.length, 5);
+  assert.equal(saved.body.settings.effective.booking.cancelReasons.length, 4);
 
   const reset = await s.call('/api/admin/settings', {
     method: 'POST', headers: ADMIN_HDR,
@@ -205,14 +207,81 @@ test('booking.cancelReasons validation: defaults, Japanese errors for bad id/dup
   });
   assert.equal(reset.status, 200);
   assert.equal(reset.body.settings.changedKeys.includes('booking.cancelReasons'), false);
-  assert.equal(reset.body.settings.effective.booking.cancelReasons.length, 4);
+  assert.equal(reset.body.settings.effective.booking.cancelReasons.length, 3);
+});
+
+test('saved shop overrides containing weather are preserved and remain selectable when cancelling', async t => {
+  const s = await startServer();
+  t.after(s.close);
+
+  // Pre-seed settings/overrides with the legacy 4-item list containing weather (as if saved before default removal)
+  const legacyList = [
+    ...DEFAULT_CANCEL_REASONS.slice(0, 2).map(x => ({ ...x })),
+    {
+      id: 'weather',
+      label: '天候・災害',
+      customerMessage: '天候・災害のため、ご予約を取り消しました。改めてのご予約をお待ちしております。',
+      notifyCustomer: true
+    },
+    { ...DEFAULT_CANCEL_REASONS[2] }
+  ];
+  await s.store.runTransaction(async tx => {
+    tx.set('settings/overrides', {
+      revision: 1,
+      updatedAt: '2026-11-01T00:00:00.000Z',
+      values: { booking: { cancelReasons: legacyList } }
+    });
+  });
+
+  // Both settings API and business-days (used for cancel radio buttons) expose weather
+  const st = (await s.call('/api/admin/settings', { headers: ADMIN_HDR })).body;
+  assert.deepEqual(st.effective.booking.cancelReasons.map(x => x.id), ['customer_request', 'store', 'weather', 'no_show']);
+  assert.ok(st.changedKeys.includes('booking.cancelReasons'));
+  const biz = (await s.call('/api/admin/business-days?from=2026-12-01&to=2026-12-07', { headers: ADMIN_HDR })).body;
+  assert.deepEqual(biz.cancelReasons.map(x => x.id), ['customer_request', 'store', 'weather', 'no_show']);
+
+  // Updating another setting preserves saved cancelReasons (pruneMatchingDefaults compares against the new 3-item default)
+  const upd = await s.call('/api/admin/settings', {
+    method: 'POST', headers: ADMIN_HDR,
+    body: { expectedRevision: st.revision, patch: { booking: { maxDaysAhead: 45 } } }
+  });
+  assert.equal(upd.status, 200);
+  assert.deepEqual(upd.body.settings.effective.booking.cancelReasons.map(x => x.id), ['customer_request', 'store', 'weather', 'no_show']);
+
+  // Store can still cancel with reason 'weather'
+  const b = await s.call('/api/admin/reservations', {
+    method: 'POST', headers: ADMIN_HDR,
+    body: { requestId: rid(), menuIds: ['cut'], date: '2026-12-02', time: '10:30', customer: { name: '保存済 天候', phone: '09011110099' } }
+  });
+  const c = await s.call(`/api/admin/reservations/${b.body.reservation.id}/cancel`, {
+    method: 'POST', headers: ADMIN_HDR,
+    body: { requestId: rid(), expectedRevision: b.body.reservation.revision, reason: 'weather' }
+  });
+  assert.equal(c.status, 200);
+  assert.equal(c.body.reservation.cancelReason, 'weather');
 });
 
 test('per-reason customer messages, notifyCustomer:false skips customer notice & queue while keeping owner notice, and legacy/deleted reason IDs stay safe', async t => {
   const s = await startServer({ failOwnerMail: true, failCustomerMail: true });
   t.after(s.close);
 
-  // 1) Store cancels with weather -> customer notice uses weather message (queued on failure)
+  // 1) Add 'weather' in shop settings, then cancel with weather -> customer notice uses weather message (queued on failure)
+  const stInit = (await s.call('/api/admin/settings', { headers: ADMIN_HDR })).body;
+  const withWeather = [
+    ...stInit.effective.booking.cancelReasons.map(x => ({ ...x })),
+    {
+      id: 'weather',
+      label: '天候・災害',
+      customerMessage: '天候・災害のため、ご予約を取り消しました。改めてのご予約をお待ちしております。',
+      notifyCustomer: true
+    }
+  ];
+  const addWeatherRes = await s.call('/api/admin/settings', {
+    method: 'POST', headers: ADMIN_HDR,
+    body: { expectedRevision: stInit.revision, patch: { booking: { cancelReasons: withWeather } } }
+  });
+  assert.equal(addWeatherRes.status, 200);
+
   const b1 = await s.call('/api/admin/reservations', {
     method: 'POST', headers: ADMIN_HDR,
     body: { requestId: rid(), menuIds: ['cut'], date: '2026-12-02', time: '11:00', customer: { name: '天候 花子', phone: '09011110001', email: 'w@example.invalid' } }
@@ -630,11 +699,12 @@ test('cancel.html, mypage.html, and admin.html have required UI copy, handle leg
     assert.ok(mypageHtml.includes(txt), `mypage.html should include ${txt}`);
   }
 
-  for (const txt of ['取消理由・文面', 'お客様が取り下げ', 'customer_withdrawn', 'formatCancelReasonName', 'booking.cancelReasons', 'お客様に通知しない']) {
+  for (const txt of ['取消理由・文面', 'お客様が取り下げ', 'customer_withdrawn', 'formatCancelReasonName', 'booking.cancelReasons', 'お客様に通知しない', '前日リマインドを送る時刻：']) {
     assert.ok(adminHtml.includes(txt), `admin.html should include ${txt}`);
   }
+  assert.doesNotMatch(adminHtml, /送信時刻：/, 'admin.html must replace old 送信時刻： label');
 
-  // Verify admin.html's formatCancelReasonName handles store, customer_request, customer_withdrawn, and deleted custom IDs
+  // Verify admin.html's formatCancelReasonName handles store, customer_request, customer_withdrawn, legacy 'weather' (when absent from list), custom weather label, and unknown IDs
   const fnMatch = adminHtml.match(/function formatCancelReasonName\(reasonId\)\s*\{[\s\S]*?\n  \}/);
   assert.ok(fnMatch);
   const sandbox = {
@@ -642,14 +712,19 @@ test('cancel.html, mypage.html, and admin.html have required UI copy, handle leg
       cancelReasons: [
         { id: 'customer_request', label: 'お客様のご都合' },
         { id: 'store', label: '店舗都合' },
-        { id: 'weather', label: '天候・災害' }
+        { id: 'no_show', label: '無断キャンセル' }
       ]
     }
   };
   vm.runInNewContext(fnMatch[0] + '; this.fn = formatCancelReasonName;', sandbox);
   assert.equal(sandbox.fn('store'), '店舗都合');
   assert.equal(sandbox.fn('customer_request'), 'お客様のご都合');
+  assert.equal(sandbox.fn('no_show'), '無断キャンセル');
   assert.equal(sandbox.fn('weather'), '天候・災害');
   assert.equal(sandbox.fn('customer_withdrawn'), 'お客様が取り下げ');
   assert.equal(sandbox.fn('deleted_old_reason'), 'deleted_old_reason');
+
+  // When a shop defines its own weather label, that custom label takes precedence
+  sandbox.state.cancelReasons.push({ id: 'weather', label: '台風・悪天候' });
+  assert.equal(sandbox.fn('weather'), '台風・悪天候');
 });
