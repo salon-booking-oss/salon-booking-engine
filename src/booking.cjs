@@ -18,7 +18,7 @@
 const crypto = require('node:crypto');
 const { fail } = require('./errors.cjs');
 const T = require('./time.cjs');
-const { normalizeConfig, normalizeSpecialDays, normalizeBusinessHoursSchedule, normalizeOverrides, applyConfigOverrides, businessHoursForDate, dayHours } = require('./config.cjs');
+const { normalizeConfig, mergeMenusWithConfig, assertMenusKeepReferencedIds, normalizeSpecialDays, normalizeBusinessHoursSchedule, normalizeOverrides, applyConfigOverrides, businessHoursForDate, dayHours } = require('./config.cjs');
 const { createEvaluator } = require('./evaluate.cjs');
 
 const order = v => Array.isArray(v) ? v.map(order) : v && typeof v === 'object' ?
@@ -1822,7 +1822,10 @@ function createBookingService({
       if (!pruneObj(out.features)) delete out.features;
     }
     if ('faq' in out && canonical(out.faq) === canonical(config.faq || [])) delete out.faq;
-    if ('menus' in out && canonical(out.menus) === canonical(extractMenusList(config))) delete out.menus;
+    if ('menus' in out) {
+      const mergedMenus = mergeMenusWithConfig(rawConfig, out.menus, config.booking.slotMinutes);
+      if (canonical(mergedMenus) === canonical(extractMenusList(config))) delete out.menus;
+    }
     if (Array.isArray(out.businessHoursSchedule) && !out.businessHoursSchedule.length) delete out.businessHoursSchedule;
     return out;
   }
@@ -2015,6 +2018,7 @@ function createBookingService({
           nextValues.faq = validatedPatch.faq;
         }
         if (validatedPatch.menus !== undefined) {
+          assertMenusKeepReferencedIds(rawConfig, validatedPatch.menus);
           nextValues.menus = validatedPatch.menus;
         }
       }

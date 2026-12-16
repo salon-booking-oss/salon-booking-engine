@@ -152,7 +152,7 @@ function normalizeConfig(input) {
   const schedule = normalizeBusinessHoursSchedule(bh.schedule || []);
   const specialDays = normalizeSpecialDays(bh.specialDays || {});
 
-  const normalizedMenus = normalizeMenuList(input.menus, slot);
+  const normalizedMenus = normalizeMenuList(input.menus, slot, { strict: false });
   const menus = new Map();
   for (const m of normalizedMenus) menus.set(m.id, m);
   const known = id => { if (!menus.has(id)) fail('invalid_config', 'unknown menu id in rules: ' + id); return id; };
@@ -327,11 +327,14 @@ function normalizeConfig(input) {
   return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, schedule, specialDays }, menus, coupons, faq, rules, features, site, ai, notify, admin });
 }
 
-// Menus: 1..100 items, at least 1 visible (!hidden), unique id, slot-aligned durationMinutes (1..600),
-// priceYen 0..1,000,000, optional priceMaxYen >= priceYen, optional priceFrom flag, optional variants.
-function normalizeMenuList(input, slot = DEFAULT_BOOKING.slotMinutes) {
+// Menus normalization.
+// - strict: false (config.json load via normalizeConfig): preserves backward compatibility by
+//   silently dropping unknown keys (e.g. memo) and not enforcing UI-only upper limits.
+// - strict: true (admin UI save via normalizeOverrides): rejects unknown keys and enforces
+//   UI caps (max 100 items, name 1..40, category 0..20, description 0..200, price 0..1,000,000, duration 1..600).
+function normalizeMenuList(input, slot = DEFAULT_BOOKING.slotMinutes, { strict = false } = {}) {
   if (!Array.isArray(input) || !input.length) fail('invalid_config', 'menus must be a non-empty array');
-  if (input.length > 100) fail('invalid_config', 'メニューは最大100件までです');
+  if (strict && input.length > 100) fail('invalid_config', 'メニューは最大100件までです');
   const ALLOWED_KEYS = ['id', 'name', 'category', 'description', 'priceYen', 'priceMaxYen', 'priceFrom', 'durationMinutes', 'variants', 'online', 'hidden', 'sortOrder'];
   const seen = new Set();
   const out = [];
@@ -340,49 +343,69 @@ function normalizeMenuList(input, slot = DEFAULT_BOOKING.slotMinutes) {
     if (!isObj(m) || typeof m.id !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(m.id) || seen.has(m.id)) {
       fail('invalid_config', 'menu id: ' + (m && m.id));
     }
-    for (const k of Object.keys(m)) {
-      if (!ALLOWED_KEYS.includes(k)) fail('invalid_config', `menus.${m.id}.${k} は使えません`);
+    if (strict) {
+      for (const k of Object.keys(m)) {
+        if (!ALLOWED_KEYS.includes(k)) fail('invalid_config', `menus.${m.id}.${k} は使えません`);
+      }
     }
     seen.add(m.id);
-    const name = typeof m.name === 'string' ? m.name.trim() : '';
-    if (!name || [...name].length > 40 || /[\u0000-\u001f\u007f]/.test(name)) {
-      fail('invalid_config', `menus.${m.id}.name（メニュー名）は1〜40文字で書いてください`);
+    let name;
+    if (strict) {
+      name = typeof m.name === 'string' ? m.name.trim() : '';
+      if (!name || [...name].length > 40 || /[\u0000-\u001f\u007f]/.test(name)) {
+        fail('invalid_config', `menus.${m.id}.name（メニュー名）は1〜40文字で書いてください`);
+      }
+    } else {
+      if (typeof m.name !== 'string' || !m.name) fail('invalid_config', `menus.${m.id}.name`);
+      name = m.name;
     }
-    const rawCat = m.category === undefined || m.category === null ? '' : m.category;
-    if (typeof rawCat !== 'string') fail('invalid_config', `menus.${m.id}.category は文字列で書いてください`);
-    const category = rawCat.trim();
-    if ([...category].length > 20 || /[\u0000-\u001f\u007f]/.test(category)) {
-      fail('invalid_config', `menus.${m.id}.category は20文字以内で書いてください`);
+    let category;
+    if (strict) {
+      const rawCat = m.category === undefined || m.category === null ? '' : m.category;
+      if (typeof rawCat !== 'string') fail('invalid_config', `menus.${m.id}.category は文字列で書いてください`);
+      category = rawCat.trim();
+      if ([...category].length > 20 || /[\u0000-\u001f\u007f]/.test(category)) {
+        fail('invalid_config', `menus.${m.id}.category は20文字以内で書いてください`);
+      }
+    } else {
+      category = typeof m.category === 'string' ? m.category : '';
     }
-    const rawDesc = m.description === undefined || m.description === null ? '' : m.description;
-    if (typeof rawDesc !== 'string') fail('invalid_config', `menus.${m.id}.description は文字列で書いてください`);
-    const description = rawDesc.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
-    if ([...description].length > 200 || /[\u0000-\u0009\u000b-\u001f\u007f]/.test(description)) {
-      fail('invalid_config', `menus.${m.id}.description は200文字以内で書いてください`);
+    let description;
+    if (strict) {
+      const rawDesc = m.description === undefined || m.description === null ? '' : m.description;
+      if (typeof rawDesc !== 'string') fail('invalid_config', `menus.${m.id}.description は文字列で書いてください`);
+      description = rawDesc.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+      if ([...description].length > 200 || /[\u0000-\u0009\u000b-\u001f\u007f]/.test(description)) {
+        fail('invalid_config', `menus.${m.id}.description は200文字以内で書いてください`);
+      }
+    } else {
+      description = typeof m.description === 'string' ? m.description : '';
     }
-    if (m.online !== undefined && typeof m.online !== 'boolean') {
-      fail('invalid_config', `menus.${m.id}.online は true か false で指定してください`);
-    }
-    if (m.hidden !== undefined && typeof m.hidden !== 'boolean') {
-      fail('invalid_config', `menus.${m.id}.hidden は true か false で指定してください`);
-    }
-    if (m.sortOrder !== undefined && m.sortOrder !== null && !isInt(m.sortOrder, 0)) {
-      fail('invalid_config', `menus.${m.id}.sortOrder は0以上の整数で指定してください`);
+    if (strict) {
+      if (m.online !== undefined && typeof m.online !== 'boolean') {
+        fail('invalid_config', `menus.${m.id}.online は true か false で指定してください`);
+      }
+      if (m.hidden !== undefined && typeof m.hidden !== 'boolean') {
+        fail('invalid_config', `menus.${m.id}.hidden は true か false で指定してください`);
+      }
+      if (m.sortOrder !== undefined && m.sortOrder !== null && !isInt(m.sortOrder, 0)) {
+        fail('invalid_config', `menus.${m.id}.sortOrder は0以上の整数で指定してください`);
+      }
     }
     const checkPrice = (p, allowFrom) => {
-      if (!isInt(p.priceYen, 0) || p.priceYen > 1000000) {
+      if (!isInt(p.priceYen, 0) || (strict && p.priceYen > 1000000)) {
         fail('invalid_config', `menus.${m.id}.priceYen は0〜1,000,000円の整数にしてください`);
       }
-      if (!isInt(p.durationMinutes, 1) || p.durationMinutes > 600 || p.durationMinutes % slot !== 0) {
-        fail('invalid_config', `menus.${m.id}: priceYen と durationMinutes（${slot}分単位・1〜600分）を確認してください`);
+      if (!isInt(p.durationMinutes, 1) || (strict && p.durationMinutes > 600) || p.durationMinutes % slot !== 0) {
+        fail('invalid_config', `menus.${m.id}: priceYen と durationMinutes（${slot}分単位${strict ? '・1〜600分' : ''}）を確認してください`);
       }
       if (p.priceMaxYen !== undefined && p.priceMaxYen !== null) {
-        if (!isInt(p.priceMaxYen, p.priceYen) || p.priceMaxYen > 1000000) {
-          fail('invalid_config', `menus.${m.id}.priceMaxYen は料金以上・1,000,000円以下の整数にしてください`);
+        if (!isInt(p.priceMaxYen, p.priceYen) || (strict && p.priceMaxYen > 1000000)) {
+          fail('invalid_config', `menus.${m.id}.priceMaxYen は料金以上${strict ? '・1,000,000円以下' : ''}の整数にしてください`);
         }
       }
       const priceMaxYen = p.priceMaxYen ?? p.priceYen;
-      if (allowFrom && p.priceFrom !== undefined && typeof p.priceFrom !== 'boolean') {
+      if (strict && allowFrom && p.priceFrom !== undefined && typeof p.priceFrom !== 'boolean') {
         fail('invalid_config', `menus.${m.id}.priceFrom は true か false で指定してください`);
       }
       const priceFrom = allowFrom ? (p.priceFrom === true && priceMaxYen === p.priceYen) : false;
@@ -413,6 +436,48 @@ function normalizeMenuList(input, slot = DEFAULT_BOOKING.slotMinutes) {
     fail('invalid_config', 'お客様が選べるメニューが1つ以上必要です');
   }
   return out;
+}
+
+// Appends menus added to config.json after an admin override was saved (with continuing sortOrder),
+// so editing my-salon.json to add new menus / coupons never breaks an existing overrides doc.
+function mergeMenusWithConfig(rawConfig, overrideMenus, slot = DEFAULT_BOOKING.slotMinutes) {
+  const baseMenus = normalizeMenuList(rawConfig.menus, slot, { strict: false })
+    .sort((a, b) => a.sortOrder - b.sortOrder || (a.id < b.id ? -1 : 1));
+  const ovSorted = [...overrideMenus]
+    .sort((a, b) => a.sortOrder - b.sortOrder || (a.id < b.id ? -1 : 1))
+    .map(m => JSON.parse(JSON.stringify(m)));
+  const ovIds = new Set(ovSorted.map(m => m.id));
+  let nextOrder = ovSorted.reduce((max, m) => Math.max(max, isInt(m.sortOrder, 0) ? m.sortOrder : 0), 0);
+  for (const m of baseMenus) {
+    if (!ovIds.has(m.id)) {
+      nextOrder += 1;
+      ovSorted.push({ ...JSON.parse(JSON.stringify(m)), sortOrder: nextOrder });
+    }
+  }
+  return ovSorted;
+}
+
+// Rejects an explicit admin save that removes a menu ID still referenced by coupons or rules.
+function assertMenusKeepReferencedIds(rawConfig, menus) {
+  const nextIds = new Set(menus.map(m => m.id));
+  for (const c of (Array.isArray(rawConfig.coupons) ? rawConfig.coupons : [])) {
+    if (c && Array.isArray(c.menuIds) && c.menuIds.some(mid => !nextIds.has(mid))) {
+      fail('invalid_config', `このメニューはクーポン「${c.name || c.id}」で使われています。消さずに非表示にしてください`);
+    }
+  }
+  const r = rawConfig.rules || {};
+  const ruleRefs = [
+    ...(Array.isArray(r.contains) ? r.contains.flatMap(x => [x?.container, x?.included]) : []),
+    ...(Array.isArray(r.normalizations) ? r.normalizations.flatMap(x => [...(x?.from || []), x?.to]) : []),
+    ...(Array.isArray(r.exclusions) ? r.exclusions.flat() : []),
+    ...(Array.isArray(r.combinationDurations) ? r.combinationDurations.flatMap(x => x?.menuIds || []) : []),
+    ...(Array.isArray(r.pairDiscounts) ? r.pairDiscounts.flatMap(x => [...(x?.a || []), ...(x?.b || [])]) : [])
+  ];
+  for (const mid of ruleRefs) {
+    if (typeof mid === 'string' && !nextIds.has(mid)) {
+      fail('invalid_config', 'このメニューは組み合わせルールで使われています。消さずに非表示にしてください');
+    }
+  }
 }
 
 // FAQ for AI受付: up to 30 items, question <= 100 chars, answer <= 1,000 chars, unique id, optional keywords.
@@ -631,7 +696,7 @@ function normalizeOverrides(input, { slotMinutes = DEFAULT_BOOKING.slotMinutes }
     out.faq = normalizeFaq(input.faq).map(f => ({ id: f.id, question: f.question, answer: f.answer, keywords: [...f.keywords] }));
   }
   if (input.menus !== undefined) {
-    out.menus = normalizeMenuList(input.menus, slotMinutes)
+    out.menus = normalizeMenuList(input.menus, slotMinutes, { strict: true })
       .sort((a, b) => a.sortOrder - b.sortOrder || (a.id < b.id ? -1 : 1));
   }
   return out;
@@ -642,31 +707,13 @@ function applyConfigOverrides(rawConfig, overrideValues) {
   const slotMinutes = rawConfig?.booking?.slotMinutes ?? DEFAULT_BOOKING.slotMinutes;
   const ov = normalizeOverrides(overrideValues, { slotMinutes });
   if (!Object.keys(ov).length) return normalizeConfig(rawConfig);
-  if (ov.menus !== undefined) {
-    const nextIds = new Set(ov.menus.map(m => m.id));
-    for (const c of (Array.isArray(rawConfig.coupons) ? rawConfig.coupons : [])) {
-      if (c && Array.isArray(c.menuIds) && c.menuIds.some(mid => !nextIds.has(mid))) {
-        fail('invalid_config', `このメニューはクーポン「${c.name || c.id}」で使われています。消さずに非表示にしてください`);
-      }
-    }
-    const r = rawConfig.rules || {};
-    const ruleRefs = [
-      ...(Array.isArray(r.contains) ? r.contains.flatMap(x => [x?.container, x?.included]) : []),
-      ...(Array.isArray(r.normalizations) ? r.normalizations.flatMap(x => [...(x?.from || []), x?.to]) : []),
-      ...(Array.isArray(r.exclusions) ? r.exclusions.flat() : []),
-      ...(Array.isArray(r.combinationDurations) ? r.combinationDurations.flatMap(x => x?.menuIds || []) : []),
-      ...(Array.isArray(r.pairDiscounts) ? r.pairDiscounts.flatMap(x => [...(x?.a || []), ...(x?.b || [])]) : [])
-    ];
-    for (const mid of ruleRefs) {
-      if (typeof mid === 'string' && !nextIds.has(mid)) {
-        fail('invalid_config', 'このメニューは組み合わせルールで使われています。消さずに非表示にしてください');
-      }
-    }
-  }
+  const effectiveMenus = ov.menus !== undefined
+    ? mergeMenusWithConfig(rawConfig, ov.menus, slotMinutes)
+    : undefined;
   const merged = {
     ...rawConfig,
     ...(ov.faq !== undefined ? { faq: ov.faq } : {}),
-    ...(ov.menus !== undefined ? { menus: ov.menus } : {}),
+    ...(effectiveMenus !== undefined ? { menus: effectiveMenus } : {}),
     booking: {
       ...(rawConfig.booking || {}),
       ...(ov.booking ? {
@@ -778,6 +825,6 @@ function dayHours(config, date, extraSpecialDays = {}) {
 }
 
 module.exports = {
-  normalizeConfig, normalizeMenuList, normalizeSpecialDays, normalizeBusinessHoursSchedule, normalizeFaq, normalizeCancelReasons, normalizeOverrides,
+  normalizeConfig, normalizeMenuList, mergeMenusWithConfig, assertMenusKeepReferencedIds, normalizeSpecialDays, normalizeBusinessHoursSchedule, normalizeFaq, normalizeCancelReasons, normalizeOverrides,
   applyConfigOverrides, businessHoursForDate, dayHours, DEFAULT_BOOKING, DEFAULT_CANCEL_REASONS, REQUIRED_CANCEL_REASON_IDS
 };
