@@ -162,3 +162,25 @@ body.booking { --mark: color-mix(in srgb, var(--accent) 80%, #fff); --accent-dar
 }
 @media (min-width: 768px) { .booking .schedule button { font-size: 23px; } .booking .schedule th, .booking .schedule td, .booking .schedule button { height: 44px; } }
 .booking [tabindex="-1"]:focus { outline: none; }
+/* Week table density: smaller title, shorter rows on wide screens so more hours show at once. */
+.booking #datePanel h2.step-label { font-size: 14px; font-weight: 600; margin: 0 0 4px; }
+@media (min-width: 768px) {
+  .booking #datePanel .schedule-scroll { max-height: calc(100dvh - 190px); }
+  .booking #datePanel .schedule th, .booking #datePanel .schedule td, .booking #datePanel .schedule button { height: 26px; min-height: 26px; }
+  .booking #datePanel .schedule thead th { height: 34px; }
+  .booking #datePanel .schedule tbody th { font-size: 11px; }
+  .booking #datePanel .schedule button { font-size: 17px; }
+  .booking #datePanel .schedule td.multi button { height: 13px; min-height: 0; font-size: 10px; }
+}
+@media (min-width: 768px) {
+  /* Date step: compact page head so the week table starts near the top. */
+  body.booking:has(#bookingForm[data-step="date"]) { padding-top: 12px; }
+  body.booking:has(#bookingForm[data-step="date"]) .bk-head p { display: none; }
+  body.booking:has(#bookingForm[data-step="date"]) .bk-head h1 { font-size: 1.1rem; margin: 0 0 6px; }
+  .booking #bookingForm[data-step="date"] .steps { margin-bottom: 6px; }
+  .booking #bookingForm[data-step="date"] .summary { padding: 4px 0; margin: 0 0 6px; }
+  .booking #bookingForm[data-step="date"] .summary button { min-height: 32px; }
+  .booking #datePanel { padding-top: 10px; padding-bottom: 10px; }
+  .booking #datePanel .week-nav { height: 30px; }
+  .booking #datePanel .week-nav button { min-height: 30px; font-size: 22px; }
+}
