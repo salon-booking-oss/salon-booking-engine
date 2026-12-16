@@ -3340,9 +3340,9 @@
       function renderRulesTab() {
         const eff = settingsData.effective.booking;
 
-        // 当日予約
+        // 当日予約・予約の締切
         const gSame = el('div', 'settings-group');
-        gSame.append(el('h3', null, '当日予約'));
+        gSame.append(el('h3', null, '当日予約・予約の締切'));
         const sameLb = el('label', 'settings-check');
         const sameCb = document.createElement('input'); sameCb.type = 'checkbox'; sameCb.checked = !!eff.sameDay.enabled;
         sameLb.append(sameCb, document.createTextNode('当日予約を受け付ける'));
@@ -3350,10 +3350,7 @@
         const leadIn = document.createElement('input');
         leadIn.type = 'text'; leadIn.inputMode = 'numeric'; leadIn.maxLength = 4;
         leadIn.value = String(eff.sameDay.leadMinutes);
-        leadRow.append(el('span', null, '開始の何分前まで受け付けるか：'), leadIn, el('span', null, '分前まで'));
-        const syncLead = () => { leadIn.disabled = !sameCb.checked; };
-        sameCb.addEventListener('change', syncLead);
-        syncLead();
+        leadRow.append(el('span', null, '予約の締切：開始の何分前まで受け付けるか（日付をまたいでも効きます）'), leadIn, el('span', null, '分前まで'));
         gSame.append(sameLb, leadRow);
 
         // キャンセル期限
@@ -4053,7 +4050,8 @@
 
         const rows = [
           ['メニュー', menuValText, ['menus'], ['menus']],
-          ['当日予約', eff.booking.sameDay.enabled ? `受け付ける（${eff.booking.sameDay.leadMinutes}分前まで）` : '受け付けない', ['booking.sameDay.enabled', 'booking.sameDay.leadMinutes'], ['booking.sameDay']],
+          ['当日予約', eff.booking.sameDay.enabled ? '受け付ける' : '受け付けない', ['booking.sameDay.enabled'], ['booking.sameDay.enabled']],
+          ['予約の締切', `開始の${eff.booking.sameDay.leadMinutes}分前まで`, ['booking.sameDay.leadMinutes'], ['booking.sameDay.leadMinutes']],
           ['お客様のキャンセル期限', formatCancelMinutesLabel(eff.booking.customerCancelMinutesBefore), ['booking.customerCancelMinutesBefore'], ['booking.customerCancelMinutesBefore']],
           ['予約できる先の上限', `${eff.booking.maxDaysAhead}日先まで`, ['booking.maxDaysAhead'], ['booking.maxDaysAhead']],
           ['予約の承認制', eff.booking.approval.enabled ? 'ON（承認制）' : 'OFF（即時確定）', ['booking.approval.enabled'], ['booking.approval']],

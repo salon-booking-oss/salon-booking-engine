@@ -124,3 +124,38 @@ test('最終受付 (lastStart) and 第1・第3火曜休み: the test shop from t
   assert.equal(e.evaluate({ menuIds: ['shave'], date: '2026-12-09', time: '19:30' }, s).reasons[0].code, 'outside_hours');
   assert.throws(() => normalizeConfig({ ...shop, businessHours: { ...shop.businessHours, weekly: { ...shop.businessHours.weekly, tue: { open: '09:00', close: '20:00', lastStart: '20:00' } } } }), /lastStart/);
 });
+
+test('cross-day lead time cutoff: applies across midnight, excludes exact boundary, leaves store unrestricted, works with sameDay.enabled=false', () => {
+  const cfg720 = normalizeConfig({ ...sample, booking: { ...sample.booking, sameDay: { enabled: true, leadMinutes: 720 } } });
+  const ev720 = createEvaluator(cfg720);
+  // 2026-12-01 (Tue) 23:30 -> +720 min = 2026-12-02 (Wed) 11:30 (Wed opens 10:30, 30-min customer interval)
+  const lateNight = { now: { date: '2026-12-01', time: '23:30' }, occupancy: [] };
+  const reason720 = (date, time) => ev720.evaluate({ menuIds: ['cut'], date, time }, lateNight).reasons[0]?.code;
+
+  assert.equal(reason720('2026-12-02', '10:30'), 'within_lead_time');
+  assert.equal(reason720('2026-12-02', '11:00'), 'within_lead_time');
+  assert.equal(reason720('2026-12-02', '11:30'), 'within_lead_time', 'exact boundary (now + leadMinutes) is rejected');
+  assert.equal(ev720.evaluate({ menuIds: ['cut'], date: '2026-12-02', time: '12:00' }, lateNight).state, 'allowed', 'next slot after cutoff is allowed');
+
+  // Availability list (evaluateDays) also hides slots within cross-day lead time
+  const days = ev720.evaluateDays({ menuIds: ['cut'], startDate: '2026-12-02' }, lateNight, 2);
+  const availNextDay = days['2026-12-02'].scheduling.availableStartTimes;
+  assert.ok(!availNextDay.includes('10:30') && !availNextDay.includes('11:00') && !availNextDay.includes('11:30'));
+  assert.equal(availNextDay[0], '12:00');
+
+  // Store is NOT restricted by lead time
+  assert.equal(ev720.evaluate({ menuIds: ['cut'], date: '2026-12-02', time: '11:00' }, lateNight, 'store').state, 'allowed');
+  assert.equal(ev720.evaluate({ menuIds: ['cut'], date: '2026-12-02', time: '11:30' }, lateNight, 'store').state, 'allowed');
+
+  // 60-min lead time at 23:30 -> next day's opening slot (10:30) is allowed as before
+  assert.equal(ev.evaluate({ menuIds: ['cut'], date: '2026-12-02', time: '10:30' }, lateNight).state, 'allowed');
+
+  // sameDay.enabled=false with leadMinutes=720: today is same_day_closed, tomorrow uses leadMinutes only
+  const cfgNoSameDay = normalizeConfig({ ...sample, booking: { ...sample.booking, sameDay: { enabled: false, leadMinutes: 720 } } });
+  const evNoSameDay = createEvaluator(cfgNoSameDay);
+  const afternoon = { now: { date: '2026-12-01', time: '14:00' }, occupancy: [] };
+  assert.equal(evNoSameDay.evaluate({ menuIds: ['cut'], date: '2026-12-01', time: '16:00' }, afternoon).reasons[0]?.code, 'same_day_closed');
+  assert.equal(evNoSameDay.evaluate({ menuIds: ['cut'], date: '2026-12-02', time: '11:00' }, lateNight).reasons[0]?.code, 'within_lead_time');
+  assert.equal(evNoSameDay.evaluate({ menuIds: ['cut'], date: '2026-12-02', time: '11:30' }, lateNight).reasons[0]?.code, 'within_lead_time');
+  assert.equal(evNoSameDay.evaluate({ menuIds: ['cut'], date: '2026-12-02', time: '12:00' }, lateNight).state, 'allowed');
+});

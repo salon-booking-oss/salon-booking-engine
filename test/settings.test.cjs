@@ -475,6 +475,8 @@ test('admin.html settings UI includes all required sections, cancel options, Adm
     '通知',
     'AI受付',
     '現在の設定値',
+    '当日予約・予約の締切',
+    '予約の締切：開始の何分前まで受け付けるか（日付をまたいでも効きます）',
     '最初の値に戻す',
     'この変更で休みになる日に入っている予約',
     '適用開始日'

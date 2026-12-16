@@ -202,7 +202,7 @@ function createEvaluator(config) {
       return { id: r.id, start: T.absolute(r.startDate, r.startTime), end: T.absolute(r.endDate, r.endTime) };
     }).filter(r => r.end > r.start);
     const nowAbs = T.absolute(snapshot.now.date, snapshot.now.time);
-    const lead = request.date === snapshot.now.date ? booking.sameDay.leadMinutes : 0;
+    const lead = booking.sameDay.leadMinutes;
     const sameDayClosed = !store && !booking.sameDay.enabled && request.date === snapshot.now.date;
     const tooFar = !store && T.dayNumber(request.date) - T.dayNumber(snapshot.now.date) > booking.maxDaysAhead;
     const couponDateBlocked = isCouponUnavailableOnDate(coupon, request.date);
