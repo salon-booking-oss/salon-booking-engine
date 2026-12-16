@@ -394,7 +394,8 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
         if (mine.length) box.append(questionBox(mine));
       }
     }
-    const globalQs = activeQuestions().filter(q => !q.menuIds);
+    // A question asked first has its own screen and is not asked again in the menu list.
+    const globalQs = activeQuestions().filter(q => !q.menuIds && !q.askFirst);
     if (globalQs.length) box.prepend(questionBox(globalQs));
   }
   function questionBox(qs) {
@@ -405,7 +406,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
       sel.append(new Option('選んでください', ''));
       for (const o of q.options) sel.append(new Option(o.label, o.value));
       sel.value = state.answers[q.id] || '';
-      sel.onchange = () => { if (sel.value) state.answers[q.id] = sel.value; else delete state.answers[q.id]; if (q.askFirst) rememberAnswers(false); state.slot = null; requote(); };
+      sel.onchange = () => { if (sel.value) state.answers[q.id] = sel.value; else delete state.answers[q.id]; state.slot = null; requote(); };
       lb.append(sel); wrap.append(lb);
     }
     return wrap;
@@ -774,7 +775,8 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   const remembered = loadAnswers();
   for (const q of state.questions.filter(x => x.askFirst)) {
     if (remembered[q.id] && q.options.some(o => o.value === remembered[q.id])) state.answers[q.id] = remembered[q.id];
+    // A customer linked through LINE has booked before: take the salon's answer for them instead of asking.
+    else if (state.lineLinked && q.linkedAnswer) state.answers[q.id] = q.linkedAnswer;
   }
-  // A linked LINE customer is not stopped by the first screen; the question stays at the top of the menu list.
-  if (state.lineLinked || !askFirstGate()) { renderMenus(); renderMenuDock(); }
+  if (!askFirstGate()) { renderMenus(); renderMenuDock(); }
 })();

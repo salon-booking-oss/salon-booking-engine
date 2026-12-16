@@ -73,6 +73,9 @@ test('a question can be asked first, with notes under its options and an answer 
   assert.equal(listed[0].askFirst, true);
   assert.deepEqual(listed[0].options[0], { value: 'first', label: 'はじめて', note: '初回カウンセリングがつきます', rememberAs: 'returning' });
   assert.deepEqual(listed[0].options[1], { value: 'returning', label: '2回目以降' });
+  const linked = createEvaluator(normalizeConfig(sample), { extension: { questions: [{ ...q[0], linkedAnswer: 'returning' }], adjust: () => ({}) } }).listQuestions();
+  assert.equal(linked[0].linkedAnswer, 'returning');
+  assert.throws(() => createEvaluator(normalizeConfig(sample), { extension: { questions: [{ ...q[0], linkedAnswer: 'nope' }], adjust: () => ({}) } }));
   // askFirst only for questions asked for all menus; rememberAs must name an option
   const scoped = createEvaluator(normalizeConfig(sample), { extension: { questions: [{ ...q[0], menuIds: ['cut'] }], adjust: () => ({}) } }).listQuestions();
   assert.equal(scoped[0].askFirst, undefined);
