@@ -1855,9 +1855,21 @@ function createBookingService({
       .map(m => JSON.parse(JSON.stringify(m)));
   }
 
+  // Coupons as plain config entries (null fields left out), in display order.
+  function extractCouponsList(cfg) {
+    return [...(cfg.coupons || new Map()).values()]
+      .sort((a, b) => a.sortOrder - b.sortOrder || (a.id < b.id ? -1 : 1))
+      .map(c => {
+        const x = {};
+        for (const [k, v] of Object.entries(c)) if (v !== null && v !== undefined && !(k === 'description' && v === '')) x[k] = Array.isArray(v) ? [...v] : v;
+        return x;
+      });
+  }
+
   function extractEditableSettings(cfg) {
     return {
       menus: extractMenusList(cfg),
+      coupons: extractCouponsList(cfg),
       booking: {
         sameDay: { enabled: cfg.booking.sameDay.enabled, leadMinutes: cfg.booking.sameDay.leadMinutes },
         customerCancelMinutesBefore: cfg.booking.customerCancelMinutesBefore,
@@ -1919,6 +1931,7 @@ function createBookingService({
     if (ov.features && 'aiReception' in ov.features) keys.push('features.aiReception');
     if ('faq' in ov) keys.push('faq');
     if ('menus' in ov) keys.push('menus');
+    if ('coupons' in ov) keys.push('coupons');
     if (Array.isArray(ov.businessHoursSchedule) && ov.businessHoursSchedule.length) keys.push('businessHoursSchedule');
     return keys;
   }
@@ -1968,6 +1981,7 @@ function createBookingService({
       if (!pruneObj(out.features)) delete out.features;
     }
     if ('faq' in out && canonical(out.faq) === canonical(config.faq || [])) delete out.faq;
+    if ('coupons' in out && canonical(extractCouponsList(applyConfigOverrides(rawConfig, { coupons: out.coupons }))) === canonical(extractCouponsList(config))) delete out.coupons;
     if ('menus' in out) {
       const mergedMenus = mergeMenusWithConfig(rawConfig, out.menus, config.booking.slotMinutes);
       if (canonical(mergedMenus) === canonical(extractMenusList(config))) delete out.menus;
@@ -2071,6 +2085,7 @@ function createBookingService({
           if (key === 'businessHoursSchedule') delete nextValues.businessHoursSchedule;
           else if (key === 'faq') delete nextValues.faq;
           else if (key === 'menus') delete nextValues.menus;
+          else if (key === 'coupons') delete nextValues.coupons;
           else if (key === 'features.aiReception' && nextValues.features) delete nextValues.features.aiReception;
           else if (key === 'notify.owner' && nextValues.notify) delete nextValues.notify.owner;
           else if (key === 'notify.customer' && nextValues.notify) delete nextValues.notify.customer;
@@ -2163,8 +2178,11 @@ function createBookingService({
         if (validatedPatch.faq !== undefined) {
           nextValues.faq = validatedPatch.faq;
         }
+        if (validatedPatch.coupons !== undefined) {
+          nextValues.coupons = validatedPatch.coupons;
+        }
         if (validatedPatch.menus !== undefined) {
-          assertMenusKeepReferencedIds(rawConfig, validatedPatch.menus);
+          assertMenusKeepReferencedIds(nextValues.coupons !== undefined ? { ...rawConfig, coupons: nextValues.coupons } : rawConfig, validatedPatch.menus);
           nextValues.menus = validatedPatch.menus;
         }
       }
