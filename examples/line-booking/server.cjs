@@ -31,7 +31,7 @@ function loadEnv(file) {
   }
 }
 
-function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log = console, firestoreDb = null, anthropicClient = null, aiClient = null, mailTransport = null } = {}) {
+function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log = console, firestoreDb = null, anthropicClient = null, aiClient = null, mailTransport = null, lineTimeoutMs = undefined } = {}) {
   // Brackets / spaces pasted around keys and ids (「（ここにLIFF_ID）」 templates) are removed; odd values are explained.
   const checked = checkEnv(env);
   env = checked.env;
@@ -53,11 +53,16 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
   const dataFile = !useFirestore && env.DATA_FILE ? path.resolve(__dirname, env.DATA_FILE) : null;
   if (dataFile && fs.existsSync(dataFile)) store.load(JSON.parse(fs.readFileSync(dataFile, 'utf8')));
   const save = () => { if (dataFile) fs.writeFileSync(dataFile, JSON.stringify(store.dump(), null, 1), { mode: 0o600 }); };
-  const line = createLine({ loginChannelId: env.LINE_LOGIN_CHANNEL_ID, channelAccessToken: env.LINE_CHANNEL_ACCESS_TOKEN, fetchImpl, log });
+  const line = createLine({
+    loginChannelId: env.LINE_LOGIN_CHANNEL_ID,
+    channelAccessToken: env.LINE_CHANNEL_ACCESS_TOKEN,
+    fetchImpl, log,
+    ...(lineTimeoutMs !== undefined ? { timeoutMs: lineTimeoutMs } : {})
+  });
   if (!env.CANCEL_SECRET || env.CANCEL_SECRET.length < 32) throw new Error('CANCEL_SECRET (32+ characters) is required. See .env.example');
 
   const publicUrl = (env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
-  let customerNotifier = { notifyEvent: async () => ({ sent: false, channel: 'none' }), sendReminder: async () => ({ sent: false, channel: 'none' }), channelFor: () => 'none' };
+  let customerNotifier = { notifyEvent: async () => ({ sent: false, channel: 'none' }), sendReminder: async () => ({ sent: false, channel: 'none' }), channelFor: async () => 'none' };
   let sendOwnerNotice = async () => ({ sent: false, channel: 'none' });
   let notifQueue = null;
 
@@ -68,6 +73,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       onCommitted: async event => {
         const fromAi = event.actor?.via === RECEPTION_VIA || event.actor?.staffId === RECEPTION_ACTOR.staffId;
         const r = event.reservation;
+        let customerLineNotFriend = false;
         try {
           const retryKey = crypto.randomUUID();
           const res = await customerNotifier.notifyEvent(event, { retryKey });
@@ -79,17 +85,21 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
                 channel: res.channel, error: res.error, actorKind: event.actor?.kind || null
               });
             }
-          } else if (res && res.noDestination && r?.source === 'customer' && notifQueue) {
-            await notifQueue.recordNoDestination({
-              reservation: r, type: event.type, actorKind: event.actor?.kind || 'customer'
-            });
+          } else if (res && res.noDestination && notifQueue) {
+            if (res.reason === 'line_not_friend') customerLineNotFriend = true;
+            if (r?.source === 'customer' || (res.reason === 'line_not_friend' && !fromAi)) {
+              await notifQueue.recordNoDestination({
+                reservation: r, type: event.type, actorKind: event.actor?.kind || 'customer',
+                reason: res.reason || null
+              });
+            }
           }
         } catch (err) {
           log.error('お客様への通知に失敗しました（予約はできています）:', err.message);
         }
         // The owner hears about every customer booking, change and cancellation (effective notify.owner).
         if (event.actor?.kind === 'customer' || fromAi) {
-          const notice = ownerNoticeFor(event, { publicUrl });
+          const notice = ownerNoticeFor(event, { publicUrl, customerLineNotFriend });
           if (notice) {
             const retryKey = crypto.randomUUID();
             try {
@@ -103,7 +113,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
                   await notifQueue.recordFailure({
                     id: retryKey, reservation: r, target: 'owner', type: event.type,
                     channel: res.channel, error: res.error, actorKind: event.actor?.kind || 'customer',
-                    fromAi, previousStart
+                    fromAi, previousStart, customerLineNotFriend
                   });
                 }
               }
@@ -134,6 +144,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     getConfig: () => svc.getEffectiveConfig(),
     line,
     mailer: customerMailer,
+    getLineLink: uid => svc.getLineLink(uid),
     publicUrl,
     liffId: env.LIFF_ID || '',
     cancelTokenFor: svc.cancelTokenFor
@@ -163,8 +174,9 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     if (mode === 'line') {
       if (!ownerLineReady) return { sent: false, channel: 'none' };
       try {
-        const ok = await line.push(env.OWNER_LINE_USER_ID, n.text, { retryKey });
-        return ok ? { sent: true, channel: 'line' } : { sent: false, channel: 'line', error: 'LINE push failed' };
+        const pushed = await line.push(env.OWNER_LINE_USER_ID, n.text, { retryKey });
+        const ok = typeof pushed === 'object' ? !!pushed?.ok : !!pushed;
+        return ok ? { sent: true, channel: 'line' } : { sent: false, channel: 'line', error: (typeof pushed === 'object' && pushed?.error) || 'LINE push failed' };
       } catch (err) {
         return { sent: false, channel: 'line', error: err.message || 'LINE push failed' };
       }
@@ -177,18 +189,42 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     ...(now ? { now } : {}), log
   });
 
+  function logScheduledError(stepLabel, err, id = null) {
+    const loc = id ? `工程：${stepLabel}、予約ID：${id}` : `工程：${stepLabel}`;
+    log.error(`定期処理でエラー（${loc}）: ${err?.message || String(err)}`, err?.stack || '');
+  }
+
   async function runScheduled() {
-    const confirmed = await svc.autoConfirmDue();
+    const errors = [];
+    let confirmed = [];
+    try {
+      confirmed = await svc.autoConfirmDue();
+    } catch (err) {
+      logScheduledError('自動確定', err);
+      errors.push({ step: 'autoConfirm', message: String(err?.message || err) });
+    }
+
     // Claim each reminder right before sending it: if this run stops partway (instance stopped, timeout),
     // the reminders not yet attempted stay unclaimed and the next run sends them.
-    const dueIds = await svc.listDueReminders();
     const reminded = [], failed = [];
+    let dueIds = [];
+    try {
+      dueIds = await svc.listDueReminders();
+    } catch (err) {
+      logScheduledError('リマインド', err);
+      errors.push({ step: 'reminder', message: String(err?.message || err) });
+    }
     for (const id of dueIds) {
-      const r = await svc.claimReminder(id);
-      if (!r) continue;
-      const retryKey = crypto.randomUUID();
       try {
-        const res = await customerNotifier.sendReminder(r, { retryKey });
+        const r = await svc.claimReminder(id);
+        if (!r) continue;
+        const retryKey = crypto.randomUUID();
+        let res;
+        try {
+          res = await customerNotifier.sendReminder(r, { retryKey });
+        } catch (sendErr) {
+          res = { sent: false, channel: await customerNotifier.channelFor(r), error: sendErr?.message || 'send_failed' };
+        }
         if (res.sent) {
           await svc.recordReminderResult(r.id, { forKey: r.reminder.for, sent: true });
           reminded.push(r.id);
@@ -200,25 +236,44 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
             channel: res.channel, error: res.error, actorKind: 'system', reminderFor: r.reminder.for
           });
           failed.push(r.id);
+        } else if (res.noDestination) {
+          await svc.recordReminderResult(r.id, { forKey: r.reminder.for, skipped: true });
+          if (notifQueue && (r.source === 'customer' || res.reason === 'line_not_friend')) {
+            await notifQueue.recordNoDestination({
+              reservation: r, type: 'reminder', actorKind: 'system',
+              reason: res.reason || null, reminderFor: r.reminder.for
+            });
+          }
         } else {
           await svc.recordReminderResult(r.id, { forKey: r.reminder.for, skipped: true });
         }
       } catch (err) {
-        log.error('リマインド送信に失敗しました:', err.message);
-        await svc.recordReminderResult(r.id, { forKey: r.reminder.for, sent: false, error: err.message });
-        await notifQueue.recordFailure({
-          id: retryKey, reservation: r, target: 'customer', type: 'reminder',
-          channel: customerNotifier.channelFor(r), error: err.message, actorKind: 'system', reminderFor: r.reminder.for
-        });
-        failed.push(r.id);
+        logScheduledError('リマインド', err, id);
+        errors.push({ step: 'reminder', id, message: String(err?.message || err) });
       }
     }
-    const retryOut = await notifQueue.retryDue();
+
+    let retryOut = { retried: 0, unresolved: 0, errors: 0, errorDetails: [] };
+    try {
+      retryOut = await notifQueue.retryDue();
+      if (Array.isArray(retryOut.errorDetails) && retryOut.errorDetails.length) {
+        errors.push(...retryOut.errorDetails);
+      }
+    } catch (err) {
+      logScheduledError('再送', err);
+      errors.push({ step: 'retry', message: String(err?.message || err) });
+    }
+
     save();
+    const errorsByStep = { autoConfirm: 0, reminder: 0, retry: 0 };
+    for (const e of errors) if (e.step in errorsByStep) errorsByStep[e.step]++;
     return {
       confirmed, reminded, failed,
       notificationsRetried: retryOut.retried,
-      notificationsUnresolved: retryOut.unresolved
+      notificationsUnresolved: retryOut.unresolved,
+      errors,
+      errorCount: errors.length,
+      errorsByStep
     };
   }
 
@@ -312,14 +367,27 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       return send(res, 200, browserConfigScript(effConfig, { liffId: env.LIFF_ID, askEmail: liveAskEmail }), { 'Content-Type': 'text/javascript; charset=utf-8' });
     }
     if (req.method === 'POST' && p === '/api/line/webhook') {
-      // LINE Messaging API webhook (AI受付). Only requests signed with the channel secret are accepted.
+      // LINE Messaging API webhook (follow/unfollow + AI受付). Only requests signed with the channel secret are accepted.
       const raw = await readRaw(req);
       if (!verifySignature(env.LINE_CHANNEL_SECRET, raw, req.headers['x-line-signature'])) return send(res, 401, { code: 'bad_signature' });
+      let body; try { body = JSON.parse(raw.toString('utf8')); } catch (_) { return send(res, 400, { code: 'invalid_json' }); }
+      const events = Array.isArray(body.events) ? body.events : [];
+      // Record follow / unfollow even when AI受付 is OFF (never send a push on unfollow).
+      for (const ev of events) {
+        if ((ev.type === 'follow' || ev.type === 'unfollow') && ev.source?.type === 'user' && ev.source.userId) {
+          try {
+            await svc.setLineFriendship(ev.source.userId, ev.type === 'follow');
+            save();
+          } catch (err) {
+            log.error('LINE follow/unfollow の記録でエラー:', err.message);
+          }
+        }
+      }
       const effConfig = await svc.getEffectiveConfig();
       const activeReception = effConfig.features.aiReception ? ensureReception() : null;
       if (!activeReception) return send(res, 200, { ok: true, aiReception: false });
-      let body; try { body = JSON.parse(raw.toString('utf8')); } catch (_) { return send(res, 400, { code: 'invalid_json' }); }
-      for (const ev of body.events || []) {
+      for (const ev of events) {
+        if (ev.type === 'follow' || ev.type === 'unfollow') continue;
         try { await onLineEvent(ev, activeReception); }
         catch (err) {
           log.error('AI受付でエラー:', err.status || '', err.message);
@@ -332,14 +400,14 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       const body = await readBody(req);
       const who = await line.verifyIdToken(body.lineIdToken);
       const link = await svc.getLineLink(who.userId);
-      if (!link) return send(res, 200, { linked: false });
+      if (!link || !link.name || !link.phone) return send(res, 200, { linked: false });
       return send(res, 200, { linked: true, name: link.name, phone: maskPhone(link.phone) });
     }
     if (req.method === 'POST' && p === '/api/line/my-reservations') {
       const body = await readBody(req);
       const who = await line.verifyIdToken(body.lineIdToken);
       const [reservations, link] = await Promise.all([svc.listLineReservations(who.userId), svc.getLineLink(who.userId)]);
-      return send(res, 200, { reservations, linked: !!link });
+      return send(res, 200, { reservations, linked: !!(link && link.name && link.phone) });
     }
     if (req.method === 'POST' && p === '/api/line/unlink') {
       const body = await readBody(req);
@@ -425,7 +493,9 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         remindersSent: r.reminded.length,
         remindersFailed: r.failed.length,
         notificationsRetried: r.notificationsRetried,
-        notificationsUnresolved: r.notificationsUnresolved
+        notificationsUnresolved: r.notificationsUnresolved,
+        errors: r.errorCount,
+        errorsByStep: r.errorsByStep
       });
     }
     if (p.startsWith('/api/admin/')) {
@@ -589,6 +659,10 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         const out = await svc.setCustomerVisitRecord({ ...(await readBody(req)), customerId: m[1], reservationId: m[2] }, STAFF); save();
         return sendAdmin(out.ok ? 200 : 409, out);
       }
+      if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/dismiss-suggestion$/))) {
+        const out = await svc.dismissMergeSuggestion({ ...(await readBody(req)), customerId: m[1] }, STAFF); save();
+        return sendAdmin(out.ok ? 200 : 409, out);
+      }
       if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/merge$/))) {
         const out = await svc.mergeCustomers({ ...(await readBody(req)), targetId: m[1] }, STAFF); save();
         return sendAdmin(out.ok ? 200 : 409, out);
@@ -707,7 +781,7 @@ if (require.main === module) {
   const intervalMin = rawInterval === undefined || rawInterval === '' ? 0 : Number(rawInterval);
   if (Number.isFinite(intervalMin) && intervalMin > 0) {
     const timer = setInterval(() => {
-      runScheduled().catch(err => console.error('定期処理でエラー:', err.message));
+      runScheduled().catch(err => console.error('定期処理でエラー（工程：全般）:', err.message, err.stack || ''));
     }, intervalMin * 60 * 1000);
     if (timer.unref) timer.unref();
   }

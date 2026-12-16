@@ -157,6 +157,12 @@
   .merge-card.remove { border-color: #e8b4b4; background: #fff8f8; }
   .merge-card h4 { margin: 0 0 6px; font-size: .9rem; }
   .merge-card p { margin: 3px 0; }
+  .k-suggest-box { margin: 8px 0 12px; padding: 10px 12px; border: 1px solid #e0c78b; border-radius: 8px; background: #fffaf0; }
+  .k-suggest-title { display: block; margin-bottom: 6px; color: #5c4300; font-size: .95rem; }
+  .k-suggest-item { padding: 8px 0; border-top: 1px solid #efe0bd; }
+  .k-suggest-item:first-of-type { border-top: 0; padding-top: 2px; }
+  .k-suggest-info { margin: 0 0 6px; font-size: .9rem; }
+  .k-suggest-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; background: #fff3cd; border: 1px solid #e0c78b; color: #664d03; font-size: .78rem; font-weight: 600; }
   .settings-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
   .settings-tabs button { flex: 1 1 auto; font-size: .85rem; padding: 7px 10px; }
   .settings-group { border: 1px solid #e6e6e0; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; background: #fafaf8; }
@@ -290,6 +296,7 @@
         <div id="k-detail" hidden>
           <h3 id="k-name"></h3>
           <p id="k-info" class="note"></p>
+          <div id="k-suggestions" class="k-suggest-box" hidden></div>
           <div id="k-stats" class="karte-stats"></div>
           <div class="k-before-row">
             <label for="k-first-before" class="note">導入前からの来店歴（例：2024-05）</label>
@@ -847,7 +854,10 @@
         item.append(kindRow);
 
         if (n.status === 'no_destination') {
-          item.append(el('div', 'notif-warn', '連絡先がありません。お電話などでご連絡ください'));
+          const msg = n.reason === 'line_not_friend'
+            ? 'LINEの友だち追加がされていないため届いていません。お電話などでご連絡ください'
+            : '連絡先がありません。お電話などでご連絡ください';
+          item.append(el('div', 'notif-warn', msg));
         } else if (n.status === 'unknown') {
           item.append(el('div', 'notif-warn', '届いたか分かりません。必要なら再送してください'));
         } else if (n.lastError) {
@@ -2197,6 +2207,7 @@
     }
     for (const c of karteState.items) {
       const b = el('button', null, `${c.name} 様（${c.phone}・予約${c.visits}件${c.line ? '・LINE' : ''}）`);
+      if (c.hasMergeSuggestion) b.append(el('span', 'k-suggest-badge', '統合候補あり'));
       b.type = 'button';
       b.style.margin = '4px';
       b.onclick = () => openCustomer(c.id).catch(e => { $('error').textContent = e.message; });
@@ -2360,6 +2371,55 @@
     if (currentCustomer.line) infoParts.push('LINE連携あり');
     $('k-info').textContent = infoParts.join('　');
 
+    const sugBox = $('k-suggestions');
+    if (sugBox) {
+      sugBox.textContent = '';
+      const sugCands = currentCustomer.mergeSuggestion && Array.isArray(currentCustomer.mergeSuggestion.candidates)
+        ? currentCustomer.mergeSuggestion.candidates : [];
+      if (sugCands.length) {
+        sugBox.hidden = false;
+        sugBox.append(el('strong', 'k-suggest-title', '同じお名前・電話番号のカルテがあります'));
+        for (const cand of sugCands) {
+          const item = el('div', 'k-suggest-item');
+          const info = `${cand.name} 様　${cand.phone}　来店回数：${cand.visitCount || 0}回（予約${cand.visits || 0}件）　LINE連携：${cand.line ? 'あり' : 'なし'}`;
+          item.append(el('p', 'k-suggest-info', info));
+          const actions = el('div', 'panel-actions');
+          const mergeBtn = el('button', 'btn-primary', 'このカルテと統合する');
+          mergeBtn.type = 'button';
+          mergeBtn.onclick = () => openMergeCustomerModal(cand, currentCustomer);
+          const dismissBtn = el('button', null, '別の人なので無視');
+          dismissBtn.type = 'button';
+          dismissBtn.onclick = async () => {
+            dismissBtn.disabled = true;
+            $('k-msg').textContent = '';
+            try {
+              const out = await api(`/api/admin/customers/${encodeURIComponent(currentCustomer.id)}/dismiss-suggestion`, {
+                candidateId: cand.id,
+                expectedRevision: currentCustomer.revision
+              });
+              if (!out.ok) {
+                $('k-msg').textContent = errorText(out.code);
+                if (out.code === 'revision_conflict') await openCustomer(currentCustomer.id, { scroll: false });
+                return;
+              }
+              await searchCustomers({ reset: true });
+              await openCustomer(currentCustomer.id, { scroll: false });
+              $('k-msg').textContent = '統合候補を無視しました。';
+            } catch (err) {
+              $('k-msg').textContent = err.message;
+            } finally {
+              dismissBtn.disabled = false;
+            }
+          };
+          actions.append(mergeBtn, dismissBtn);
+          item.append(actions);
+          sugBox.append(item);
+        }
+      } else {
+        sugBox.hidden = true;
+      }
+    }
+
     const statParts = [
       `来店回数：${currentCustomer.visitCount || 0}回`,
       `初回来店日：${currentCustomer.firstVisitDate ? longLabel(currentCustomer.firstVisitDate) : 'なし'}`,
@@ -2444,19 +2504,27 @@
     });
   }
 
-  function openMergeCustomerModal(target) {
+  function openMergeCustomerModal(target, preselectedSource = null) {
     openModal('別のカルテと統合', body => {
-      body.append(el('p', 'note', `残すカルテ：${target.name} 様（${target.phone}）\n統合して消す相手のカルテを探して選んでください。`));
-      const row = el('div', 'karte-search-row');
-      const qIn = document.createElement('input'); qIn.type = 'search'; qIn.placeholder = '相手のお名前か電話番号';
-      const qBtn = el('button', null, '探す'); qBtn.type = 'button';
-      row.append(qIn, qBtn);
-      const listBox = el('div');
       const confirmBox = el('div');
       const feedback = el('div');
-      body.append(row, listBox, confirmBox, feedback);
+      let listBox = null;
+      let qIn = null;
+      let qBtn = null;
+      if (!preselectedSource) {
+        body.append(el('p', 'note', `残すカルテ：${target.name} 様（${target.phone}）\n統合して消す相手のカルテを探して選んでください。`));
+        const row = el('div', 'karte-search-row');
+        qIn = document.createElement('input'); qIn.type = 'search'; qIn.placeholder = '相手のお名前か電話番号';
+        qBtn = el('button', null, '探す'); qBtn.type = 'button';
+        row.append(qIn, qBtn);
+        listBox = el('div');
+        body.append(row, listBox, confirmBox, feedback);
+      } else {
+        body.append(confirmBox, feedback);
+      }
 
       async function renderCandidates() {
+        if (!listBox || !qIn) return;
         listBox.textContent = '';
         confirmBox.textContent = '';
         feedback.textContent = '';
@@ -2499,7 +2567,7 @@
         const actions = el('div', 'panel-actions');
         const okBtn = el('button', 'danger-solid', '統合する（元に戻せません）'); okBtn.type = 'button';
         const cancelBtn = el('button', null, 'やめる'); cancelBtn.type = 'button';
-        cancelBtn.onclick = () => { confirmBox.textContent = ''; };
+        cancelBtn.onclick = () => { if (preselectedSource) closeModal(); else confirmBox.textContent = ''; };
         okBtn.onclick = async () => {
           okBtn.disabled = true;
           feedback.textContent = '';
@@ -2525,8 +2593,12 @@
         confirmBox.append(box);
       }
 
-      qBtn.onclick = renderCandidates;
-      renderCandidates();
+      if (preselectedSource) {
+        showMergeConfirm(preselectedSource);
+      } else {
+        qBtn.onclick = renderCandidates;
+        renderCandidates();
+      }
     });
   }
 
@@ -3337,9 +3409,9 @@
       function renderRulesTab() {
         const eff = settingsData.effective.booking;
 
-        // 当日予約
+        // 当日予約・予約の締切
         const gSame = el('div', 'settings-group');
-        gSame.append(el('h3', null, '当日予約'));
+        gSame.append(el('h3', null, '当日予約・予約の締切'));
         const sameLb = el('label', 'settings-check');
         const sameCb = document.createElement('input'); sameCb.type = 'checkbox'; sameCb.checked = !!eff.sameDay.enabled;
         sameLb.append(sameCb, document.createTextNode('当日予約を受け付ける'));
@@ -3347,10 +3419,7 @@
         const leadIn = document.createElement('input');
         leadIn.type = 'text'; leadIn.inputMode = 'numeric'; leadIn.maxLength = 4;
         leadIn.value = String(eff.sameDay.leadMinutes);
-        leadRow.append(el('span', null, '開始の何分前まで受け付けるか：'), leadIn, el('span', null, '分前まで'));
-        const syncLead = () => { leadIn.disabled = !sameCb.checked; };
-        sameCb.addEventListener('change', syncLead);
-        syncLead();
+        leadRow.append(el('span', null, '予約の締切：開始の何分前まで受け付けるか（日付をまたいでも効きます）'), leadIn, el('span', null, '分前まで'));
         gSame.append(sameLb, leadRow);
 
         // キャンセル期限
@@ -4050,7 +4119,8 @@
 
         const rows = [
           ['メニュー', menuValText, ['menus'], ['menus']],
-          ['当日予約', eff.booking.sameDay.enabled ? `受け付ける（${eff.booking.sameDay.leadMinutes}分前まで）` : '受け付けない', ['booking.sameDay.enabled', 'booking.sameDay.leadMinutes'], ['booking.sameDay']],
+          ['当日予約', eff.booking.sameDay.enabled ? '受け付ける' : '受け付けない', ['booking.sameDay.enabled'], ['booking.sameDay.enabled']],
+          ['予約の締切', `開始の${eff.booking.sameDay.leadMinutes}分前まで`, ['booking.sameDay.leadMinutes'], ['booking.sameDay.leadMinutes']],
           ['お客様のキャンセル期限', formatCancelMinutesLabel(eff.booking.customerCancelMinutesBefore), ['booking.customerCancelMinutesBefore'], ['booking.customerCancelMinutesBefore']],
           ['予約できる先の上限', `${eff.booking.maxDaysAhead}日先まで`, ['booking.maxDaysAhead'], ['booking.maxDaysAhead']],
           ['予約の承認制', eff.booking.approval.enabled ? 'ON（承認制）' : 'OFF（即時確定）', ['booking.approval.enabled'], ['booking.approval']],

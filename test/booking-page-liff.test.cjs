@@ -17,7 +17,7 @@ function fakeElement() {
   return new Proxy(props, { get: (t, k) => (k in t ? t[k] : fn), set: (t, k, v) => { t[k] = v; return true; } });
 }
 
-async function openPage({ liffId = '1000000000-dummyLif', inClient, loggedIn, askEmail = false }) {
+async function openPage({ liffId = '1000000000-dummyLif', inClient, loggedIn, askEmail = false, lineUrl = '', friendFlag = true, friendshipError = false }) {
   const calls = [];
   const elements = new Map();
   const $ = id => { if (!elements.has(id)) elements.set(id, fakeElement()); return elements.get(id); };
@@ -27,7 +27,13 @@ async function openPage({ liffId = '1000000000-dummyLif', inClient, loggedIn, as
     isLoggedIn: () => loggedIn,
     login: () => { calls.push(['login']); },
     getIDToken: () => 'id-token',
-    getProfile: async () => ({ displayName: 'LINEの名前' })
+    getProfile: async () => ({ displayName: 'LINEの名前' }),
+    getFriendship: async () => {
+      calls.push(['getFriendship']);
+      if (friendshipError) throw new Error('not_linked');
+      return { friendFlag };
+    },
+    openWindow: opts => { calls.push(['openWindow', opts]); }
   };
   const document = {
     getElementById: $,
@@ -38,7 +44,7 @@ async function openPage({ liffId = '1000000000-dummyLif', inClient, loggedIn, as
   };
   const fetched = [];
   const fetch = async url => { fetched.push(url); return { ok: true, status: 200, json: async () => ({ menus: [] }) }; };
-  const window = { SALON: { name: 'テストヘア', timeZone: 'Asia/Tokyo', liffId, askEmail }, scrollTo() {}, addEventListener() {} };
+  const window = { SALON: { name: 'テストヘア', timeZone: 'Asia/Tokyo', liffId, askEmail, lineUrl }, scrollTo() {}, addEventListener() {} };
   const errors = [];
   const ctx = vm.createContext({ window, document, liff, fetch, crypto: { randomUUID: () => 'x' }, Intl, Date, Math, JSON, Promise, URLSearchParams,
     console: { error: e => errors.push(e), log() {} } });
@@ -84,11 +90,44 @@ test('no LIFF id (e.g. the GitHub Pages demo): the LINE SDK is not even loaded',
   assert.ok(p.fetched.includes('/api/menus'));
 });
 
-test('askEmail: shown and required for WEB booking, hidden when opened inside LINE (LIFF)', async () => {
+test('askEmail: shown and required for WEB booking, hidden when opened inside LINE (LIFF) as friend', async () => {
   const web = await openPage({ inClient: false, loggedIn: false, askEmail: true });
   assert.equal(web.$('emailField').hidden, false);
   assert.equal(web.$('email').required, true);
-  const line = await openPage({ inClient: true, loggedIn: true, askEmail: true });
+  const line = await openPage({ inClient: true, loggedIn: true, askEmail: true, friendFlag: true });
   assert.equal(line.$('emailField').hidden, true);
   assert.notEqual(line.$('email').required, true);
+  assert.equal(line.$('line-status').hidden, false);
+  assert.equal(line.$('line-status').textContent, 'ご予約の内容はLINEにもお送りします。');
+});
+
+test('LIFF not-friend (friendFlag=false): hides LINE notice, shows friend prompt + add button + optional email + empty-email warning', async () => {
+  const p = await openPage({ inClient: true, loggedIn: true, askEmail: true, lineUrl: 'https://lin.ee/example', friendFlag: false });
+  assert.equal(p.$('line-status').hidden, true);
+  assert.equal(p.$('lineFriendBox').hidden, false);
+  assert.equal(p.$('lineFriendMsg').textContent, 'LINEでお知らせを受け取るには、公式アカウントの友だち追加が必要です。');
+  assert.equal(p.$('lineAddFriendBtn').hidden, false);
+  p.$('lineAddFriendBtn').onclick();
+  const opened = p.calls.filter(c => c[0] === 'openWindow');
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0][1].url, 'https://lin.ee/example');
+  assert.equal(opened[0][1].external, true);
+  assert.equal(p.$('emailField').hidden, false);
+  assert.equal(p.$('email').required, false);
+  assert.equal(p.$('emailNoNoticeWarn').hidden, false);
+  assert.equal(p.$('emailNoNoticeWarn').textContent, 'メールも入れない場合、ご予約の確認やリマインドは届きません');
+
+  // Without salon.lineUrl -> add button stays hidden
+  const pNoUrl = await openPage({ inClient: true, loggedIn: true, askEmail: true, lineUrl: '', friendFlag: false });
+  assert.equal(pNoUrl.$('lineFriendBox').hidden, false);
+  assert.equal(pNoUrl.$('lineAddFriendBtn').hidden, true);
+});
+
+test('LIFF getFriendship fails: hides LINE notice and friend box, shows optional email field', async () => {
+  const p = await openPage({ inClient: true, loggedIn: true, askEmail: true, lineUrl: 'https://lin.ee/example', friendshipError: true });
+  assert.equal(p.$('line-status').hidden, true);
+  assert.equal(p.$('lineFriendBox').hidden, true);
+  assert.equal(p.$('emailField').hidden, false);
+  assert.equal(p.$('email').required, false);
+  assert.equal(p.$('emailNoNoticeWarn').hidden, true);
 });

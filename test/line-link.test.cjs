@@ -267,8 +267,8 @@ test('fake ID token returns 403 on me/my-reservations/cancel/unlink; other user 
   assert.equal(cancelLate.body.code, 'cancel_deadline_passed');
 });
 
-test('karte ON: 1 matching unlinked karte merges with lineUserId; 2 matching unlinked kartes are left untouched', async t => {
-  // Case 1: 1 matching unlinked karte -> merged into the same customer record
+test('karte ON: LINE booking never auto-attaches to matching unlinked kartes (1 or 2+), records mergeSuggestion instead', async t => {
+  // Case 1: 1 matching unlinked karte -> NOT auto-merged; new LINE karte records mergeSuggestion
   const s1 = await start({ config: { features: { homepage: false, aiReception: false, karte: true } } });
   t.after(s1.close);
 
@@ -288,23 +288,30 @@ test('karte ON: 1 matching unlinked karte merges with lineUserId; 2 matching unl
     method: 'POST', headers: ADMIN_HDR, body: { requestId: 'km-note-00001', text: '前回の施術メモ' }
   });
 
-  // Same name + phone books via LINE -> merges into webCustId!
+  // Same name + phone books via LINE -> separate LINE karte with mergeSuggestion; existing karte stays unlinked
   const lineB = await s1.call('/api/reservations', {
     method: 'POST',
     body: { requestId: 'km-line-00001', menuIds: ['cut'], date: '2026-12-11', time: '11:00', customer: { name: '鈴木 一郎', phone: '09022223333' }, lineIdToken: 'token-a' }
   });
   assert.equal(lineB.status, 200);
   const afterCusts = (await s1.call('/api/admin/customers', { headers: ADMIN_HDR })).body;
-  assert.equal(afterCusts.length, 1, 'merged into single customer record');
-  assert.equal(afterCusts[0].id, webCustId);
-  assert.equal(afterCusts[0].line, true);
-  assert.equal(afterCusts[0].visits, 2);
+  assert.equal(afterCusts.length, 2, 'kept separate until owner approves merge');
+  const existingAfter = afterCusts.find(c => c.id === webCustId);
+  const newLineCust = afterCusts.find(c => c.id !== webCustId);
+  assert.equal(existingAfter.line, false, 'existing unlinked karte must not have LINE attached');
+  assert.equal(existingAfter.visits, 1);
+  assert.equal(newLineCust.line, true);
+  assert.equal(newLineCust.hasMergeSuggestion, true);
 
-  const detail = (await s1.call(`/api/admin/customers/${webCustId}`, { headers: ADMIN_HDR })).body;
-  assert.equal(detail.notes.length, 1);
-  assert.equal(detail.notes[0].text, '前回の施術メモ');
+  const newDetail = (await s1.call(`/api/admin/customers/${newLineCust.id}`, { headers: ADMIN_HDR })).body;
+  assert.deepEqual(newDetail.mergeSuggestion.candidateIds, [webCustId]);
 
-  // Case 2: 2 matching unlinked kartes -> neither is touched; LINE customer gets its own karte
+  const existingDetail = (await s1.call(`/api/admin/customers/${webCustId}`, { headers: ADMIN_HDR })).body;
+  assert.equal(existingDetail.notes.length, 1);
+  assert.equal(existingDetail.notes[0].text, '前回の施術メモ');
+  assert.equal(existingDetail.mergeSuggestion, null);
+
+  // Case 2: 2 matching unlinked kartes -> neither is touched; LINE customer gets its own karte with both in mergeSuggestion
   const s2 = await start({ config: { features: { homepage: false, aiReception: false, karte: true } } });
   t.after(s2.close);
   await s2.store.runTransaction(async tx => {
@@ -321,6 +328,9 @@ test('karte ON: 1 matching unlinked karte merges with lineUserId; 2 matching unl
   assert.equal(dump2['customers/c_dup_2'].lineUserId, null, 'dup 2 must remain untouched');
   const custs2 = (await s2.call('/api/admin/customers', { headers: ADMIN_HDR })).body;
   assert.equal(custs2.length, 3, 'LINE customer gets a separate karte when 2+ unlinked matches exist');
+  const lineCust2 = custs2.find(c => c.line);
+  const detail2 = (await s2.call(`/api/admin/customers/${lineCust2.id}`, { headers: ADMIN_HDR })).body;
+  assert.deepEqual([...detail2.mergeSuggestion.candidateIds].sort(), ['c_dup_1', 'c_dup_2']);
 });
 
 test('LINE confirmation and reminder messages include My Page LIFF URL only when LIFF_ID is configured', async t => {
@@ -405,7 +415,7 @@ test('mypage.html, app.js linked LIFF UI, and richmenu maker My Page option work
     if (url === '/api/reservations') { posted.push(JSON.parse(opts.body)); return { ok: true, status: 200, json: async () => ({ ok: true, reservation: { id: 'r1', status: 'confirmed' }, cancelUrl: 'https://x/c' }) }; }
     return { ok: true, status: 200, json: async () => ({}) };
   };
-  const liff = { init: async () => {}, isInClient: () => true, isLoggedIn: () => true, login: () => {}, getIDToken: () => 'tok-1', getProfile: async () => ({ displayName: 'LINE名' }) };
+  const liff = { init: async () => {}, isInClient: () => true, isLoggedIn: () => true, login: () => {}, getIDToken: () => 'tok-1', getProfile: async () => ({ displayName: 'LINE名' }), getFriendship: async () => ({ friendFlag: true }) };
   const document = {
     title: '', getElementById: $, documentElement: { style: { setProperty() {} } }, head: { append: s => setImmediate(s.onload) }, addEventListener() {},
     createElement: tag => {

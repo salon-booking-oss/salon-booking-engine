@@ -105,6 +105,10 @@ body.booking { --accent: #234f43; --accent-soft: color-mix(in srgb, var(--accent
 .booking .line-linked-box { margin: 8px 0 12px; padding: 12px 14px; border: 1px solid #d9d4c7; border-radius: 8px; background: #faf9f6; }
 .booking .line-linked-info { margin: 0 0 8px; white-space: pre-line; font-weight: 500; }
 .booking .line-edit-btn { min-height: 38px; padding: 6px 14px; font-size: 14px; }
+.booking .line-friend-box { margin: 0 0 14px; padding: 12px 14px; border: 1px solid #e0c78b; border-radius: 8px; background: #fffaf0; }
+.booking .line-friend-msg { margin: 0; font-size: 14px; color: #5c4300; }
+.booking .line-friend-btn { margin-top: 8px; min-height: 40px; padding: 6px 14px; font-size: 14px; background: #06c755; border-color: #06c755; color: #fff; font-weight: 600; }
+.booking .email-no-notice { margin-top: 4px; font-size: 12px; color: #8a5300; }
 .booking .actions { display: flex; gap: 12px; margin-top: 24px; }
 .booking .actions button { padding: 12px 18px; }
 .booking .actions .btn { flex: 1; }

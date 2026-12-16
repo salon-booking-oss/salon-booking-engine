@@ -122,7 +122,8 @@ async function openBookingPage({
     isLoggedIn: () => loggedIn,
     login: () => {},
     getIDToken: () => 'id-token-1',
-    getProfile: async () => ({ displayName: 'LINE太郎' })
+    getProfile: async () => ({ displayName: 'LINE太郎' }),
+    getFriendship: async () => ({ friendFlag: true })
   };
   const menuButtons = [];
   const slotButtons = [];

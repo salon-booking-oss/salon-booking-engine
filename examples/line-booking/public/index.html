@@ -15,6 +15,10 @@
     <p>RESERVATION / ご予約</p>
   </header>
   <p id="line-status" class="hint" hidden></p>
+  <div id="lineFriendBox" class="line-friend-box" hidden>
+    <p id="lineFriendMsg" class="line-friend-msg"></p>
+    <button id="lineAddFriendBtn" type="button" class="line-friend-btn" hidden>公式アカウントを友だち追加</button>
+  </div>
 
   <form id="bookingForm" data-step="menu" novalidate>
     <ol class="steps" aria-label="予約の手順"><li id="step-menu" aria-current="step">1 メニュー</li><li id="step-date">2 日時</li><li id="step-customer">3 お客様情報</li><li id="step-review">4 確認</li></ol>
@@ -62,16 +66,17 @@
         <label for="phone">電話番号（必須）</label>
         <input type="tel" id="phone" name="phone" inputmode="tel" autocomplete="tel" maxlength="40" placeholder="090-1234-5678" aria-describedby="phoneHint" required>
         <p id="phoneHint" class="hint">ハイフンあり・なし、どちらでも入力できます。</p>
-        <div id="emailField" hidden>
-          <label for="email">メールアドレス（必須）</label>
-          <input type="email" id="email" name="email" inputmode="email" autocomplete="email" maxlength="254" placeholder="example@example.com" aria-describedby="emailHint">
-          <p id="emailHint" class="hint">ご予約の確認メールと前日のお知らせをお送りします。</p>
-        </div>
-        <div id="rememberField" class="remember-field" hidden>
-          <label class="policy-check" for="rememberCustomer"><input id="rememberCustomer" type="checkbox" aria-describedby="rememberHint"><span>次回のために、お名前・電話番号・メールアドレスをこの端末に記憶する</span></label>
-          <p id="rememberHint" class="hint remember-hint">共用のパソコン・タブレットではチェックしないでください</p>
-          <button id="clearRemembered" type="button" class="remember-clear" hidden>記憶した情報を消す</button>
-        </div>
+      </div>
+      <div id="emailField" hidden>
+        <label id="emailLabel" for="email">メールアドレス（必須）</label>
+        <input type="email" id="email" name="email" inputmode="email" autocomplete="email" maxlength="254" placeholder="example@example.com" aria-describedby="emailHint">
+        <p id="emailHint" class="hint">ご予約の確認メールと前日のお知らせをお送りします。</p>
+        <p id="emailNoNoticeWarn" class="hint email-no-notice" hidden></p>
+      </div>
+      <div id="rememberField" class="remember-field" hidden>
+        <label class="policy-check" for="rememberCustomer"><input id="rememberCustomer" type="checkbox" aria-describedby="rememberHint"><span>次回のために、お名前・電話番号・メールアドレスをこの端末に記憶する</span></label>
+        <p id="rememberHint" class="hint remember-hint">共用のパソコン・タブレットではチェックしないでください</p>
+        <button id="clearRemembered" type="button" class="remember-clear" hidden>記憶した情報を消す</button>
       </div>
       <label for="note">メッセージ・ご要望があればどうぞ（任意）</label>
       <textarea id="note" name="note" rows="2" maxlength="500"></textarea>

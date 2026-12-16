@@ -31,7 +31,7 @@ function createNotificationQueue({
 
   async function recordFailure({
     id = crypto.randomUUID(), reservation, target, type, channel, error,
-    actorKind = null, fromAi = false, previousStart = null, reminderFor = null
+    actorKind = null, fromAi = false, previousStart = null, reminderFor = null, customerLineNotFriend = false
   }) {
     const t = isoNow();
     const doc = {
@@ -45,6 +45,7 @@ function createNotificationQueue({
       ...(fromAi ? { fromAi: true } : {}),
       ...(previousStart ? { previousStart } : {}),
       ...(reminderFor ? { reminderFor } : {}),
+      ...(customerLineNotFriend ? { customerLineNotFriend: true } : {}),
       attempts: 1,
       status: 'retrying',
       lastError: String(error || 'send_failed').slice(0, 500),
@@ -56,7 +57,7 @@ function createNotificationQueue({
     return doc;
   }
 
-  async function recordNoDestination({ reservation, type, actorKind = 'customer' }) {
+  async function recordNoDestination({ reservation, type, actorKind = 'customer', reason = null, reminderFor = null }) {
     const t = isoNow();
     const doc = {
       id: crypto.randomUUID(),
@@ -66,6 +67,8 @@ function createNotificationQueue({
       type,
       channel: 'none',
       actorKind,
+      ...(reason ? { reason } : {}),
+      ...(reminderFor ? { reminderFor } : {}),
       attempts: 0,
       status: 'no_destination',
       lastError: null,
@@ -113,7 +116,7 @@ function createNotificationQueue({
   async function deliverDoc(doc, reservation) {
     if (doc.target === 'owner') {
       const event = rebuildEvent(doc, reservation);
-      const notice = ownerNoticeFor(event, { publicUrl });
+      const notice = ownerNoticeFor(event, { publicUrl, customerLineNotFriend: !!doc.customerLineNotFriend });
       if (!notice) return { sent: false, error: 'no_owner_notice' };
       return sendOwnerNotice(notice, { retryKey: doc.id });
     }
@@ -158,7 +161,7 @@ function createNotificationQueue({
       const rem = data.reminder;
       if (!rem || !rem.claimedAt || rem.sentAt || rem.error || rem.skippedAt || rem.unknownRecordedAt) continue;
       if (rem.claimedAt > cutoffIso) continue;
-      const ch = customerNotifier.channelFor ? customerNotifier.channelFor(data) : 'none';
+      const ch = customerNotifier.channelFor ? await customerNotifier.channelFor(data) : 'none';
       if (ch === 'none') continue;
       const notifId = crypto.randomUUID();
       await store.runTransaction(async tx => {
@@ -194,57 +197,86 @@ function createNotificationQueue({
   // Retries all due notifications (status === 'retrying' && nextAttemptAt <= now).
   // Atomically claims each record in a transaction before sending to prevent double sends.
   async function retryDue() {
-    await recoverStale();
+    const errorDetails = [];
+    try {
+      await recoverStale();
+    } catch (err) {
+      const msg = String(err?.message || err);
+      log.error(`定期処理でエラー（工程：再送）: ${msg}`, err?.stack || '');
+      errorDetails.push({ step: 'retry', message: msg });
+    }
     const nowIso = isoNow();
     let retried = 0, unresolved = 0;
-    for (const { data } of await store.list('notifications/')) {
+    let items;
+    try {
+      items = await store.list('notifications/');
+    } catch (err) {
+      const msg = String(err?.message || err);
+      log.error(`定期処理でエラー（工程：再送）: ${msg}`, err?.stack || '');
+      errorDetails.push({ step: 'retry', message: msg });
+      return { retried, unresolved, errors: errorDetails.length, errorDetails };
+    }
+    for (const { data } of items) {
       if (data.status !== 'retrying' || !data.nextAttemptAt || data.nextAttemptAt > nowIso) continue;
-      const claimed = await store.runTransaction(async tx => {
-        const cur = await tx.get(notifPath(data.id));
-        if (!cur.exists) return null;
-        const d = cur.data;
-        if (d.status !== 'retrying' || !d.nextAttemptAt || d.nextAttemptAt > nowIso) return null;
-        const next = { ...d, status: 'sending', attempts: (d.attempts || 1) + 1, sendingAt: nowIso, updatedAt: nowIso };
-        tx.set(notifPath(d.id), next);
-        return next;
-      });
-      if (!claimed) continue;
-
-      const resDoc = await store.get(resPath(claimed.reservationId));
-      const reservation = resDoc.exists ? resDoc.data : null;
-      if (isObsolete(claimed, reservation)) {
-        await saveDoc(claimed.id, d => ({ ...d, status: 'obsolete', nextAttemptAt: null, updatedAt: isoNow() }));
-        continue;
-      }
-
-      retried++;
-      let result;
       try {
-        result = await deliverDoc(claimed, reservation);
-      } catch (err) {
-        result = { sent: false, error: err.message || 'send_failed' };
-      }
+        const claimed = await store.runTransaction(async tx => {
+          const cur = await tx.get(notifPath(data.id));
+          if (!cur.exists) return null;
+          const d = cur.data;
+          if (d.status !== 'retrying' || !d.nextAttemptAt || d.nextAttemptAt > nowIso) return null;
+          const next = { ...d, status: 'sending', attempts: (d.attempts || 1) + 1, sendingAt: nowIso, updatedAt: nowIso };
+          tx.set(notifPath(d.id), next);
+          return next;
+        });
+        if (!claimed) continue;
 
-      if (result && result.sent) {
-        await saveDoc(claimed.id, d => ({ ...d, status: 'sent', sentAt: isoNow(), lastError: null, nextAttemptAt: null, updatedAt: isoNow() }));
-        if (claimed.type === 'reminder' && svc?.recordReminderResult) {
-          await svc.recordReminderResult(reservation.id, { forKey: claimed.reminderFor, sent: true });
+        const resDoc = await store.get(resPath(claimed.reservationId));
+        const reservation = resDoc.exists ? resDoc.data : null;
+        if (isObsolete(claimed, reservation)) {
+          await saveDoc(claimed.id, d => ({ ...d, status: 'obsolete', nextAttemptAt: null, updatedAt: isoNow() }));
+          continue;
         }
-      } else {
-        const errMsg = String(result?.error || 'send_failed').slice(0, 500);
-        log.error('通知の再送に失敗しました:', claimed.id, errMsg);
-        if (claimed.attempts >= MAX_ATTEMPTS) {
-          unresolved++;
-          await saveDoc(claimed.id, d => ({ ...d, status: 'unresolved', lastError: errMsg, nextAttemptAt: null, updatedAt: isoNow() }));
+
+        retried++;
+        let result;
+        try {
+          result = await deliverDoc(claimed, reservation);
+        } catch (err) {
+          result = { sent: false, error: err.message || 'send_failed' };
+        }
+
+        if (result && result.sent) {
+          await saveDoc(claimed.id, d => ({ ...d, status: 'sent', sentAt: isoNow(), lastError: null, nextAttemptAt: null, updatedAt: isoNow() }));
+          if (claimed.type === 'reminder' && svc?.recordReminderResult) {
+            await svc.recordReminderResult(reservation.id, { forKey: claimed.reminderFor, sent: true });
+          }
+        } else if (result && result.noDestination) {
+          await saveDoc(claimed.id, d => ({
+            ...d, status: 'no_destination', channel: 'none',
+            ...(result.reason ? { reason: result.reason } : {}),
+            lastError: null, nextAttemptAt: null, updatedAt: isoNow()
+          }));
         } else {
-          await saveDoc(claimed.id, d => ({ ...d, status: 'retrying', lastError: errMsg, nextAttemptAt: nextAfter(claimed.attempts), updatedAt: isoNow() }));
+          const errMsg = String(result?.error || 'send_failed').slice(0, 500);
+          log.error('通知の再送に失敗しました:', claimed.id, errMsg);
+          if (claimed.attempts >= MAX_ATTEMPTS) {
+            unresolved++;
+            await saveDoc(claimed.id, d => ({ ...d, status: 'unresolved', lastError: errMsg, nextAttemptAt: null, updatedAt: isoNow() }));
+          } else {
+            await saveDoc(claimed.id, d => ({ ...d, status: 'retrying', lastError: errMsg, nextAttemptAt: nextAfter(claimed.attempts), updatedAt: isoNow() }));
+          }
+          if (claimed.type === 'reminder' && svc?.recordReminderResult) {
+            await svc.recordReminderResult(reservation.id, { forKey: claimed.reminderFor, sent: false, error: errMsg });
+          }
         }
-        if (claimed.type === 'reminder' && svc?.recordReminderResult) {
-          await svc.recordReminderResult(reservation.id, { forKey: claimed.reminderFor, sent: false, error: errMsg });
-        }
+      } catch (err) {
+        const msg = String(err?.message || err);
+        const resId = data.reservationId || data.id;
+        log.error(`定期処理でエラー（工程：再送、予約ID：${resId}）: ${msg}`, err?.stack || '');
+        errorDetails.push({ step: 'retry', id: resId, message: msg });
       }
     }
-    return { retried, unresolved };
+    return { retried, unresolved, errors: errorDetails.length, errorDetails };
   }
 
   async function list({ status = 'open' } = {}) {
@@ -266,6 +298,7 @@ function createNotificationQueue({
         target: n.target,
         type: n.type,
         channel: n.channel,
+        reason: n.reason || null,
         attempts: n.attempts,
         status: n.status,
         lastError: n.lastError || null,
@@ -319,6 +352,14 @@ function createNotificationQueue({
         await svc.recordReminderResult(reservation.id, { forKey: doc.reminderFor, sent: true });
       }
       return { ok: true, status: 200, notification: updated };
+    }
+    if (result && result.noDestination) {
+      const updated = await saveDoc(doc.id, d => ({
+        ...d, status: 'no_destination', channel: 'none',
+        ...(result.reason ? { reason: result.reason } : {}),
+        lastError: null, nextAttemptAt: null, updatedAt: isoNow()
+      }));
+      return { ok: false, status: 409, code: 'no_destination', reason: result.reason || null, notification: updated };
     }
     const errMsg = String(result?.error || 'send_failed').slice(0, 500);
     const updated = await saveDoc(doc.id, d => ({ ...d, status: 'unresolved', lastError: errMsg, nextAttemptAt: null, updatedAt: isoNow() }));
