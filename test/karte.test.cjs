@@ -531,6 +531,7 @@ test('pagination (20 per page), features.karte:false returns 404 on every karte 
     ['POST', '/api/admin/customers/c123/notes', { requestId: rid(), text: 'hi' }],
     ['POST', '/api/admin/customers/c123/profile', { profileNote: 'hi', expectedRevision: 1 }],
     ['POST', '/api/admin/customers/c123/visits/r123', { treatment: 'cut', expectedRevision: 1 }],
+    ['POST', '/api/admin/customers/c123/dismiss-suggestion', { candidateId: 'c456', expectedRevision: 1 }],
     ['POST', '/api/admin/customers/c123/merge', { sourceId: 'c456' }],
     ['POST', '/api/admin/customers/c123/delete', { confirmName: 'A' }]
   ];
@@ -549,6 +550,10 @@ test('pagination (20 per page), features.karte:false returns 404 on every karte 
   assert.match(html, /この方の予約を追加/);
   assert.match(html, /別のカルテと統合/);
   assert.match(html, /統合する（元に戻せません）/);
+  assert.match(html, /同じお名前・電話番号のカルテがあります/);
+  assert.match(html, /このカルテと統合する/);
+  assert.match(html, /別の人なので無視/);
+  assert.match(html, /統合候補あり/);
   assert.match(html, /このお客様のデータを削除/);
   assert.match(html, /施術記録を書く/);
   assert.match(html, /もっと見る/);
@@ -584,4 +589,168 @@ test('pagination (20 per page), features.karte:false returns 404 on every karte 
   const m = html.match(/<script>([\s\S]*?)<\/script>/);
   assert.ok(m);
   assert.doesNotThrow(() => new vm.Script(m[1]));
+});
+
+test('karte security (Fix D): LINE/WEB never hijack existing karte LINE or email; mergeSuggestion created, merged, or dismissed', async t => {
+  const s = await startServer({ nowIso: '2026-12-01T00:00:00.000Z' });
+  t.after(s.close);
+
+  // 1. Existing unlinked karte (山田 太郎 / 090-1234-5678, with email)
+  const web1 = await s.call('/api/reservations', {
+    method: 'POST',
+    body: {
+      requestId: rid(), menuIds: ['cut'], date: '2026-12-02', time: '11:00',
+      customer: { name: '山田 太郎', phone: '090-1234-5678', email: 'real@example.invalid' }
+    }
+  });
+  assert.equal(web1.status, 200);
+  const webCustId = (await s.store.get('reservations/' + web1.body.reservation.id)).data.customerId;
+
+  // 2. Another user books via LINE with the same name & phone -> does NOT attach LINE to webCustId!
+  const line1 = await s.call('/api/reservations', {
+    method: 'POST',
+    body: {
+      requestId: rid(), menuIds: ['cut'], date: '2026-12-03', time: '11:00',
+      customer: { name: '山田 太郎', phone: '09012345678' },
+      lineIdToken: 'token-a'
+    }
+  });
+  assert.equal(line1.status, 200);
+  const line1Res = (await s.store.get('reservations/' + line1.body.reservation.id)).data;
+  const lineCustId = line1Res.customerId;
+  assert.notEqual(lineCustId, webCustId, 'LINE booking creates its own karte');
+  assert.equal((await s.store.get('customers/' + webCustId)).data.lineUserId, null, 'existing karte lineUserId remains null');
+  assert.equal((await s.store.get('customers/' + webCustId)).data.mergeSuggestion, undefined, 'existing karte is untouched');
+
+  const lineCustRaw = (await s.store.get('customers/' + lineCustId)).data;
+  assert.equal(lineCustRaw.lineUserId, USER_A);
+  assert.deepEqual(lineCustRaw.mergeSuggestion.candidateIds, [webCustId]);
+  assert.equal(lineCustRaw.mergeSuggestion.reason, 'same_name_phone');
+  assert.ok(lineCustRaw.mergeSuggestion.at);
+
+  // Search list marks hasMergeSuggestion on the new karte
+  const list1 = (await s.call('/api/admin/customers?q=山田', { headers: ADMIN_HDR })).body;
+  assert.equal(list1.find(c => c.id === lineCustId).hasMergeSuggestion, true);
+  assert.equal(list1.find(c => c.id === webCustId).hasMergeSuggestion, false);
+
+  // 3. Same LINE user books a 2nd time -> lands on lineCustId and keeps mergeSuggestion
+  const line2 = await s.call('/api/reservations', {
+    method: 'POST',
+    body: {
+      requestId: rid(), menuIds: ['cut'], date: '2026-12-04', time: '11:00',
+      customer: {},
+      lineIdToken: 'token-a'
+    }
+  });
+  assert.equal(line2.status, 200);
+  assert.equal((await s.store.get('reservations/' + line2.body.reservation.id)).data.customerId, lineCustId);
+  const lineDetail2 = (await s.call(`/api/admin/customers/${lineCustId}`, { headers: ADMIN_HDR })).body;
+  assert.deepEqual(lineDetail2.mergeSuggestion.candidateIds, [webCustId]);
+  assert.equal(lineDetail2.mergeSuggestion.candidates[0].name, '山田 太郎');
+  assert.equal(lineDetail2.mergeSuggestion.candidates[0].line, false);
+
+  // 4. WEB booking with same name+phone and DIFFERENT email -> merges into unlinked webCustId, does NOT overwrite email on karte, keeps booking email
+  const web2 = await s.call('/api/reservations', {
+    method: 'POST',
+    body: {
+      requestId: rid(), menuIds: ['cut'], date: '2026-12-05', time: '11:00',
+      customer: { name: '山田 太郎', phone: '090-1234-5678', email: 'other@example.invalid' }
+    }
+  });
+  assert.equal(web2.status, 200);
+  const web2Res = (await s.store.get('reservations/' + web2.body.reservation.id)).data;
+  assert.equal(web2Res.customerId, webCustId);
+  assert.equal(web2Res.customer.email, 'other@example.invalid', 'reservation keeps the entered email');
+  assert.equal((await s.store.get('customers/' + webCustId)).data.email, 'real@example.invalid', 'existing karte email is NOT overwritten');
+
+  // 4b. Unlinked karte without email gets email filled on customer WEB booking
+  const noMailStore = await s.call('/api/admin/reservations', {
+    method: 'POST', headers: ADMIN_HDR,
+    body: { requestId: rid(), menuIds: ['cut'], date: '2026-12-02', time: '13:00', customer: { name: 'メール無し', phone: '09099990001' } }
+  });
+  const noMailCustId = noMailStore.body.reservation.customerId;
+  assert.equal((await s.store.get('customers/' + noMailCustId)).data.email, null);
+  await s.call('/api/reservations', {
+    method: 'POST',
+    body: { requestId: rid(), menuIds: ['cut'], date: '2026-12-03', time: '13:00', customer: { name: 'メール無し', phone: '09099990001', email: 'first@example.invalid' } }
+  });
+  assert.equal((await s.store.get('customers/' + noMailCustId)).data.email, 'first@example.invalid', 'empty karte email is populated');
+
+  // 5. Owner merges suggestion: keep older (webCustId) <- remove newer (lineCustId) -> 1 karte with LINE & visits & no suggestion
+  const merged = await s.call(`/api/admin/customers/${webCustId}/merge`, {
+    method: 'POST', headers: ADMIN_HDR,
+    body: { sourceId: lineCustId }
+  });
+  assert.equal(merged.status, 200);
+  assert.equal(merged.body.ok, true);
+  const mergedDetail = (await s.call(`/api/admin/customers/${webCustId}`, { headers: ADMIN_HDR })).body;
+  assert.equal(mergedDetail.line, true);
+  assert.equal(mergedDetail.history.length, 4);
+  assert.equal(mergedDetail.mergeSuggestion, null);
+
+  // 6. WEB booking matching a LINE-linked karte (both tel:-keyed merged karte AND line:-keyed karte) -> does NOT merge, creates new karte + mergeSuggestion
+  const webAfterLine = await s.call('/api/reservations', {
+    method: 'POST',
+    body: {
+      requestId: rid(), menuIds: ['cut'], date: '2026-12-08', time: '11:00',
+      customer: { name: '山田 太郎', phone: '090-1234-5678', email: 'stranger@example.invalid' }
+    }
+  });
+  assert.equal(webAfterLine.status, 200);
+  const sepWebCustId = (await s.store.get('reservations/' + webAfterLine.body.reservation.id)).data.customerId;
+  assert.notEqual(sepWebCustId, webCustId, 'WEB booking must not merge into LINE-linked karte');
+  assert.equal((await s.store.get('customers/' + webCustId)).data.email, 'real@example.invalid');
+  const sepDetail = (await s.call(`/api/admin/customers/${sepWebCustId}`, { headers: ADMIN_HDR })).body;
+  assert.deepEqual(sepDetail.mergeSuggestion.candidateIds, [webCustId]);
+
+  // Also test LINE-first karte -> WEB booking creates new karte + suggestion
+  const lineFirst = await s.call('/api/reservations', {
+    method: 'POST',
+    body: { requestId: rid(), menuIds: ['cut'], date: '2026-12-08', time: '13:00', customer: { name: 'ライン先行', phone: '09088887777' }, lineIdToken: 'token-b' }
+  });
+  const lineFirstCid = (await s.store.get('reservations/' + lineFirst.body.reservation.id)).data.customerId;
+  const webSecond = await s.call('/api/reservations', {
+    method: 'POST',
+    body: { requestId: rid(), menuIds: ['cut'], date: '2026-12-09', time: '13:00', customer: { name: 'ライン先行', phone: '09088887777', email: 'w2@example.invalid' } }
+  });
+  const webSecondCid = (await s.store.get('reservations/' + webSecond.body.reservation.id)).data.customerId;
+  assert.notEqual(webSecondCid, lineFirstCid);
+  assert.deepEqual((await s.call(`/api/admin/customers/${webSecondCid}`, { headers: ADMIN_HDR })).body.mergeSuggestion.candidateIds, [lineFirstCid]);
+
+  // 7. Dismiss suggestion API: requires auth (401), enforces expectedRevision (409), removes suggestion when empty
+  const noAuth = await s.call(`/api/admin/customers/${sepWebCustId}/dismiss-suggestion`, {
+    method: 'POST',
+    body: { candidateId: webCustId, expectedRevision: sepDetail.revision }
+  });
+  assert.equal(noAuth.status, 401);
+
+  const staleRev = await s.call(`/api/admin/customers/${sepWebCustId}/dismiss-suggestion`, {
+    method: 'POST', headers: ADMIN_HDR,
+    body: { candidateId: webCustId, expectedRevision: 999 }
+  });
+  assert.equal(staleRev.status, 409);
+  assert.equal(staleRev.body.code, 'revision_conflict');
+
+  const dismissed = await s.call(`/api/admin/customers/${sepWebCustId}/dismiss-suggestion`, {
+    method: 'POST', headers: ADMIN_HDR,
+    body: { candidateId: webCustId, expectedRevision: sepDetail.revision }
+  });
+  assert.equal(dismissed.status, 200);
+  assert.equal(dismissed.body.ok, true);
+  assert.equal(dismissed.body.mergeSuggestion, null);
+  assert.equal((await s.store.get('customers/' + sepWebCustId)).data.mergeSuggestion, undefined, 'mergeSuggestion deleted when empty');
+  assert.equal((await s.call(`/api/admin/customers/${sepWebCustId}`, { headers: ADMIN_HDR })).body.hasMergeSuggestion, false);
+
+  // 8. Store booking with customerId still goes into the specified karte and can overwrite email
+  const storeToSpec = await s.call('/api/admin/reservations', {
+    method: 'POST', headers: ADMIN_HDR,
+    body: {
+      requestId: rid(), menuIds: ['cut'], date: '2026-12-09', time: '11:00',
+      customerId: webCustId,
+      customer: { name: '山田 太郎', phone: '090-1234-5678', email: 'store-updated@example.invalid' }
+    }
+  });
+  assert.equal(storeToSpec.status, 200);
+  assert.equal(storeToSpec.body.reservation.customerId, webCustId);
+  assert.equal((await s.store.get('customers/' + webCustId)).data.email, 'store-updated@example.invalid');
 });

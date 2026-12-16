@@ -206,6 +206,7 @@ function createBookingService({
     if (input.kind === 'block' && actor.kind !== 'store') fail('unauthorized_store_operation');
     // For features.karte: resolve the target customer karte (ignoring merged-away records and following mergedInto).
     let karteCandidateId = null;
+    let pendingSuggestionIds = [];
     if (config.features.karte && customer) {
       const allCust = (await store.list('customers/')).map(x => x.data);
       const byId = new Map(allCust.map(c => [c.id, c]));
@@ -229,19 +230,49 @@ function createBookingService({
         const byLine = activeCust.find(c => c.lineUserId === customer.lineUserId);
         if (byLine) {
           karteCandidateId = byLine.id;
-        } else {
+        } else if (actor.kind === 'store') {
           const tn = normName(customer.name), tp = normPhone(customer.phone);
           const unlinked = activeCust.filter(c => !c.lineUserId && normName(c.name) === tn && normPhone(c.phone) === tp);
           karteCandidateId = unlinked.length === 1 ? unlinked[0].id : resolveMerged(customerKeyOf(customer));
+        } else {
+          // Customer LINE booking: never auto-attach LINE to an existing unlinked karte by name+phone.
+          // Create a separate LINE karte and record matching unlinked kartes as mergeSuggestion for owner review.
+          karteCandidateId = resolveMerged(customerKeyOf(customer));
+          const tn = normName(customer.name), tp = normPhone(customer.phone);
+          const unlinked = activeCust.filter(c => !c.lineUserId && c.id !== karteCandidateId && normName(c.name) === tn && normPhone(c.phone) === tp);
+          if (unlinked.length) pendingSuggestionIds = unlinked.map(c => c.id);
         }
       } else if (!karteCandidateId) {
         const keyId = resolveMerged(customerKeyOf(customer));
-        if (byId.has(keyId) && !byId.get(keyId).mergedInto) {
-          karteCandidateId = keyId;
+        const keyDoc = byId.get(keyId);
+        if (actor.kind === 'store') {
+          if (keyDoc && !keyDoc.mergedInto) {
+            karteCandidateId = keyId;
+          } else {
+            const tn = normName(customer.name), tp = normPhone(customer.phone);
+            const matched = activeCust.filter(c => normName(c.name) === tn && normPhone(c.phone) === tp);
+            karteCandidateId = matched.length === 1 ? matched[0].id : keyId;
+          }
         } else {
-          const tn = normName(customer.name), tp = normPhone(customer.phone);
-          const matched = activeCust.filter(c => normName(c.name) === tn && normPhone(c.phone) === tp);
-          karteCandidateId = matched.length === 1 ? matched[0].id : keyId;
+          // Customer WEB booking: merge into matching unlinked karte, but never into a LINE-linked karte.
+          if (keyDoc && !keyDoc.mergedInto && !keyDoc.lineUserId) {
+            karteCandidateId = keyId;
+          } else {
+            const tn = normName(customer.name), tp = normPhone(customer.phone);
+            const sameAll = activeCust.filter(c => normName(c.name) === tn && normPhone(c.phone) === tp);
+            const unlinked = sameAll.filter(c => !c.lineUserId);
+            const linked = sameAll.filter(c => !!c.lineUserId);
+            if (unlinked.length === 1) {
+              karteCandidateId = unlinked[0].id;
+            } else if (linked.length > 0) {
+              karteCandidateId = (keyDoc && !keyDoc.mergedInto)
+                ? 'c' + crypto.createHash('sha256').update('web:' + uuid()).digest('hex').slice(0, 24)
+                : keyId;
+              pendingSuggestionIds = linked.map(c => c.id);
+            } else {
+              karteCandidateId = keyId;
+            }
+          }
         }
       }
     }
@@ -345,10 +376,32 @@ function createBookingService({
       if (config.features.karte && customer && karteCandidateId) {
         // Same transaction as the booking: the カルテ never misses a booking and never gets a phantom one.
         const cur = await tx.get(customerPath(karteCandidateId));
-        const base = cur.exists ? cur.data : { id: karteCandidateId, revision: 0, createdAt: isoNow(), notes: [], visits: {}, reservationIds: [] };
+        const base = cur.exists ? cur.data : { id: karteCandidateId, revision: 0, createdAt: nowIso, notes: [], visits: {}, reservationIds: [] };
         reservation.customerId = karteCandidateId;
-        karteWrite = { path: customerPath(karteCandidateId), data: { ...base, visits: base.visits || {}, name: customer.name, phone: customer.phone, email: customer.email || base.email || null,
-          lineUserId: customer.lineUserId || base.lineUserId || null, revision: (base.revision || 0) + 1, reservationIds: [...base.reservationIds, id].slice(-500), updatedAt: isoNow() } };
+        const isStore = actor.kind === 'store';
+        const nextEmail = isStore
+          ? (customer.email || base.email || null)
+          : (base.email || customer.email || null);
+        const nextLineUserId = isStore
+          ? (customer.lineUserId || base.lineUserId || null)
+          : (base.lineUserId || customer.lineUserId || null);
+        let nextSuggestion = base.mergeSuggestion || null;
+        if (!cur.exists && pendingSuggestionIds.length) {
+          nextSuggestion = { candidateIds: pendingSuggestionIds, reason: 'same_name_phone', at: nowIso };
+        }
+        const nextKarte = {
+          ...base,
+          visits: base.visits || {},
+          name: customer.name,
+          phone: customer.phone,
+          email: nextEmail,
+          lineUserId: nextLineUserId,
+          ...(nextSuggestion ? { mergeSuggestion: nextSuggestion } : {}),
+          revision: (base.revision || 0) + 1,
+          reservationIds: [...base.reservationIds, id].slice(-500),
+          updatedAt: nowIso
+        };
+        karteWrite = { path: customerPath(karteCandidateId), data: nextKarte };
       }
       if (nextLimits) tx.set(limitPath(todayDate), nextLimits);
       if (lineLinkWrite) tx.set(lineLinkWrite.path, lineLinkWrite.data);
@@ -751,13 +804,20 @@ function createBookingService({
     if (!config.features.karte) fail('karte_disabled');
     return actor;
   }
-  const customerSummary = c => ({
-    id: c.id, name: c.name, phone: c.phone, email: c.email || null,
-    line: !!c.lineUserId, visits: (c.reservationIds || []).length,
-    noteCount: (c.notes || []).length,
-    firstVisitBefore: c.firstVisitBefore || null,
-    revision: c.revision || 0, updatedAt: c.updatedAt
-  });
+  const customerSummary = (c, activeIds = null) => {
+    const sugIds = Array.isArray(c.mergeSuggestion?.candidateIds) ? c.mergeSuggestion.candidateIds : [];
+    const hasMergeSuggestion = activeIds
+      ? sugIds.some(cid => cid !== c.id && activeIds.has(cid))
+      : sugIds.some(cid => cid !== c.id);
+    return {
+      id: c.id, name: c.name, phone: c.phone, email: c.email || null,
+      line: !!c.lineUserId, visits: (c.reservationIds || []).length,
+      noteCount: (c.notes || []).length,
+      firstVisitBefore: c.firstVisitBefore || null,
+      hasMergeSuggestion,
+      revision: c.revision || 0, updatedAt: c.updatedAt
+    };
+  };
 
   function validateFirstVisitBefore(value) {
     if (value === null || value === '') return null;
@@ -784,12 +844,13 @@ function createBookingService({
     const phoneQuery = /^[\d-]{3,}$/.test(q) ? q.replace(/-/g, '') : null;
     const lim = Math.min(Math.max(Number(limit) || 50, 1), 200);
     const off = Math.max(Math.floor(Number(offset) || 0), 0);
-    return (await store.list('customers/')).map(x => x.data)
-      .filter(c => c && !c.mergedInto)
+    const active = (await store.list('customers/')).map(x => x.data).filter(c => c && !c.mergedInto);
+    const activeIds = new Set(active.map(c => c.id));
+    return active
       .filter(c => !q || (phoneQuery ? c.phone.includes(phoneQuery) : c.name.replace(/\s+/g, '').toLowerCase().includes(q)))
       .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
       .slice(off, off + lim)
-      .map(customerSummary);
+      .map(c => customerSummary(c, activeIds));
   }
 
   // Register a new customer karte without creating a reservation.
@@ -864,8 +925,48 @@ function createBookingService({
     const upcomingIds = new Set(upcoming.map(u => u.id));
     const past = sortedDesc.filter(r => !upcomingIds.has(r.id)).map(toItem);
 
+    // Resolve mergeSuggestion candidates (active kartes only, with visit counts).
+    let mergeSuggestion = null;
+    const rawSugIds = Array.isArray(c.mergeSuggestion?.candidateIds) ? c.mergeSuggestion.candidateIds : [];
+    if (rawSugIds.length) {
+      const candDocs = await Promise.all([...new Set(rawSugIds)].map(cid => store.get(customerPath(String(cid)))));
+      const candidates = [];
+      for (const cd of candDocs) {
+        if (!cd.exists || !cd.data || cd.data.mergedInto || cd.data.id === c.id) continue;
+        const cand = cd.data;
+        const candResIds = [...new Set(cand.reservationIds || [])];
+        const candResDocs = await Promise.all(candResIds.map(rid => store.get(resPath(rid))));
+        const candVisitCount = candResDocs
+          .filter(x => x.exists && x.data)
+          .map(x => x.data)
+          .filter(r => r.kind === 'reservation' && r.status === 'confirmed' && (r.start.date + ' ' + r.start.time) < nowKey)
+          .length;
+        candidates.push({
+          id: cand.id,
+          name: cand.name,
+          phone: cand.phone,
+          email: cand.email || null,
+          line: !!cand.lineUserId,
+          visits: candResIds.length,
+          visitCount: candVisitCount,
+          noteCount: (cand.notes || []).length,
+          createdAt: cand.createdAt || null
+        });
+      }
+      if (candidates.length) {
+        mergeSuggestion = {
+          candidateIds: candidates.map(x => x.id),
+          reason: c.mergeSuggestion.reason || 'same_name_phone',
+          at: c.mergeSuggestion.at || null,
+          candidates
+        };
+      }
+    }
+
     return {
       ...customerSummary(c),
+      hasMergeSuggestion: !!mergeSuggestion,
+      mergeSuggestion,
       email: c.email || null,
       profileNote: c.profileNote || '',
       firstVisitBefore: c.firstVisitBefore || null,
@@ -959,6 +1060,35 @@ function createBookingService({
       const next = { ...cur, visits, revision: (cur.revision || 0) + 1, updatedAt: nowIso };
       tx.set(customerPath(cur.id), next);
       return { ok: true, revision: next.revision, visit };
+    });
+  }
+
+  // Dismiss one candidate from a customer's mergeSuggestion (optimistic lock via expectedRevision).
+  // Removes mergeSuggestion completely once no candidateIds remain.
+  async function dismissMergeSuggestion({ customerId, candidateId, expectedRevision }, actorInput) {
+    karteActor(actorInput);
+    const candId = typeof candidateId === 'string' ? candidateId.trim() : '';
+    if (!candId) fail('invalid_candidate_id');
+    return store.runTransaction(async tx => {
+      const cur = await tx.get(customerPath(String(customerId)));
+      if (!cur.exists || cur.data.mergedInto) fail('customer_not_found');
+      if ((cur.data.revision || 0) !== expectedRevision) {
+        return { ok: false, code: 'revision_conflict', currentRevision: cur.data.revision || 0 };
+      }
+      const prevIds = Array.isArray(cur.data.mergeSuggestion?.candidateIds) ? cur.data.mergeSuggestion.candidateIds : [];
+      const remaining = prevIds.filter(id => id !== candId);
+      const next = {
+        ...cur.data,
+        revision: (cur.data.revision || 0) + 1,
+        updatedAt: isoNow()
+      };
+      if (remaining.length) {
+        next.mergeSuggestion = { ...cur.data.mergeSuggestion, candidateIds: remaining };
+      } else {
+        delete next.mergeSuggestion;
+      }
+      tx.set(customerPath(cur.data.id), next);
+      return { ok: true, revision: next.revision, mergeSuggestion: next.mergeSuggestion || null };
     });
   }
 
@@ -2060,7 +2190,7 @@ function createBookingService({
     availability, getReservation, listReservations, listBusinessDays, setSpecialDay,
     getEffectiveConfig, getEffectiveEvaluator, getSettings, previewBusinessHoursChange, updateSettings,
     getLineLink, setLineFriendship, unlinkLine, listLineReservations,
-    searchCustomers, createCustomer, getCustomer, addCustomerNote, setCustomerProfileNote, setCustomerVisitRecord, mergeCustomers, deleteCustomer,
+    searchCustomers, createCustomer, getCustomer, addCustomerNote, setCustomerProfileNote, setCustomerVisitRecord, dismissMergeSuggestion, mergeCustomers, deleteCustomer,
     searchReservationsForDeletion, previewCustomerDeletion, deleteCustomerData });
 }
 

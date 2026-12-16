@@ -659,6 +659,10 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         const out = await svc.setCustomerVisitRecord({ ...(await readBody(req)), customerId: m[1], reservationId: m[2] }, STAFF); save();
         return sendAdmin(out.ok ? 200 : 409, out);
       }
+      if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/dismiss-suggestion$/))) {
+        const out = await svc.dismissMergeSuggestion({ ...(await readBody(req)), customerId: m[1] }, STAFF); save();
+        return sendAdmin(out.ok ? 200 : 409, out);
+      }
       if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/merge$/))) {
         const out = await svc.mergeCustomers({ ...(await readBody(req)), targetId: m[1] }, STAFF); save();
         return sendAdmin(out.ok ? 200 : 409, out);
