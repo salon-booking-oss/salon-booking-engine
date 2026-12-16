@@ -193,7 +193,7 @@ function createBookingService({
     let rawCustomer = input.customer;
     if (input.kind !== 'block' && actor.kind === 'customer' && rawCustomer && typeof rawCustomer === 'object' && rawCustomer.lineUserId && !rawCustomer.name && !rawCustomer.phone) {
       const linkDoc = await store.get(lineLinkPath(rawCustomer.lineUserId));
-      if (linkDoc.exists && linkDoc.data) {
+      if (linkDoc.exists && linkDoc.data && linkDoc.data.name && linkDoc.data.phone) {
         rawCustomer = {
           ...rawCustomer,
           name: linkDoc.data.name,
@@ -326,14 +326,17 @@ function createBookingService({
       if (actor.kind === 'customer' && content.kind === 'reservation' && customer && customer.lineUserId) {
         const lPath = lineLinkPath(customer.lineUserId);
         const curLink = await tx.get(lPath);
-        const savedEmail = customer.email || (curLink.exists ? curLink.data?.email : null) || null;
+        const prev = curLink.exists && curLink.data ? curLink.data : null;
+        const savedEmail = customer.email || prev?.email || null;
         lineLinkWrite = {
           path: lPath,
           data: {
+            ...(typeof prev?.friend === 'boolean' ? { friend: prev.friend } : {}),
+            ...(prev?.friendUpdatedAt ? { friendUpdatedAt: prev.friendUpdatedAt } : {}),
             name: customer.name,
             phone: customer.phone,
             ...(savedEmail ? { email: savedEmail } : {}),
-            linkedAt: curLink.exists && curLink.data?.linkedAt ? curLink.data.linkedAt : nowIso,
+            linkedAt: prev?.linkedAt ? prev.linkedAt : nowIso,
             updatedAt: nowIso
           }
         };
@@ -697,6 +700,19 @@ function createBookingService({
     if (!lineUserId || typeof lineUserId !== 'string') return null;
     const d = await store.get(lineLinkPath(lineUserId));
     return d.exists && d.data ? { ...d.data } : null;
+  }
+
+  async function setLineFriendship(lineUserId, friend) {
+    if (!lineUserId || typeof lineUserId !== 'string') return null;
+    const p = lineLinkPath(lineUserId);
+    const nowIso = isoNow();
+    return store.runTransaction(async tx => {
+      const cur = await tx.get(p);
+      const base = cur.exists && cur.data ? cur.data : {};
+      const next = { ...base, friend: !!friend, friendUpdatedAt: nowIso };
+      tx.set(p, next);
+      return next;
+    });
   }
 
   async function unlinkLine(lineUserId) {
@@ -2043,7 +2059,7 @@ function createBookingService({
     autoConfirmDue, claimDueReminders, listDueReminders, claimReminder, recordReminderResult, cancelTokenFor: tokenFor,
     availability, getReservation, listReservations, listBusinessDays, setSpecialDay,
     getEffectiveConfig, getEffectiveEvaluator, getSettings, previewBusinessHoursChange, updateSettings,
-    getLineLink, unlinkLine, listLineReservations,
+    getLineLink, setLineFriendship, unlinkLine, listLineReservations,
     searchCustomers, createCustomer, getCustomer, addCustomerNote, setCustomerProfileNote, setCustomerVisitRecord, mergeCustomers, deleteCustomer,
     searchReservationsForDeletion, previewCustomerDeletion, deleteCustomerData });
 }

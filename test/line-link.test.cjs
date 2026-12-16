@@ -405,7 +405,7 @@ test('mypage.html, app.js linked LIFF UI, and richmenu maker My Page option work
     if (url === '/api/reservations') { posted.push(JSON.parse(opts.body)); return { ok: true, status: 200, json: async () => ({ ok: true, reservation: { id: 'r1', status: 'confirmed' }, cancelUrl: 'https://x/c' }) }; }
     return { ok: true, status: 200, json: async () => ({}) };
   };
-  const liff = { init: async () => {}, isInClient: () => true, isLoggedIn: () => true, login: () => {}, getIDToken: () => 'tok-1', getProfile: async () => ({ displayName: 'LINE名' }) };
+  const liff = { init: async () => {}, isInClient: () => true, isLoggedIn: () => true, login: () => {}, getIDToken: () => 'tok-1', getProfile: async () => ({ displayName: 'LINE名' }), getFriendship: async () => ({ friendFlag: true }) };
   const document = {
     title: '', getElementById: $, documentElement: { style: { setProperty() {} } }, head: { append: s => setImmediate(s.onload) }, addEventListener() {},
     createElement: tag => {

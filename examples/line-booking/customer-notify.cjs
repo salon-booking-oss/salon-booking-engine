@@ -170,13 +170,32 @@ function customerNoticeFor(event, config, { publicUrl = '', liffId = '', cancelT
   }
 }
 
-function createCustomerNotifier({ config, getConfig = null, line, mailer = null, publicUrl = '', liffId = '', cancelTokenFor = () => null } = {}) {
+function createCustomerNotifier({ config, getConfig = null, line, mailer = null, getLineLink = null, publicUrl = '', liffId = '', cancelTokenFor = () => null } = {}) {
   const resolveConfig = async () => (typeof getConfig === 'function' ? await getConfig() : config);
 
-  function channelFor(r, cfg = config) {
-    const customerCfg = cfg?.notify?.customer || { line: true, email: true };
+  async function checkFriend(userId) {
+    let friend = typeof line?.isFriend === 'function' ? await line.isFriend(userId) : null;
+    if (friend === null && typeof getLineLink === 'function') {
+      try {
+        const link = await getLineLink(userId);
+        if (link && link.friend === false) friend = false;
+      } catch (_) {}
+    }
+    return friend;
+  }
+
+  async function channelFor(r, cfg = null) {
+    const eff = cfg || await resolveConfig();
+    const customerCfg = eff?.notify?.customer || { line: true, email: true };
     if (!r?.customer) return 'none';
-    if (r.customer.lineUserId) return customerCfg.line && line?.enabled?.push ? 'line' : 'none';
+    if (r.customer.lineUserId) {
+      if (!customerCfg.line || !line?.enabled?.push) return 'none';
+      const friend = await checkFriend(r.customer.lineUserId);
+      if (friend === false) {
+        return r.customer.email && customerCfg.email && mailer ? 'email' : 'none';
+      }
+      return 'line';
+    }
     if (r.customer.email) return customerCfg.email && mailer ? 'email' : 'none';
     return 'none';
   }
@@ -186,9 +205,22 @@ function createCustomerNotifier({ config, getConfig = null, line, mailer = null,
     if (!notice || !r?.customer) return { sent: false, channel: 'none', applicable: false };
     if (r.customer.lineUserId) {
       if (!customerCfg.line || !line?.enabled?.push) return { sent: false, channel: 'none', applicable: true };
+      const friend = await checkFriend(r.customer.lineUserId);
+      if (friend === false) {
+        if (r.customer.email && customerCfg.email && mailer) {
+          try {
+            await mailer.sendTo(r.customer.email, notice.subject, notice.text);
+            return { sent: true, channel: 'email', applicable: true, fallbackFrom: 'line_not_friend' };
+          } catch (err) {
+            return { sent: false, channel: 'email', error: err.message || 'email send failed', applicable: true, fallbackFrom: 'line_not_friend' };
+          }
+        }
+        return { sent: false, channel: 'none', applicable: true, noDestination: true, reason: 'line_not_friend' };
+      }
       try {
-        const ok = await line.push(r.customer.lineUserId, notice.lineText, { retryKey });
-        if (!ok) return { sent: false, channel: 'line', error: 'LINE push failed', applicable: true };
+        const pushed = await line.push(r.customer.lineUserId, notice.lineText, { retryKey });
+        const ok = typeof pushed === 'object' ? !!pushed?.ok : !!pushed;
+        if (!ok) return { sent: false, channel: 'line', error: (typeof pushed === 'object' && pushed?.error) || 'LINE push failed', applicable: true };
         return { sent: true, channel: 'line', applicable: true };
       } catch (err) {
         return { sent: false, channel: 'line', error: err.message || 'LINE push failed', applicable: true };

@@ -19,6 +19,7 @@ function fakeLine() {
       const ok = p.get('id_token') === 'good-id-token' && p.get('client_id') === env.LINE_LOGIN_CHANNEL_ID;
       return { ok, status: ok ? 200 : 400, json: async () => ok ? { sub: 'U' + 'a'.repeat(32), name: 'テスト' } : { error: 'invalid_request' } };
     }
+    if (url.includes('/v2/bot/profile/')) return { ok: true, status: 200, json: async () => ({ userId: 'U' + 'a'.repeat(32), displayName: 'テスト' }) };
     if (url.endsWith('/v2/bot/message/push')) return { ok: true, status: 200, json: async () => ({}) };
     throw new Error('unexpected fetch ' + url);
   };

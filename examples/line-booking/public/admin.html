@@ -847,7 +847,10 @@
         item.append(kindRow);
 
         if (n.status === 'no_destination') {
-          item.append(el('div', 'notif-warn', '連絡先がありません。お電話などでご連絡ください'));
+          const msg = n.reason === 'line_not_friend'
+            ? 'LINEの友だち追加がされていないため届いていません。お電話などでご連絡ください'
+            : '連絡先がありません。お電話などでご連絡ください';
+          item.append(el('div', 'notif-warn', msg));
         } else if (n.status === 'unknown') {
           item.append(el('div', 'notif-warn', '届いたか分かりません。必要なら再送してください'));
         } else if (n.lastError) {

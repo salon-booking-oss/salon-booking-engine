@@ -134,7 +134,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   const mondayOf = s => addDays(s, -((wdOf(s) + 6) % 7));
   const thisMonday = mondayOf(today);
   const state = { menus: [], coupons: [], couponId: null, selected: [], variants: {}, quote: null, step: 'menu', weekStart: thisMonday, week: null, weekKey: '', slot: null,
-    requestId: newRequestId(), lineIdToken: null, lineLinked: null, editingLineCustomer: false, submitting: false };
+    requestId: newRequestId(), lineIdToken: null, lineFriend: null, lineLinked: null, editingLineCustomer: false, submitting: false };
   if (salon.themeColor) document.documentElement.style.setProperty('--accent', salon.themeColor);
   if (salon.name) { $('salon').textContent = salon.name; document.title = salon.name + ' ご予約'; }
   if (salon.homepage) $('home-link').hidden = false;
@@ -171,15 +171,49 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
           const profile = await liff.getProfile().catch(() => null);
           if (profile && !$('name').value) $('name').value = profile.displayName.slice(0, 40);
         }
-        $('line-status').hidden = false;
-        $('line-status').textContent = 'ご予約の内容はLINEにもお送りします。';
+        let friendFlag = null;
+        if (typeof liff.getFriendship === 'function') {
+          try {
+            const fs = await liff.getFriendship();
+            if (fs && typeof fs.friendFlag === 'boolean') friendFlag = fs.friendFlag;
+          } catch (_) {
+            friendFlag = null;
+          }
+        }
+        state.lineFriend = friendFlag;
+        if (friendFlag === true) {
+          $('line-status').hidden = false;
+          $('line-status').textContent = 'ご予約の内容はLINEにもお送りします。';
+        } else if (friendFlag === false) {
+          $('lineFriendMsg').textContent = 'LINEでお知らせを受け取るには、公式アカウントの友だち追加が必要です。';
+          $('lineFriendBox').hidden = false;
+          if (salon.lineUrl) {
+            $('lineAddFriendBtn').hidden = false;
+            $('lineAddFriendBtn').onclick = () => {
+              if (typeof liff.openWindow === 'function') liff.openWindow({ url: salon.lineUrl, external: true });
+            };
+          }
+        }
       }
     } catch (e) { console.error(e); }
   }
-  const needEmail = () => !!salon.askEmail && !state.lineIdToken;
+  const needEmail = () => !!salon.askEmail && (!state.lineIdToken || state.lineFriend !== true);
+  const emailRequired = () => !!salon.askEmail && !state.lineIdToken;
+  const updateEmailWarn = () => {
+    const warn = $('emailNoNoticeWarn');
+    if (state.lineIdToken && state.lineFriend === false && needEmail() && !$('email').value.trim()) {
+      warn.textContent = 'メールも入れない場合、ご予約の確認やリマインドは届きません';
+      warn.hidden = false;
+    } else {
+      warn.textContent = '';
+      warn.hidden = true;
+    }
+  };
   if (needEmail()) {
     $('emailField').hidden = false;
-    $('email').required = true;
+    $('email').required = emailRequired();
+    $('emailLabel').textContent = emailRequired() ? 'メールアドレス（必須）' : 'メールアドレス（任意）';
+    updateEmailWarn();
   }
 
   // ---- Optional localStorage remember-customer (device-local only, opt-in) ----
@@ -194,6 +228,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
       if (needEmail() && remembered.email) $('email').value = remembered.email;
       $('rememberCustomer').checked = true;
       $('clearRemembered').hidden = false;
+      updateEmailWarn();
     } else {
       $('rememberCustomer').checked = false;
       $('clearRemembered').hidden = true;
@@ -518,9 +553,9 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   const usingLineLink = () => !!(state.lineIdToken && state.lineLinked && !state.editingLineCustomer);
   const customerReady = () => {
     if (usingLineLink()) return !!$('cancelPolicy').checked;
-    return $('name').value.trim() && $('phone').value.trim() && (!needEmail() || $('email').value.trim()) && $('cancelPolicy').checked;
+    return $('name').value.trim() && $('phone').value.trim() && (!emailRequired() || $('email').value.trim()) && $('cancelPolicy').checked;
   };
-  for (const id of ['name', 'phone', 'email', 'cancelPolicy']) $(id).addEventListener('input', () => { $('reviewBtn').disabled = !customerReady(); });
+  for (const id of ['name', 'phone', 'email', 'cancelPolicy']) $(id).addEventListener('input', () => { updateEmailWarn(); $('reviewBtn').disabled = !customerReady(); });
   $('cancelPolicy').addEventListener('change', () => { $('reviewBtn').disabled = !customerReady(); });
   $('editLineCustomer').onclick = () => {
     state.editingLineCustomer = true;
@@ -536,6 +571,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     $('email').value = '';
     $('rememberCustomer').checked = false;
     $('clearRemembered').hidden = true;
+    updateEmailWarn();
     $('reviewBtn').disabled = !customerReady();
   };
 
@@ -597,7 +633,10 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     state.submitting = true; $('submitBtn').disabled = true; $('loadingMsg').hidden = false; $('error').textContent = '';
     try {
       const customer = usingLineLink() ? {} : { name: $('name').value.trim(), phone: $('phone').value.trim() };
-      if (needEmail()) customer.email = $('email').value.trim();
+      if (needEmail()) {
+        const emailVal = $('email').value.trim();
+        if (emailVal || emailRequired()) customer.email = emailVal;
+      }
       const payload = {
         requestId: state.requestId, menuIds: state.selected, variants: state.variants, date: state.slot.date, time: state.slot.time,
         customer, note: $('note').value, lineIdToken: state.lineIdToken,
