@@ -189,18 +189,42 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     ...(now ? { now } : {}), log
   });
 
+  function logScheduledError(stepLabel, err, id = null) {
+    const loc = id ? `工程：${stepLabel}、予約ID：${id}` : `工程：${stepLabel}`;
+    log.error(`定期処理でエラー（${loc}）: ${err?.message || String(err)}`, err?.stack || '');
+  }
+
   async function runScheduled() {
-    const confirmed = await svc.autoConfirmDue();
+    const errors = [];
+    let confirmed = [];
+    try {
+      confirmed = await svc.autoConfirmDue();
+    } catch (err) {
+      logScheduledError('自動確定', err);
+      errors.push({ step: 'autoConfirm', message: String(err?.message || err) });
+    }
+
     // Claim each reminder right before sending it: if this run stops partway (instance stopped, timeout),
     // the reminders not yet attempted stay unclaimed and the next run sends them.
-    const dueIds = await svc.listDueReminders();
     const reminded = [], failed = [];
+    let dueIds = [];
+    try {
+      dueIds = await svc.listDueReminders();
+    } catch (err) {
+      logScheduledError('リマインド', err);
+      errors.push({ step: 'reminder', message: String(err?.message || err) });
+    }
     for (const id of dueIds) {
-      const r = await svc.claimReminder(id);
-      if (!r) continue;
-      const retryKey = crypto.randomUUID();
       try {
-        const res = await customerNotifier.sendReminder(r, { retryKey });
+        const r = await svc.claimReminder(id);
+        if (!r) continue;
+        const retryKey = crypto.randomUUID();
+        let res;
+        try {
+          res = await customerNotifier.sendReminder(r, { retryKey });
+        } catch (sendErr) {
+          res = { sent: false, channel: await customerNotifier.channelFor(r), error: sendErr?.message || 'send_failed' };
+        }
         if (res.sent) {
           await svc.recordReminderResult(r.id, { forKey: r.reminder.for, sent: true });
           reminded.push(r.id);
@@ -224,21 +248,32 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
           await svc.recordReminderResult(r.id, { forKey: r.reminder.for, skipped: true });
         }
       } catch (err) {
-        log.error('リマインド送信に失敗しました:', err.message);
-        await svc.recordReminderResult(r.id, { forKey: r.reminder.for, sent: false, error: err.message });
-        await notifQueue.recordFailure({
-          id: retryKey, reservation: r, target: 'customer', type: 'reminder',
-          channel: await customerNotifier.channelFor(r), error: err.message, actorKind: 'system', reminderFor: r.reminder.for
-        });
-        failed.push(r.id);
+        logScheduledError('リマインド', err, id);
+        errors.push({ step: 'reminder', id, message: String(err?.message || err) });
       }
     }
-    const retryOut = await notifQueue.retryDue();
+
+    let retryOut = { retried: 0, unresolved: 0, errors: 0, errorDetails: [] };
+    try {
+      retryOut = await notifQueue.retryDue();
+      if (Array.isArray(retryOut.errorDetails) && retryOut.errorDetails.length) {
+        errors.push(...retryOut.errorDetails);
+      }
+    } catch (err) {
+      logScheduledError('再送', err);
+      errors.push({ step: 'retry', message: String(err?.message || err) });
+    }
+
     save();
+    const errorsByStep = { autoConfirm: 0, reminder: 0, retry: 0 };
+    for (const e of errors) if (e.step in errorsByStep) errorsByStep[e.step]++;
     return {
       confirmed, reminded, failed,
       notificationsRetried: retryOut.retried,
-      notificationsUnresolved: retryOut.unresolved
+      notificationsUnresolved: retryOut.unresolved,
+      errors,
+      errorCount: errors.length,
+      errorsByStep
     };
   }
 
@@ -458,7 +493,9 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         remindersSent: r.reminded.length,
         remindersFailed: r.failed.length,
         notificationsRetried: r.notificationsRetried,
-        notificationsUnresolved: r.notificationsUnresolved
+        notificationsUnresolved: r.notificationsUnresolved,
+        errors: r.errorCount,
+        errorsByStep: r.errorsByStep
       });
     }
     if (p.startsWith('/api/admin/')) {
@@ -740,7 +777,7 @@ if (require.main === module) {
   const intervalMin = rawInterval === undefined || rawInterval === '' ? 0 : Number(rawInterval);
   if (Number.isFinite(intervalMin) && intervalMin > 0) {
     const timer = setInterval(() => {
-      runScheduled().catch(err => console.error('定期処理でエラー:', err.message));
+      runScheduled().catch(err => console.error('定期処理でエラー（工程：全般）:', err.message, err.stack || ''));
     }, intervalMin * 60 * 1000);
     if (timer.unref) timer.unref();
   }
