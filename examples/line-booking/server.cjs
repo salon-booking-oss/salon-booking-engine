@@ -360,12 +360,19 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       save();
       return send(res, out.ok ? 200 : 409, out);
     }
-    if (req.method === 'GET' && p === '/api/menus') return send(res, 200, { salon: config.salon.name, menus: svc.listMenus(), coupons: svc.listCoupons() });
+    if (req.method === 'GET' && p === '/api/menus') {
+      const effEval = await svc.getEffectiveEvaluator();
+      return send(res, 200, { salon: config.salon.name, menus: effEval.listMenus(), coupons: effEval.listCoupons() });
+    }
     if (req.method === 'GET' && p === '/api/availability') {
       const menuIds = (url.searchParams.get('menuIds') || '').split(',').filter(Boolean);
       const variants = Object.fromEntries((url.searchParams.get('variants') || '').split(',').filter(Boolean).map(kv => kv.split(':')));
       const couponId = url.searchParams.get('couponId') || null;
       const days = await svc.availability({ menuIds, variants, couponId, startDate: url.searchParams.get('startDate'), days: Number(url.searchParams.get('days') || 7) }, CUSTOMER);
+      const firstDay = Object.values(days)[0];
+      if (firstDay?.reasons?.some(r => r.code === 'menu_hidden')) {
+        return send(res, 400, { ok: false, code: 'menu_hidden', message: '選べないメニューです', reasons: firstDay.reasons });
+      }
       return send(res, 200, customerAvailability(days));
     }
     if (req.method === 'POST' && p === '/api/reservations') {
@@ -387,7 +394,9 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       save();
       if (!out.ok) {
         if (out.code === 'daily_limit_reached') return send(res, 429, { ok: false, code: 'daily_limit_reached' });
-        return send(res, 409, { ok: false, code: out.code, reasons: out.evaluation?.reasons || [] });
+        const reasons = out.evaluation?.reasons || [];
+        const unselectable = reasons.some(r => r.code === 'menu_hidden' || r.code === 'menu_not_bookable_online' || r.code === 'unknown_menu');
+        return send(res, 409, { ok: false, code: out.code, reasons, ...(unselectable ? { message: '選べないメニューです' } : {}) });
       }
       const base = (env.PUBLIC_URL || ('https://' + req.headers.host)).replace(/\/$/, '');
       return send(res, 200, { ok: true, reservation: out.reservation,
@@ -589,9 +598,10 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         return sendAdmin(out.ok ? 200 : 409, out);
       }
       if (req.method === 'GET' && p === '/api/admin/business-days') {
-        const [days, effConfig] = await Promise.all([
+        const [days, effConfig, effEval] = await Promise.all([
           svc.listBusinessDays({ from: url.searchParams.get('from'), to: url.searchParams.get('to') }, STAFF),
-          svc.getEffectiveConfig()
+          svc.getEffectiveConfig(),
+          svc.getEffectiveEvaluator()
         ]);
         return sendAdmin(200, {
           days,
@@ -599,8 +609,9 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
           slotMinutes: svc.config.booking.slotMinutes,
           timeZone: svc.config.salon.timeZone,
           salonName: svc.config.salon.name,
-          menus: svc.listMenus({ includeOffline: true }),
-          coupons: svc.listCoupons({ includeOffline: true }),
+          menus: effEval.listMenus({ includeOffline: true }),
+          allMenus: effEval.listMenus({ includeOffline: true, includeHidden: true }),
+          coupons: effEval.listCoupons({ includeOffline: true }),
           cancelReasons: effConfig.booking.cancelReasons || []
         });
       }

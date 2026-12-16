@@ -43,6 +43,37 @@ function todayLine(config, specialDays, today) {
 
 const isPlaceholder = s => !s || /^（.*）$/.test(s.trim());
 
+function menuPrice(m) {
+  if (m.variants) {
+    const vs = Object.values(m.variants);
+    const lo = Math.min(...vs.map(v => v.priceYen));
+    const hi = Math.max(...vs.map(v => v.priceMaxYen ?? v.priceYen));
+    return lo === hi ? `${lo.toLocaleString('ja-JP')}円` : `${lo.toLocaleString('ja-JP')}〜${hi.toLocaleString('ja-JP')}円`;
+  }
+  const max = m.priceMaxYen ?? m.priceYen;
+  if (max > m.priceYen) return `${m.priceYen.toLocaleString('ja-JP')}〜${max.toLocaleString('ja-JP')}円`;
+  return m.priceFrom ? `${m.priceYen.toLocaleString('ja-JP')}円〜` : `${m.priceYen.toLocaleString('ja-JP')}円`;
+}
+
+function menuDuration(m) {
+  if (m.variants) {
+    const ds = Object.values(m.variants).map(v => v.durationMinutes);
+    const lo = Math.min(...ds), hi = Math.max(...ds);
+    return lo === hi ? `約${lo}分` : `約${lo}〜${hi}分`;
+  }
+  return `約${m.durationMinutes}分`;
+}
+
+function menuRows(config) {
+  const list = [...(config.menus instanceof Map ? config.menus.values() : [])]
+    .filter(m => m.online !== false && !m.hidden)
+    .sort((a, b) => a.sortOrder - b.sortOrder || (a.id < b.id ? -1 : 1));
+  if (!list.length) return '';
+  const cats = [...new Set(list.map(m => m.category || ''))];
+  const ordered = cats.flatMap(c => list.filter(m => (m.category || '') === c));
+  return ordered.map(m => `<tr><th>${esc(m.name)}</th><td>${esc(menuPrice(m))}　${esc(menuDuration(m))}</td></tr>`).join('');
+}
+
 // The entry page (features.homepage): where to book. Paste its URL into Google Business Profile's website
 // field or the Instagram profile link. Salon name, phone policy, "LINE予約" / "WEB予約", hours and the address.
 // Plain on purpose, in the same look as the booking page.
@@ -50,6 +81,7 @@ function renderHomepage(config, { specialDays = {}, now = new Date(), bookingPat
   const s = config.site, name = config.salon.name;
   const today = T.clockIn(config.salon.timeZone, now).date;
   const closures = upcomingClosures(config, specialDays, today);
+  const menuHtml = menuRows(config);
   const tel = s.phone ? s.phone.replace(/[^\d+]/g, '') : '';
   const addr = isPlaceholder(s.address) ? '' : s.address;
   const mapLink = s.mapUrl || (addr ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(addr) : '');
@@ -104,6 +136,7 @@ ${lineBook ? `<section class="panel"><h2>LINEからのご予約</h2><p>会員登
 ${phoneOk ? `<section class="panel"><h2>お電話でのご予約</h2><p class="tel">${esc(s.phone)}</p><a class="btn tel" href="tel:${esc(tel)}">電話する</a></section>` : ''}
 ${ask ? `<p class="lead">${ask}</p>` : ''}
 <section class="panel"><h2>営業時間</h2><table>${hoursRows(config, today)}</table><p class="note">本日：${esc(todayLine(config, specialDays, today).replace(/^本日は?\s*/, ''))}${closures.length ? '　お知らせ：' + closures.map(esc).join('、') : ''}</p></section>
+${menuHtml ? `<section class="panel"><h2>メニュー</h2><table>${menuHtml}</table></section>` : ''}
 ${addr || s.instagramUrl ? `<section class="panel"><h2>店舗情報</h2><dl>${addr ? `<dt>住所</dt><dd>${esc(addr)}${mapLink ? ` <a href="${esc(mapLink)}" rel="noopener">地図 ↗</a>` : ''}</dd>` : ''}${s.access && !isPlaceholder(s.access) ? `<dt>アクセス</dt><dd>${esc(s.access)}</dd>` : ''}${s.instagramUrl ? `<dt>Instagram</dt><dd><a href="${esc(s.instagramUrl)}" rel="noopener">Instagram ↗</a></dd>` : ''}</dl></section>` : ''}
 <footer>${esc(name)}</footer>
 </div>

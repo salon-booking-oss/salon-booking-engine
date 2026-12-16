@@ -217,10 +217,12 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   const quoteText = q => {
     if (!q || !q.pricing) return '';
     const t = q.pricing.total, d = q.pricing.discount, c = q.pricing.coupon;
+    const hasFrom = t.minYen === t.maxYen && (q.pricing.items || []).some(i => i.priceFrom);
+    const pricePart = hasFrom ? `${yen(t.minYen)}〜` : range(t.minYen, t.maxYen);
     const suffix = c
       ? `（${c.name} −${yen(c.amountYen)}）`
       : d && d.amountYen ? `（${d.label || 'セット割'} -${yen(d.amountYen)}）` : '';
-    return `約${q.durationMinutes}分　${range(t.minYen, t.maxYen)}${suffix}`;
+    return `約${q.durationMinutes}分　${pricePart}${suffix}`;
   };
   const WD_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
   function couponConditionText(c) {
@@ -251,7 +253,9 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
       const lo = Math.min(...vs.map(v => v.priceYen)), hi = Math.max(...vs.map(v => v.priceMaxYen ?? v.priceYen));
       return range(lo, hi);
     }
-    return range(m.priceYen, m.priceMaxYen ?? m.priceYen);
+    const max = m.priceMaxYen ?? m.priceYen;
+    if (m.priceFrom && max === m.priceYen) return `${yen(m.priceYen)}〜`;
+    return range(m.priceYen, max);
   }
   function durationText(m) {
     if (m.variants) { const ds = Object.values(m.variants).map(v => v.durationMinutes); const lo = Math.min(...ds), hi = Math.max(...ds); return lo === hi ? `約${lo}分` : `約${lo}〜${hi}分`; }
@@ -338,16 +342,17 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
       const data = await api('/api/availability?' + q);
       if (seq !== quoteSeq) return;
       state.quote = Object.values(data)[0];
-    } catch (e) { if (seq === quoteSeq) state.quote = { error: true }; }
+    } catch (e) { if (seq === quoteSeq) state.quote = { error: true, message: e?.body?.message || '' }; }
     renderMenuDock();
   }
   function menuProblem() {
     if (!state.selected.length) return 'メニューを選択してください';
     if (missingVariant()) return '髪の長さを選んでください';
     if (!state.quote) return '料金を確認しています…';
-    if (state.quote.error) return '料金を確認できませんでした。通信状況をご確認ください。';
+    if (state.quote.error) return state.quote.message || '料金を確認できませんでした。通信状況をご確認ください。';
     if (state.quote.state === 'rejected') {
       if (state.quote.reasons?.some(r => r.code === 'coupon_not_available')) return 'このクーポンは現在ご利用いただけません。別のメニューをお選びください。';
+      if (state.quote.reasons?.some(r => r.code === 'menu_hidden' || r.code === 'menu_not_bookable_online' || r.code === 'unknown_menu')) return '選べないメニューです。';
       return 'この組み合わせは一緒に予約できません。メニューを選び直してください。';
     }
     return null;
@@ -601,6 +606,11 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
       const out = await api('/api/reservations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
       if (!out.ok) {
         state.requestId = newRequestId(); state.slot = null; state.week = null; weekCache.clear();
+        if (out.reasons?.some(r => r.code === 'menu_hidden' || r.code === 'menu_not_bookable_online' || r.code === 'unknown_menu')) {
+          showStep('menu');
+          $('error').textContent = out.message || '選べないメニューです';
+          return;
+        }
         showStep('date');
         $('error').textContent = 'その時間は先に埋まってしまいました。別の時間を選んでください。';
         return;
