@@ -409,6 +409,7 @@
     menus: [],
     allMenus: [],
     coupons: [],
+    questions: [],
     days: {},
     reservations: [],
     pendingList: [],
@@ -669,6 +670,7 @@
     state.menus = biz.menus || [];
     state.allMenus = biz.allMenus || state.menus;
     state.coupons = biz.coupons || [];
+    state.questions = Array.isArray(biz.questions) ? biz.questions : [];
     state.cancelReasons = Array.isArray(biz.cancelReasons) && biz.cancelReasons.length ? biz.cancelReasons : [
       { id: 'customer_request', label: 'お客様のご都合', customerMessage: 'ご予約のキャンセルを承りました。', notifyCustomer: true },
       { id: 'store', label: '店舗都合', customerMessage: '店舗都合により、ご予約を取り消しました。ご迷惑をおかけし申し訳ありません。', notifyCustomer: true }
@@ -1466,6 +1468,15 @@
         addRow('クーポン', `${r.pricing.coupon.name}（−${r.pricing.coupon.amountYen.toLocaleString('ja-JP')}円）`);
       }
       addRow('料金', formatPrice(r.pricing));
+      if (r.answers && Object.keys(r.answers).length) {
+        // Answers to the salon's own questions, shown with the question and option labels.
+        const lines = Object.entries(r.answers).map(([qid, v]) => {
+          const q = (state.questions || []).find(x => x.id === qid);
+          const o = q && q.options.find(x => x.value === v);
+          return `${q ? q.label : qid}：${o ? o.label : v}`;
+        });
+        addRow('質問への回答', lines.join(' ／ '));
+      }
       addRow('ご要望', r.note || '');
       if (r.limitHold) {
         addRow('承認待ちの理由', { phone: '同じ電話番号から', email: '同じメールアドレスから', total: 'お店全体で' }[r.limitHold] + '1日の受付上限を超えたため');

@@ -18,7 +18,41 @@ function peakOverlap(intervals, start, end) {
   return { peak, hits };
 }
 
-function createEvaluator(config) {
+// Answers to the salon's own questions (extension.questions): { questionId: optionValue }, short strings only.
+function cleanAnswers(raw) {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== 'object' || Array.isArray(raw)) fail('invalid_answers');
+  const out = {};
+  const keys = Object.keys(raw);
+  if (keys.length > 20) fail('invalid_answers');
+  for (const k of keys) {
+    const v = raw[k];
+    if (v === undefined || v === null || v === '') continue;
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(k) || typeof v !== 'string' || v.length > 40 || /[\u0000-\u001f]/.test(v)) fail('invalid_answers');
+    out[k] = v;
+  }
+  return out;
+}
+
+// extension (optional): the salon's own rules, a plain object, e.g. loaded from SALON_EXTENSION.
+//   questions: [{ id, label, options: [{ value, label }], menuIds?: [...] }]  asked when one of menuIds is picked (all menus if absent)
+//   adjust({ authority, menuIds, items, answers, date }) -> { addItems?: [{ id, name, priceYen, durationMinutes }],
+//     reasons?: [{ code, message }], missing?: [questionId] }   pure: no clock, no store, no I/O.
+function createEvaluator(config, { extension = null } = {}) {
+  const questions = normalizeQuestions(extension && extension.questions);
+  function normalizeQuestions(list) {
+    if (list === undefined || list === null) return [];
+    if (!Array.isArray(list) || list.length > 20) fail('invalid_extension', 'questions');
+    return list.map(q => {
+      if (!q || !/^[A-Za-z0-9_-]{1,40}$/.test(q.id) || typeof q.label !== 'string' || !q.label || !Array.isArray(q.options) || !q.options.length) fail('invalid_extension', 'questions');
+      const options = q.options.map(o => {
+        if (!o || typeof o.value !== 'string' || !o.value || o.value.length > 40 || typeof o.label !== 'string') fail('invalid_extension', 'questions.' + q.id);
+        return { value: o.value, label: o.label };
+      });
+      return { id: q.id, label: q.label, options, menuIds: Array.isArray(q.menuIds) ? [...q.menuIds] : null };
+    });
+  }
+
   const { booking, menus, rules } = config;
   const coupons = config.coupons || new Map();
 
@@ -178,6 +212,19 @@ function createEvaluator(config) {
     result.effectiveMenuIds = picked.effective;
     if (result.reasons.length) return finish('rejected');
     if (result.missingInformation.length) return finish('needs_information');
+    if (extension && typeof extension.adjust === 'function') {
+      const answers = cleanAnswers(request.answers);
+      result.answers = answers;
+      const ext = extension.adjust({ authority, menuIds: [...picked.effective], items: JSON.parse(JSON.stringify(picked.items)), answers, date: request.date ?? null }) || {};
+      for (const id of ext.missing || []) result.missingInformation.push('answers.' + id);
+      for (const r of ext.reasons || []) result.reasons.push({ code: 'salon_rule', ruleCode: String(r.code || 'rule'), message: String(r.message || '') });
+      for (const a of ext.addItems || []) {
+        if (!a || typeof a.name !== 'string' || !Number.isSafeInteger(a.priceYen) || a.priceYen < 0 || !Number.isSafeInteger(a.durationMinutes) || a.durationMinutes < 0) fail('invalid_extension', 'addItems');
+        picked.items.push({ menuId: 'extra:' + String(a.id || a.name), name: a.name, variant: null, variantLabel: null, priceYen: a.priceYen, priceMaxYen: a.priceYen, durationMinutes: a.durationMinutes, extra: true });
+      }
+      if (result.reasons.length) return finish('rejected');
+      if (result.missingInformation.length) return finish('needs_information');
+    }
     const couponEffectiveIds = coupon ? normalizeMenuIds(coupon.menuIds) : null;
     result.pricing = priceOf(picked.items, snapshot.discountDisabled === true, coupon, couponEffectiveIds);
     let duration = durationOf(picked.effective, picked.items, coupon, couponEffectiveIds);
@@ -275,7 +322,7 @@ function createEvaluator(config) {
     const out = {};
     for (let i = 0; i < days; i++) {
       const date = T.addDays(request.startDate, i);
-      out[date] = evaluate({ menuIds: request.menuIds, variants: request.variants, couponId: request.couponId, date }, snapshot, authority);
+      out[date] = evaluate({ menuIds: request.menuIds, variants: request.variants, couponId: request.couponId, answers: request.answers, date }, snapshot, authority);
     }
     return out;
   }
@@ -294,7 +341,13 @@ function createEvaluator(config) {
       .map(c => JSON.parse(JSON.stringify(c)));
   }
 
-  return Object.freeze({ evaluate, evaluateDays, listMenus, listCoupons });
+  // Questions for the picked menus (all questions when menuIds is not given).
+  function listQuestions(menuIds = null) {
+    const picked = Array.isArray(menuIds) ? new Set(menuIds) : null;
+    return questions.filter(q => !picked || !q.menuIds || q.menuIds.some(id => picked.has(id))).map(q => JSON.parse(JSON.stringify(q)));
+  }
+
+  return Object.freeze({ evaluate, evaluateDays, listMenus, listCoupons, listQuestions });
 }
 
-module.exports = { createEvaluator, peakOverlap };
+module.exports = { createEvaluator, peakOverlap, cleanAnswers };

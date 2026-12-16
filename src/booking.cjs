@@ -19,7 +19,7 @@ const crypto = require('node:crypto');
 const { fail } = require('./errors.cjs');
 const T = require('./time.cjs');
 const { normalizeConfig, mergeMenusWithConfig, assertMenusKeepReferencedIds, normalizeSpecialDays, normalizeBusinessHoursSchedule, normalizeOverrides, applyConfigOverrides, businessHoursForDate, dayHours } = require('./config.cjs');
-const { createEvaluator } = require('./evaluate.cjs');
+const { createEvaluator, cleanAnswers } = require('./evaluate.cjs');
 
 const order = v => Array.isArray(v) ? v.map(order) : v && typeof v === 'object' ?
   Object.fromEntries(Object.keys(v).sort().map(k => [k, order(v[k])])) : v;
@@ -67,10 +67,10 @@ function defaultValidateCustomer(c) {
 
 function createBookingService({
   config: rawConfig, store, now = () => new Date(), uuid = () => crypto.randomUUID(),
-  cancelSecret = null, hooks = {}, validateCustomer = defaultValidateCustomer
+  cancelSecret = null, hooks = {}, validateCustomer = defaultValidateCustomer, extension = null
 }) {
   const config = normalizeConfig(rawConfig);
-  const evaluator = createEvaluator(config);
+  const evaluator = createEvaluator(config, { extension });
   if (!store || typeof store.runTransaction !== 'function') fail('store_required');
   if (cancelSecret !== null && (typeof cancelSecret !== 'string' || cancelSecret.length < 32)) fail('cancel_secret_too_short');
   const tz = config.salon.timeZone;
@@ -123,7 +123,7 @@ function createBookingService({
     const key = canonical(vals);
     if (key === cachedOvKey) return cachedOvRes;
     const effConfig = applyConfigOverrides(rawConfig, vals);
-    const effEvaluator = createEvaluator(effConfig);
+    const effEvaluator = createEvaluator(effConfig, { extension });
     cachedOvKey = key;
     cachedOvRes = { effConfig, effEvaluator };
     return cachedOvRes;
@@ -278,7 +278,7 @@ function createBookingService({
     }
     const content = {
       kind: input.kind === 'block' ? 'block' : 'reservation', menuIds: input.menuIds || null, variants: input.variants || null,
-      couponId: input.couponId || null,
+      couponId: input.couponId || null, answers: cleanAnswers(input.answers),
       date: input.date, time: input.time, customer, note: typeof input.note === 'string' ? input.note.slice(0, 500) : null,
       ...(actor.kind === 'store' && input.customerId ? { customerId: String(input.customerId) } : {}),
       title: input.kind === 'block' ? String(input.title || '').slice(0, 80) : null,
@@ -298,7 +298,7 @@ function createBookingService({
         if (!T.isDate(content.date) || !T.isTime(content.time) || !T.isTime(content.endTime) || content.endTime <= content.time) fail('invalid_block');
         start = { date: content.date, time: content.time }; end = { date: content.date, time: content.endTime };
       } else {
-        evaluation = effEvaluator.evaluate({ menuIds: content.menuIds, variants: content.variants, couponId: content.couponId, date: content.date, time: content.time,
+        evaluation = effEvaluator.evaluate({ menuIds: content.menuIds, variants: content.variants, couponId: content.couponId, answers: content.answers, date: content.date, time: content.time,
           durationOverrideMinutes: content.durationOverrideMinutes, force: content.force }, snapshot, actor.kind);
         if (!evaluation.bookable) {
           const result = evaluationFailure(evaluation);
@@ -348,6 +348,7 @@ function createBookingService({
         ...(held ? { limitHold } : {}),
         menuIds: evaluation ? evaluation.inputMenuIds : content.menuIds, effectiveMenuIds: evaluation ? evaluation.effectiveMenuIds : null,
         variants: content.variants, couponId: evaluation && evaluation.pricing?.coupon ? evaluation.pricing.coupon.id : null,
+        ...(Object.keys(content.answers).length ? { answers: content.answers } : {}),
         start, end, durationMinutes: evaluation ? evaluation.durationMinutes : T.toMinutes(end.time) - T.toMinutes(start.time),
         pricing: evaluation ? evaluation.pricing : null, customer, note: content.note, title: content.title,
         approvalDeadline: needsApproval && !held ? { date: T.addDays(start.date, Math.floor((T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) / 1440)), time: T.toTime(T.toMinutes(start.time) - approval.autoConfirmMinutesBefore) } : null,
@@ -426,6 +427,7 @@ function createBookingService({
     const content = { reservationId: input.reservationId, expectedRevision: input.expectedRevision, date: input.date, time: input.time,
       menuIds: input.menuIds || null, variants: input.variants || null,
       ...(hasCouponField ? { couponId: input.couponId || null } : {}),
+      ...('answers' in input ? { answers: cleanAnswers(input.answers) } : {}),
       durationOverrideMinutes: input.durationOverrideMinutes, force: input.force === true };
     const events = [];
     const out = await store.runTransaction(async tx => {
@@ -443,12 +445,13 @@ function createBookingService({
       const days = { ...newDays };
       [T.addDays(old.start.date, -1), old.start.date, old.end.date].forEach((d, i) => { if (!(d in days)) days[d] = oldRead[i].exists ? oldRead[i].data.items : []; });
       const nextCouponId = hasCouponField ? content.couponId : (old.couponId || null);
-      const evaluation = effEvaluator.evaluate({ menuIds: content.menuIds || old.menuIds, variants: content.variants || old.variants, couponId: nextCouponId, date: content.date, time: content.time,
+      const evaluation = effEvaluator.evaluate({ menuIds: content.menuIds || old.menuIds, variants: content.variants || old.variants, couponId: nextCouponId, answers: content.answers || old.answers, date: content.date, time: content.time,
         excludeReservationId: old.id, durationOverrideMinutes: content.durationOverrideMinutes, force: content.force }, snapshot, 'store');
       if (!evaluation.bookable) return evaluationFailure(evaluation);
       const nowIso = isoNow();
       const timeChanged = old.start.date !== evaluation.scheduling.start.date || old.start.time !== evaluation.scheduling.start.time;
       const next = { ...old, revision: old.revision + 1, menuIds: evaluation.inputMenuIds, variants: content.variants || old.variants,
+        ...(content.answers ? { answers: content.answers } : {}),
         couponId: evaluation.pricing?.coupon ? evaluation.pricing.coupon.id : null,
         effectiveMenuIds: evaluation.effectiveMenuIds, start: evaluation.scheduling.start, end: evaluation.scheduling.end,
         durationMinutes: evaluation.durationMinutes, pricing: evaluation.pricing, warnings: evaluation.warnings,
@@ -688,7 +691,7 @@ function createBookingService({
 
   // ------------------------------------------------------------------ reads
   // excludeReservationId: leave one booking out of the occupancy (moving that booking to another time).
-  async function availability({ menuIds, variants, couponId = null, startDate, days = 7, excludeReservationId = null }, actorInput) {
+  async function availability({ menuIds, variants, couponId = null, answers = null, startDate, days = 7, excludeReservationId = null }, actorInput) {
     const actor = actorOf(actorInput);
     if (!T.isDate(startDate) || !Number.isSafeInteger(days) || days < 1 || days > 31) fail('invalid_range');
     const dates = Array.from({ length: days + 2 }, (_, i) => T.addDays(startDate, i - 1));
@@ -700,7 +703,7 @@ function createBookingService({
     const occupancy = docs.flatMap(d => d.exists ? d.data.items : []).filter((r, i, all) => all.findIndex(x => x.id === r.id) === i && r.id !== excludeReservationId);
     const snapshot = { now: clock(), occupancy, specialDays: settings.exists ? settings.data.days : {} };
     const { effEvaluator } = resolveEffective(overrides);
-    return effEvaluator.evaluateDays({ menuIds, variants, couponId, startDate }, snapshot, days, actor.kind);
+    return effEvaluator.evaluateDays({ menuIds, variants, couponId, answers: cleanAnswers(answers), startDate }, snapshot, days, actor.kind);
   }
 
   async function getReservation(id, actorInput, cancelToken) {
@@ -2203,7 +2206,7 @@ function createBookingService({
     });
   }
 
-  return Object.freeze({ config, evaluator, listMenus: evaluator.listMenus, listCoupons: evaluator.listCoupons, create, reschedule, cancel, approve, reject,
+  return Object.freeze({ config, evaluator, listMenus: evaluator.listMenus, listCoupons: evaluator.listCoupons, listQuestions: evaluator.listQuestions, create, reschedule, cancel, approve, reject,
     autoConfirmDue, claimDueReminders, listDueReminders, claimReminder, recordReminderResult, cancelTokenFor: tokenFor,
     availability, getReservation, listReservations, listBusinessDays, setSpecialDay,
     getEffectiveConfig, getEffectiveEvaluator, getSettings, previewBusinessHoursChange, updateSettings,

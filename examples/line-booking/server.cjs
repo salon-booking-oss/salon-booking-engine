@@ -31,7 +31,7 @@ function loadEnv(file) {
   }
 }
 
-function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log = console, firestoreDb = null, anthropicClient = null, aiClient = null, mailTransport = null, lineTimeoutMs = undefined } = {}) {
+function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log = console, firestoreDb = null, anthropicClient = null, aiClient = null, mailTransport = null, lineTimeoutMs = undefined, extension = undefined } = {}) {
   // Brackets / spaces pasted around keys and ids (「（ここにLIFF_ID）」 templates) are removed; odd values are explained.
   const checked = checkEnv(env);
   env = checked.env;
@@ -66,8 +66,11 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
   let sendOwnerNotice = async () => ({ sent: false, channel: 'none' });
   let notifQueue = null;
 
+  // The salon's own rules and questions (optional): a CommonJS module, path relative to this file like SALON_CONFIG.
+  const salonExtension = extension !== undefined ? extension
+    : env.SALON_EXTENSION ? require(path.resolve(__dirname, env.SALON_EXTENSION)) : null;
   const svc = createBookingService({
-    config, store, cancelSecret: env.CANCEL_SECRET, ...(now ? { now } : {}),
+    config, store, cancelSecret: env.CANCEL_SECRET, ...(now ? { now } : {}), extension: salonExtension,
     hooks: {
       // Runs after the booking is saved. A failure here never cancels the booking.
       onCommitted: async event => {
@@ -430,13 +433,14 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     }
     if (req.method === 'GET' && p === '/api/menus') {
       const effEval = await svc.getEffectiveEvaluator();
-      return send(res, 200, { salon: config.salon.name, menus: effEval.listMenus(), coupons: effEval.listCoupons() });
+      return send(res, 200, { salon: config.salon.name, menus: effEval.listMenus(), coupons: effEval.listCoupons(), questions: effEval.listQuestions() });
     }
     if (req.method === 'GET' && p === '/api/availability') {
       const menuIds = (url.searchParams.get('menuIds') || '').split(',').filter(Boolean);
       const variants = Object.fromEntries((url.searchParams.get('variants') || '').split(',').filter(Boolean).map(kv => kv.split(':')));
       const couponId = url.searchParams.get('couponId') || null;
-      const days = await svc.availability({ menuIds, variants, couponId, startDate: url.searchParams.get('startDate'), days: Number(url.searchParams.get('days') || 7) }, CUSTOMER);
+      const answers = Object.fromEntries((url.searchParams.get('answers') || '').split(',').filter(Boolean).map(kv => kv.split(':')));
+      const days = await svc.availability({ menuIds, variants, couponId, answers, startDate: url.searchParams.get('startDate'), days: Number(url.searchParams.get('days') || 7) }, CUSTOMER);
       const firstDay = Object.values(days)[0];
       if (firstDay?.reasons?.some(r => r.code === 'menu_hidden')) {
         return send(res, 400, { ok: false, code: 'menu_hidden', message: '選べないメニューです', reasons: firstDay.reasons });
@@ -686,6 +690,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
           menus: effEval.listMenus({ includeOffline: true }),
           allMenus: effEval.listMenus({ includeOffline: true, includeHidden: true }),
           coupons: effEval.listCoupons({ includeOffline: true }),
+          questions: effEval.listQuestions(),
           cancelReasons: effConfig.booking.cancelReasons || []
         });
       }
