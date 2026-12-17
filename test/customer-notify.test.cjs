@@ -98,6 +98,12 @@ test('config: notify.customer and notify.reminder defaults and Japanese validati
     reminder: { enabled: true, daysBefore: 1, time: '19:00', sameDayTime: null }
   });
   assert.equal(normalizeConfig({ ...sample, notify: { reminder: { sameDayTime: '08:00' } } }).notify.reminder.sameDayTime, '08:00');
+  assert.equal(normalizeConfig({ ...sample, notify: { customer: { emailInLine: true } } }).notify.customer.emailInLine, true);
+  assert.throws(() => normalizeConfig({ ...sample, notify: { customer: { emailInLine: 'yes' } } }), /emailInLine は true か false/);
+  const { browserConfigScript } = require('../examples/line-booking/public-api.cjs');
+  const withIt = normalizeConfig({ ...sample, notify: { customer: { emailInLine: true } } });
+  assert.match(browserConfigScript(withIt, { askEmail: true }), /"emailInLine":true/);
+  assert.doesNotMatch(browserConfigScript(withIt, { askEmail: false }), /emailInLine/);
   assert.throws(() => normalizeConfig({ ...sample, notify: { reminder: { sameDayTime: '8時' } } }), /notify\.reminder\.sameDayTime/);
   const ok = normalizeConfig({ ...sample, notify: { owner: 'none', customer: { line: false, email: true }, reminder: { enabled: true, daysBefore: 0, time: '09:30' } } });
   assert.equal(ok.notify.reminder.daysBefore, 0);

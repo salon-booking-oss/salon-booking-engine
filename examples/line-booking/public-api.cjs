@@ -7,7 +7,8 @@ function browserConfigScript(config, { liffId = null, askEmail = false } = {}) {
   const value = {
     name: config.salon.name, timeZone: config.salon.timeZone, liffId: liffId || null, themeColor: config.site?.themeColor || null,
     homepage: config.features.homepage, cancelMinutesBefore: config.booking.customerCancelMinutesBefore,
-    phone: config.site?.phone || '', lineUrl: config.site?.lineUrl || '', askEmail: !!askEmail
+    phone: config.site?.phone || '', lineUrl: config.site?.lineUrl || '', askEmail: !!askEmail,
+    ...(askEmail && config.notify?.customer?.emailInLine ? { emailInLine: true } : {})
   };
   return `window.SALON=${JSON.stringify(value).replace(/</g, '\\u003c')};`;
 }
