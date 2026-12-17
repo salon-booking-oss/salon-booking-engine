@@ -276,11 +276,21 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       errors.push({ step: 'retry', message: String(err?.message || err) });
     }
 
+    // カルテの保存期間 (config.karte.deleteAfterYears): once a day. Errors are logged; they are not counted per step.
+    let retention = { ran: false, deleted: [], skipped: 0 };
+    try {
+      retention = await svc.purgeExpiredCustomers();
+      if (retention.deleted.length) log.warn(`保存期間を過ぎたカルテを ${retention.deleted.length} 件削除しました`);
+    } catch (err) {
+      logScheduledError('カルテの保存期間', err);
+      errors.push({ step: 'retention', message: String(err?.message || err) });
+    }
+
     save();
     const errorsByStep = { autoConfirm: 0, reminder: 0, retry: 0 };
     for (const e of errors) if (e.step in errorsByStep) errorsByStep[e.step]++;
     return {
-      confirmed, reminded, failed,
+      confirmed, reminded, failed, karteDeleted: retention.deleted.length,
       notificationsRetried: retryOut.retried,
       notificationsUnresolved: retryOut.unresolved,
       errors,
