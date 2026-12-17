@@ -277,10 +277,14 @@
   .ev.pending { background: #fff4dc; border-color: #e0a63a; color: #6b3f00; }
   .ev.block { background: #ece7f7; border-color: #b9aadb; color: #3d3160; }
   .ev .ev-name, .ev .ev-time, .ev .ev-menu { width: 100%; text-align: center; }
+  /* Names wrap (up to 2 lines) instead of being cut to 「テス…」 in narrow or side-by-side blocks. */
+  .ev:not(.ev-compact) .ev-name { flex: none; white-space: normal; overflow-wrap: anywhere; text-overflow: clip; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .ev:not(.ev-compact) .ev-time { flex: none; white-space: normal; overflow-wrap: anywhere; }
   .ev .ev-time { font-weight: 600; font-variant-numeric: tabular-nums; }
   .ev .ev-menu { opacity: .75; }
   .ev.ev-compact { flex-direction: row; justify-content: center; }
   .ev.ev-compact .ev-one-line { text-align: center; }
+  .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; margin: 0; padding: 10px 18px; border-radius: 999px; background: #1f2a24; color: #fff; font-weight: 600; box-shadow: 0 6px 20px rgba(0,0,0,.2); }
   /* Month view */
   .cal-grid.month { grid-template-columns: repeat(7, minmax(0, 1fr)); grid-template-rows: auto; grid-auto-rows: minmax(104px, 1fr); min-width: 0; min-height: 100%; }
   .mon-head { position: sticky; top: 0; z-index: 2; padding: 8px 4px; text-align: center; font-size: .78rem; font-weight: 700; color: #5b6660; background: #f6f7f6; border-bottom: 1px solid var(--line); }
@@ -315,6 +319,11 @@
   }
   @media (max-width: 899px) {
     .admin-top { padding: 8px 12px; }
+    body.admin-logged-in .admin-nav { display: flex; position: sticky; top: 0; z-index: 20; gap: 4px; margin: 0 -8px 10px; padding: 6px 8px; overflow-x: auto; background: #fff; border-bottom: 1px solid var(--line); }
+    .admin-nav-title { display: none; }
+    .admin-nav-btn { display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 40px; padding: 6px 12px; border: 1px solid #d3d8d4; border-radius: 999px; background: #fff; font-size: .86rem; white-space: nowrap; }
+    .admin-nav-btn[aria-current="page"] { background: #fff; border-color: #d3d8d4; color: inherit; font-weight: 500; }
+    #account, #karte { scroll-margin-top: 60px; }
     #calendarSection { padding: 10px; }
     .period-label { font-size: .92rem; margin-left: 4px; }
     .cal-grid.week { grid-template-columns: 52px repeat(7, minmax(96px, 1fr)); }
@@ -451,6 +460,7 @@
 
   <p id="error" class="error" role="alert"></p>
 </main>
+<p id="toast" class="toast" role="status" hidden></p>
 
 <div id="modalBackdrop" class="modal-backdrop" hidden>
   <div id="modalPanel" class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
@@ -489,6 +499,8 @@
   const addMonths = (s, n) => { const d = new Date(monthStart(s) + 'T00:00:00'); d.setMonth(d.getMonth() + n); return isoLocal(d); };
   const toMin = t => t === '24:00' ? 1440 : Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
   const toTime = m => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+  // 09012345678 -> 090-1234-5678 (mobile / 050). Other numbers are shown as stored.
+  const fmtPhone = p => { const d = String(p || ''); return /^0[5789]0\d{8}$/.test(d) ? `${d.slice(0, 3)}-${d.slice(3, 7)}-${d.slice(7)}` : d; };
   const rid = () => 'admin-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(16).slice(2));
 
   let fallbackToken = '';
@@ -603,9 +615,11 @@
         autoScroll: !state.calendarRenderedVisible,
         preserveScrollMin: state.calendarRenderedVisible ? state.lastScrollMin : null
       });
-    } else if (next === 'karte' && state.loggedIn && karteOn && !karteState.loadedOnce) {
+    } else if (next === 'karte' && state.loggedIn && karteOn && (prev !== 'karte' || !karteState.loadedOnce)) {
+      // Read again each time the karte is opened: bookings made or cancelled meanwhile change the list and the open karte.
       karteState.loadedOnce = true;
       searchCustomers({ reset: true }).catch(() => {});
+      if (currentCustomer && !$('k-detail').hidden) openCustomer(currentCustomer.id, { switchSection: false, scroll: false }).catch(() => {});
     }
   }
 
@@ -762,14 +776,18 @@
   }
 
   // ---- Load calendar data ----
+  let calendarLoadSeq = 0;
   async function loadCalendar({ openTargetId = '', autoScroll = false, silentUnauthorized = false } = {}) {
     $('error').textContent = '';
+    // A slower, older load (e.g. after tapping ‹ › quickly) must not draw over a newer one.
+    const seq = ++calendarLoadSeq;
     const dates = visibleDates();
     const from = dates[0], to = dates[dates.length - 1];
     const [biz, features] = await Promise.all([
       api(`/api/admin/business-days?from=${from}&to=${to}`, undefined, { silentUnauthorized }),
       api('/api/admin/features', undefined, { silentUnauthorized })
     ]);
+    if (seq !== calendarLoadSeq) return;
     state.days = biz.days || {};
     state.admin = biz.admin || { calendarStart: '06:00', calendarEnd: '24:00' };
     state.calStart = state.admin.calendarStart || '06:00';
@@ -802,6 +820,7 @@
       api('/api/admin/notifications?status=open'),
       api('/api/admin/sessions')
     ]);
+    if (seq !== calendarLoadSeq) return;
     state.loggedIn = true;
     state.reservations = weekList;
     state.pendingList = futureList.filter(r => r.status === 'pending');
@@ -1633,7 +1652,7 @@
       };
       addRow('日時', `${longLabel(r.start.date)} ${r.start.time}〜${r.end.time}（${r.durationMinutes}分）`);
       addRow('お名前', r.customer?.deleted ? (r.customer.name || '削除済みのお客様') : ((r.customer?.name || '') + ' 様'));
-      addRow('電話番号', r.customer?.phone || '');
+      addRow('電話番号', fmtPhone(r.customer?.phone));
       addRow('メールアドレス', r.customer?.email || '');
       const route = r.source === 'store' ? '店舗登録' : (r.customer?.lineUserId ? 'LINE' : 'WEB');
       addRow('予約経路', route);
@@ -1759,6 +1778,17 @@
     });
   }
 
+  // Short "done" note at the bottom of the screen after an action closes its dialog.
+  let toastTimer = null;
+  function showToast(msg) {
+    const t = $('toast');
+    if (!t) return;
+    t.textContent = msg;
+    t.hidden = false;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, 3000);
+  }
+
   async function runStatusAction(r, kind, extra, feedback) {
     let reqId = rid();
     const attempt = async () => {
@@ -1778,6 +1808,7 @@
           return;
         }
         closeModal();
+        showToast({ approve: '承認しました。', reject: 'お断りしました。', cancel: 'キャンセルしました。', reschedule: '日時を変更しました。' }[kind] || '保存しました。');
         await loadCalendar();
       } catch (err) {
         if (err.network) renderRetryBox(feedback, err.message, attempt);
@@ -1936,6 +1967,7 @@
           state.anchorDate = payload.date;
           state.focusedId = r.id;
           closeModal();
+          showToast('変更を保存しました。');
           await loadCalendar();
         } catch (err) {
           if (err.network) renderRetryBox(feedback, err.message, () => submit({ force, reuseReqId: true }));
@@ -2288,6 +2320,7 @@
         state.anchorDate = payload.date;
         state.focusedId = out.reservation.id;
         closeModal();
+        showToast('予約を登録しました。');
         if (isWideViewport() && state.activeSection !== 'calendar') {
           setActiveSection('calendar');
         }
@@ -2365,6 +2398,7 @@
         state.anchorDate = payload.date;
         state.focusedId = out.reservation.id;
         closeModal();
+        showToast('個人予定を登録しました。');
         if (isWideViewport() && state.activeSection !== 'calendar') {
           setActiveSection('calendar');
         }
@@ -2395,7 +2429,7 @@
       return;
     }
     for (const c of karteState.items) {
-      const b = el('button', null, `${c.name} 様（${c.phone}・予約${c.visits}件${c.line ? '・LINE' : ''}）`);
+      const b = el('button', null, `${c.name} 様（${fmtPhone(c.phone)}・予約${c.visits}件${c.line ? '・LINE' : ''}）`);
       if (c.hasMergeSuggestion) b.append(el('span', 'k-suggest-badge', '統合候補あり'));
       b.type = 'button';
       b.style.margin = '4px';
@@ -2555,7 +2589,7 @@
     $('k-detail').hidden = false;
     $('k-msg').textContent = '';
     $('k-name').textContent = currentCustomer.name + ' 様';
-    const infoParts = [currentCustomer.phone];
+    const infoParts = [fmtPhone(currentCustomer.phone)];
     if (currentCustomer.email) infoParts.push(currentCustomer.email);
     if (currentCustomer.line) infoParts.push('LINE連携あり');
     $('k-info').textContent = infoParts.join('　');
@@ -2723,7 +2757,7 @@
           const others = list.filter(c => c.id !== target.id);
           if (!others.length) { listBox.append(el('p', 'note', '候補が見つかりません。')); return; }
           for (const c of others) {
-            const b = el('button', null, `${c.name} 様（${c.phone}・予約${c.visits}件・メモ${c.noteCount || 0}件${c.line ? '・LINE' : ''}）`);
+            const b = el('button', null, `${c.name} 様（${fmtPhone(c.phone)}・予約${c.visits}件・メモ${c.noteCount || 0}件${c.line ? '・LINE' : ''}）`);
             b.type = 'button';
             b.style.margin = '4px';
             b.onclick = () => showMergeConfirm(c);
@@ -2979,7 +3013,7 @@
     });
     if (!out.ok) $('error').textContent = '他の画面で変更されています。開き直してください。';
     await openCustomer(currentCustomer.id);
-    if (out.ok) $('k-msg').textContent = '基本メモを保存しました。';
+    if (out.ok) $('k-msg').textContent = $('k-profile').value.trim() ? '基本メモを保存しました。' : '基本メモを空にしました。';
   };
 
   // ---- Navigation & Startup ----
@@ -3456,7 +3490,7 @@
             if (m.online === false) summaryLine.append(el('span', 'settings-badge', '店頭のみ'));
             card.append(summaryLine);
             if (m.variants) {
-              card.append(el('div', 'note', '種類ごとの料金は設定ファイルで変えます'));
+              card.append(el('div', 'note', '種類（長さなど）ごとの料金は、最初の設定でだけ変えられます（設定をした人に頼んでください）'));
             }
             if (m.description) {
               const descEl = el('div', 'note', m.description);
@@ -3496,7 +3530,7 @@
               let priceFromCb = null;
 
               if (m.variants) {
-                ed.append(el('p', 'note', '種類ごとの料金は設定ファイルで変えます'));
+                ed.append(el('p', 'note', '種類（長さなど）ごとの料金は、最初の設定でだけ変えられます（設定をした人に頼んでください）'));
               } else {
                 durSel = document.createElement('select');
                 const durSet = new Set();
@@ -4060,12 +4094,48 @@
                 ? `${date} を休みにしました。`
                 : `${date} を ${value.open}〜${value.close} の営業にしました。`;
             await loadCalendar();
+            await renderSavedDays();
           } catch (e) {
             if (e.unauthorized && onUnauthorized) onUnauthorized();
             else resultEl.textContent = e.message;
           } finally {
             saveBtn.disabled = false;
             clearBtn.disabled = false;
+          }
+        }
+
+        // Days already set (today to 90 days ahead), so the owner can see and remove them.
+        const savedBox = el('div', 'special-days-list');
+        async function renderSavedDays() {
+          const from = salonToday();
+          let days = {};
+          try {
+            days = (await api(`/api/admin/business-days?from=${from}&to=${addDays(from, 90)}`)).days || {};
+          } catch (e) {
+            if (e.unauthorized && onUnauthorized) onUnauthorized();
+            return;
+          }
+          savedBox.textContent = '';
+          savedBox.append(el('h4', null, '設定済みの日（今日から90日先まで）'));
+          const list = Object.entries(days).filter(([, info]) => info && (info.reason === 'special_closed' || info.reason === 'special_open')).sort(([a], [b]) => (a < b ? -1 : 1));
+          if (!list.length) { savedBox.append(el('p', 'note', 'まだありません。')); return; }
+          for (const [d, info] of list) {
+            const row = el('div', 'settings-item');
+            row.append(el('span', null, `${longLabel(d)}　${info.closed ? '臨時休業' : `臨時営業 ${info.open}〜${info.close}`}`));
+            const acts = el('div', 'menu-item-actions');
+            const pick = el('button', null, '選ぶ'); pick.type = 'button';
+            pick.onclick = () => {
+              dateIn.value = d;
+              closedCb.checked = !!info.closed;
+              syncHoursVis();
+              if (!info.closed) { openWheel.setValue(info.open); closeWheel.setValue(info.close); }
+              resultEl.textContent = `${longLabel(d)} を選びました。`;
+            };
+            const del = el('button', 'danger', '消す'); del.type = 'button';
+            del.onclick = () => { dateIn.value = d; submitSpecialDay(null); };
+            acts.append(pick, del);
+            row.append(acts);
+            savedBox.append(row);
           }
         }
 
@@ -4079,8 +4149,9 @@
           submitSpecialDay(null);
         };
 
-        g.append(dateRow, closedLb, hoursRow, actions, resultEl);
+        g.append(dateRow, closedLb, hoursRow, actions, resultEl, savedBox);
         contentBox.append(g);
+        renderSavedDays();
       }
 
       function renderNotifyTab() {
@@ -4449,7 +4520,7 @@
           ['店主への通知', formatOwnerNotifyLabel(eff.notify.owner), ['notify.owner'], ['notify.owner']],
           ['AI受付', eff.features.aiReception ? 'ON' : 'OFF', ['features.aiReception'], ['features.aiReception']],
           ['よくある質問（FAQ）', `${(eff.faq || []).length}件`, ['faq'], ['faq']],
-          ['定休日・営業時間スケジュール', (eff.businessHours.schedule || []).length ? `${eff.businessHours.schedule.length}件の変更登録あり` : 'config.json のまま', ['businessHoursSchedule'], ['businessHoursSchedule']]
+          ['定休日・営業時間スケジュール', (eff.businessHours.schedule || []).length ? `${eff.businessHours.schedule.length}件の変更登録あり` : '最初の設定のまま', ['businessHoursSchedule'], ['businessHoursSchedule']]
         ];
 
         for (const [label, valText, checkKeys, resetKeys] of rows) {
@@ -4467,7 +4538,7 @@
             rBtn.onclick = async () => {
               rBtn.disabled = true;
               try {
-                await saveSettings({ resetKeys }, `${label}を最初の値（config.json）に戻しました。`);
+                await saveSettings({ resetKeys }, `${label}を最初の設定に戻しました。`);
               } finally {
                 rBtn.disabled = false;
               }
@@ -4486,7 +4557,7 @@
           resetAllBtn.onclick = () => {
             resetConfirmArea.textContent = '';
             const box = el('div', 'inline-confirm');
-            box.append(el('p', null, '画面から変更した設定をすべて最初の値（config.json）に戻しますか？'));
+            box.append(el('p', null, '画面から変更した設定をすべて最初の設定に戻しますか？'));
             const row = el('div', 'panel-actions');
             const ok = el('button', 'danger-solid', '最初の値に戻す'); ok.type = 'button';
             const no = el('button', null, 'やめる'); no.type = 'button';
@@ -4494,7 +4565,7 @@
             ok.onclick = async () => {
               ok.disabled = true;
               try {
-                await saveSettings({ resetAll: true }, 'すべての設定を最初の値（config.json）に戻しました。');
+                await saveSettings({ resetAll: true }, 'すべての設定を最初の設定に戻しました。');
               } finally {
                 ok.disabled = false;
               }
@@ -4563,7 +4634,8 @@
               const rEl = el('label', 'del-cand-row');
               const cb = document.createElement('input');
               cb.type = 'checkbox';
-              cb.checked = !!item.directMatch;
+              // Nothing is pre-selected: deletion can't be undone, so the owner ticks each booking on purpose.
+              cb.checked = false;
               cb.addEventListener('change', () => { previewArea.textContent = ''; });
               const info = el('div');
               const head = el('div');
@@ -4651,7 +4723,7 @@
         const g = el('div', 'settings-group');
         g.append(
           el('h3', null, 'バックアップ'),
-          el('p', 'note', '月に1回はダウンロードしておくと安心です。万が一データを消してしまったときは、このファイルから元に戻せます。')
+          el('p', 'note', '月に1回はダウンロードしておくと安心です。万が一データを消してしまったときは、このファイルを使って元に戻せます（戻す作業は管理画面ではできないので、設定をした人やAIに頼んでください）。')
         );
 
         const lastEl = el('p', null, `最後にダウンロードした日時：${formatBackupDateTime(settingsData.backupInfo?.lastDownloadedAt)}`);
@@ -4772,6 +4844,13 @@
     btn.addEventListener('click', () => {
       if (!state.loggedIn) return;
       closeModal();
+      if (!isWideViewport()) {
+        // Phone: all sections are on one page; the bar jumps to them (settings opens as a sheet).
+        if (btn.dataset.section === 'settings') { openSettingsModal('menus'); return; }
+        const target = { calendar: 'calendarSection', karte: 'karte', account: 'account' }[btn.dataset.section];
+        if (target && $(target) && typeof $(target).scrollIntoView === 'function') $(target).scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
       setActiveSection(btn.dataset.section);
     });
   }

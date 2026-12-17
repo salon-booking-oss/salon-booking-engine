@@ -218,10 +218,10 @@ test('logout invalidates current cookie and clears cookie; revoking another devi
   assert.equal(listed.status, 200);
   assert.equal(listed.body.length, 3);
   const labels = listed.body.map(x => x.label).sort();
-  assert.deepEqual(labels, ['Android', 'PC', 'iPhone']);
+  assert.deepEqual(labels, ['Android', 'PC（Mac）', 'iPhone']);
   assert.equal(listed.body.find(x => x.label === 'iPhone').current, true);
   assert.equal(listed.body.find(x => x.label === 'Android').current, false);
-  assert.equal(listed.body.find(x => x.label === 'PC').current, false);
+  assert.equal(listed.body.find(x => x.label === 'PC（Mac）').current, false);
 
   // Revoke Android from iPhone
   const androidId = listed.body.find(x => x.label === 'Android').id;
@@ -436,4 +436,16 @@ test('admin.html uses no sessionStorage/localStorage, has autocomplete=current-p
   const m = html.match(/<script>([\s\S]*?)<\/script>/);
   assert.ok(m);
   assert.doesNotThrow(() => new vm.Script(m[1]));
+});
+
+test('deviceLabel tells devices apart by system and browser', () => {
+  const { deviceLabel } = require('../examples/line-booking/admin-auth.cjs');
+  assert.equal(deviceLabel('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'), 'PC（Windows・Chrome）');
+  assert.equal(deviceLabel('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15'), 'PC（Mac・Safari）');
+  assert.equal(deviceLabel('Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0'), 'PC（Linux・Firefox）');
+  assert.equal(deviceLabel('Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'), 'PC（Chromebook・Chrome）');
+  assert.equal(deviceLabel('Mozilla/5.0 (iPad; CPU OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1'), 'iPad（Safari）');
+  assert.equal(deviceLabel('Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36 Line/14.20.0'), 'Android（LINE）');
+  assert.equal(deviceLabel('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)'), 'iPhone');
+  assert.equal(deviceLabel(''), '不明な端末');
 });
