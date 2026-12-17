@@ -235,11 +235,103 @@
     button { padding: 7px 10px; font-size: .88rem; }
     .two-col, .merge-compare { grid-template-columns: 1fr; }
   }
+  /* ---- Store-screen look: logo header, icon side menu, segmented 日/週/月, hatched closed time ---- */
+  body.admin { --accent: #2f5d4a; --accent-soft: #e7efe9; --ink: #1f2a24; --line: #dfe3df; --hatch: repeating-linear-gradient(135deg, #f3f0e8 0 6px, #faf8f3 6px 12px); background: #f4f6f4; }
+  .admin-top { display: flex; align-items: center; gap: 10px; padding: 10px 16px; background: #fff; border-bottom: 1px solid var(--line); }
+  .admin-top h1, body.admin-logged-in .admin-top h1 { margin: 0; font-size: 1.12rem; font-weight: 700; letter-spacing: .01em; }
+  .brand-mark { flex: none; width: 34px; height: 34px; border-radius: 8px; background: var(--accent); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 1.05rem; }
+  .brand-sub { font-size: .8rem; color: #5b6660; margin-top: 2px; }
+  .admin-nav-title { margin: 6px 12px 8px; font-size: .74rem; font-weight: 700; color: #6b756f; letter-spacing: .04em; }
+  .admin-nav-btn svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; opacity: .75; }
+  #calendarSection { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  .toolbar { gap: 10px; }
+  .toolbar button { min-height: 40px; border-color: #d3d8d4; color: var(--ink); }
+  .btn-nav { min-width: 44px; font-size: 1.25rem; line-height: 1; padding: 6px 12px; }
+  .btn-today { font-weight: 600; }
+  .period-label { font-size: 1rem; margin-left: 8px; white-space: nowrap; }
+  .btn-primary, .toolbar .btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .seg { display: inline-flex; padding: 3px; border: 1px solid #d3d8d4; border-radius: 10px; background: #f6f7f6; }
+  .seg .btn-toggle { min-height: 34px; min-width: 52px; border: 0; border-radius: 7px; background: transparent; font-weight: 600; }
+  .seg .btn-toggle[aria-pressed="true"] { background: var(--accent); color: #fff; }
+  .cal-note { font-size: .8rem; }
+  .cal-scroll { border-color: var(--line); }
+  .cal-corner { display: flex; align-items: flex-end; justify-content: center; padding-bottom: 8px; font-size: .7rem; color: #5b6660; background: #f6f7f6; }
+  .cal-head { background: #f6f7f6; padding: 8px 4px 6px; border-bottom: 1px solid var(--line); }
+  .cal-head .day-num { display: block; font-size: 1.15rem; font-weight: 700; line-height: 1.2; }
+  .cal-head .day-wd { display: block; font-size: .74rem; color: #5b6660; }
+  .cal-head .day-sub { font-size: .66rem; color: #8a938e; }
+  .cal-head .day-off, .mon-top .day-off { display: block; font-size: .72rem; font-weight: 700; color: #8a6d3b; }
+  .cal-head.closed { background: #f6f1ea; color: inherit; }
+  .cal-head.today { background: #f6f7f6; color: inherit; box-shadow: inset 0 -3px 0 var(--accent); }
+  .cal-head.sat .day-wd, .cal-head.sat .day-num { color: #1d57a5; }
+  .cal-head.sun .day-wd, .cal-head.sun .day-num { color: #b42323; }
+  .cal-times { background: #fff; }
+  .cal-time-mark { transform: none; text-align: left; left: 4px; right: 0; padding-top: 2px; font-size: .7rem; color: #59625d; font-variant-numeric: tabular-nums; }
+  .cal-col { border-right: 1px solid #e7eae7; }
+  .cal-col.closed { background: var(--hatch); }
+  .cal-outside { background: var(--hatch); }
+  .cal-hour-line { border-top: 1px solid #e7eae7; }
+  .cal-half-line { border-top: 1px solid #f0f2f0; }
+  .ev { text-align: center; border-radius: 4px; padding: 3px 4px; font-size: .76rem; line-height: 1.35; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 2px; }
+  .ev.confirmed { background: #e8f0ea; border-color: #8fae99; color: #1f3b2b; }
+  .ev.pending { background: #fff4dc; border-color: #e0a63a; color: #6b3f00; }
+  .ev.block { background: #ece7f7; border-color: #b9aadb; color: #3d3160; }
+  .ev .ev-name, .ev .ev-time, .ev .ev-menu { width: 100%; text-align: center; }
+  .ev .ev-time { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .ev .ev-menu { opacity: .75; }
+  .ev.ev-compact { flex-direction: row; justify-content: center; }
+  .ev.ev-compact .ev-one-line { text-align: center; }
+  /* Month view */
+  .cal-grid.month { grid-template-columns: repeat(7, minmax(0, 1fr)); grid-template-rows: auto; grid-auto-rows: minmax(104px, 1fr); min-width: 0; min-height: 100%; }
+  .mon-head { position: sticky; top: 0; z-index: 2; padding: 8px 4px; text-align: center; font-size: .78rem; font-weight: 700; color: #5b6660; background: #f6f7f6; border-bottom: 1px solid var(--line); }
+  .mon-head.sat { color: #1d57a5; } .mon-head.sun { color: #b42323; }
+  .mon-cell { min-height: 104px; padding: 4px; border-right: 1px solid #e7eae7; border-bottom: 1px solid #e7eae7; display: flex; flex-direction: column; gap: 2px; cursor: pointer; min-width: 0; }
+  .mon-cell.closed { background: var(--hatch); }
+  .mon-cell.other { opacity: .45; }
+  .mon-top { display: flex; align-items: baseline; gap: 6px; }
+  .mon-num { font-weight: 700; font-size: .9rem; }
+  .mon-cell.sat .mon-num { color: #1d57a5; } .mon-cell.sun .mon-num { color: #b42323; }
+  .mon-cell.today .mon-num { background: var(--accent); color: #fff; border-radius: 999px; min-width: 24px; text-align: center; }
+  .mon-ev { display: block; width: 100%; padding: 1px 4px; min-height: 0; border-radius: 4px; border: 1px solid transparent; font-size: .72rem; line-height: 1.4; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+  .mon-ev.confirmed { background: #e8f0ea; border-color: #c4d6c9; color: #1f3b2b; }
+  .mon-ev.pending { background: #fff4dc; border-color: #ecc77d; color: #6b3f00; }
+  .mon-ev.block { background: #ece7f7; border-color: #d3c9ec; color: #3d3160; }
+  .mon-more { font-size: .7rem; color: #5b6660; padding-left: 4px; }
+  @media (min-width: 900px) {
+    body.admin.admin-logged-in { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+    body.admin.admin-logged-in main { flex: 1; min-height: 0; height: auto; padding: 0; }
+    body.admin-logged-in #error { padding: 0 16px; }
+    .admin-workspace { gap: 0; }
+    .admin-nav { flex: 0 0 220px; width: 220px; border: 0; border-right: 1px solid var(--line); border-radius: 0; background: #f8faf8; padding: 18px 12px; }
+    .admin-nav-btn { display: flex; align-items: center; gap: 12px; font-size: .95rem; }
+    .admin-nav-btn:hover { background: #eef2ef; }
+    .admin-nav-btn[aria-current="page"] { background: var(--accent-soft); border-color: transparent; color: var(--ink); }
+    .admin-nav-btn[aria-current="page"] svg { opacity: 1; }
+    .admin-content { padding: 18px 22px; gap: 12px; }
+    .admin-content > .pending-bar, .admin-content > .notif-bar { margin-bottom: 0; }
+    #calendarSection { padding: 16px 18px; }
+    .cal-grid.week { grid-template-columns: 52px repeat(7, minmax(84px, 1fr)); }
+    .cal-grid.day { grid-template-columns: 52px minmax(0, 1fr); }
+  }
+  @media (max-width: 899px) {
+    .admin-top { padding: 8px 12px; }
+    #calendarSection { padding: 10px; }
+    .period-label { font-size: .92rem; margin-left: 4px; }
+    .cal-grid.week { grid-template-columns: 52px repeat(7, minmax(96px, 1fr)); }
+    .cal-grid.month { grid-auto-rows: minmax(76px, 1fr); }
+    .mon-cell { min-height: 76px; padding: 3px 2px; }
+    .mon-ev { font-size: .64rem; padding: 1px 2px; }
+    .mon-ev-time { display: none; }
+  }
 </style>
 </head>
-<body>
-<main>
+<body class="admin">
+<header class="admin-top">
+  <span id="brandMark" class="brand-mark" aria-hidden="true">予</span>
   <h1 id="pageTitle">予約カレンダー（お店用）</h1>
+  <span class="brand-sub">店舗管理</span>
+</header>
+<main>
 
   <section id="login" hidden>
     <p id="loginNotice" class="note"></p>
@@ -255,10 +347,11 @@
 
   <div id="adminWorkspace" class="admin-workspace" hidden>
     <nav id="adminNav" class="admin-nav" aria-label="店舗メニュー">
-      <button type="button" class="admin-nav-btn" data-section="calendar">カレンダー</button>
-      <button type="button" class="admin-nav-btn" data-section="karte" id="navKarteBtn">カルテ</button>
-      <button type="button" class="admin-nav-btn" data-section="settings">設定</button>
-      <button type="button" class="admin-nav-btn" data-section="account">ログイン中の端末</button>
+      <p class="admin-nav-title">予約管理</p>
+      <button type="button" class="admin-nav-btn" data-section="calendar"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="13" rx="2"/><path d="M3 8h14M7 2.5v3M13 2.5v3"/></svg><span>カレンダー</span></button>
+      <button type="button" class="admin-nav-btn" data-section="karte" id="navKarteBtn"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="2.5" width="12" height="15" rx="2"/><path d="M7 7h6M7 10.5h6M7 14h4"/></svg><span>カルテ</span></button>
+      <button type="button" class="admin-nav-btn" data-section="settings"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2.2M10 15.3v2.2M2.5 10h2.2M15.3 10h2.2M4.7 4.7l1.6 1.6M13.7 13.7l1.6 1.6M4.7 15.3l1.6-1.6M13.7 6.3l1.6-1.6"/></svg><span>設定</span></button>
+      <button type="button" class="admin-nav-btn" data-section="account"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5.5" y="2.5" width="9" height="15" rx="2"/><path d="M8.5 14.5h3"/></svg><span>ログイン中の端末</span></button>
     </nav>
 
     <div id="adminContent" class="admin-content">
@@ -268,14 +361,17 @@
       <section id="calendarSection" hidden>
         <div class="toolbar">
           <div class="toolbar-group">
-            <button id="prevBtn" type="button">‹ 前の週</button>
-            <button id="todayBtn" type="button">今日</button>
-            <button id="nextBtn" type="button">次の週 ›</button>
+            <button id="prevBtn" type="button" class="btn-nav" aria-label="前の週">‹</button>
+            <button id="todayBtn" type="button" class="btn-today">今日</button>
+            <button id="nextBtn" type="button" class="btn-nav" aria-label="次の週">›</button>
             <span id="periodLabel" class="period-label"></span>
           </div>
           <div class="toolbar-group">
-            <button id="viewWeek" type="button" class="btn-toggle" aria-pressed="true">週</button>
-            <button id="viewDay" type="button" class="btn-toggle" aria-pressed="false">日</button>
+            <div class="seg" role="group" aria-label="表示の切り替え">
+              <button id="viewDay" type="button" class="btn-toggle" aria-pressed="false">日</button>
+              <button id="viewWeek" type="button" class="btn-toggle" aria-pressed="true">週</button>
+              <button id="viewMonth" type="button" class="btn-toggle" aria-pressed="false">月</button>
+            </div>
             <button id="addBtn" type="button" class="btn-primary">＋ 予約</button>
             <button id="settingsBtn" type="button">設定</button>
             <button id="reloadBtn" type="button">更新</button>
@@ -388,6 +484,9 @@
   const mondayOf = s => addDays(s, -((wdOf(s) + 6) % 7));
   const shortLabel = s => { const d = new Date(s + 'T00:00:00'); return `${d.getMonth() + 1}/${d.getDate()}(${WD[d.getDay()]})`; };
   const longLabel = s => { const d = new Date(s + 'T00:00:00'); return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日(${WD[d.getDay()]})`; };
+  const mdLabel = s => { const d = new Date(s + 'T00:00:00'); return `${d.getMonth() + 1}/${d.getDate()}（${WD[d.getDay()]}）`; };
+  const monthStart = s => s.slice(0, 8) + '01';
+  const addMonths = (s, n) => { const d = new Date(monthStart(s) + 'T00:00:00'); d.setMonth(d.getMonth() + n); return isoLocal(d); };
   const toMin = t => t === '24:00' ? 1440 : Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
   const toTime = m => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
   const rid = () => 'admin-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(16).slice(2));
@@ -650,6 +749,14 @@
 
   function visibleDates() {
     if (state.view === 'day') return [state.anchorDate];
+    if (state.view === 'month') {
+      // Whole weeks (Mon–Sun) covering the anchor's month.
+      const first = monthStart(state.anchorDate);
+      const last = addDays(addMonths(first, 1), -1);
+      const out = [];
+      for (let d = mondayOf(first); out.length < 42 && (out.length % 7 !== 0 || d <= last); d = addDays(d, 1)) out.push(d);
+      return out;
+    }
     const mon = mondayOf(state.anchorDate);
     return Array.from({ length: 7 }, (_, i) => addDays(mon, i));
   }
@@ -681,8 +788,10 @@
     state.features = features || { karte: false };
 
     if (state.salonName) {
-      $('pageTitle').textContent = state.salonName + ' 予約カレンダー（お店用）';
-      document.title = state.salonName + ' 予約カレンダー';
+      $('pageTitle').textContent = state.salonName;
+      const mark = $('brandMark');
+      if (mark) mark.textContent = [...state.salonName.trim()][0] || '予';
+      document.title = state.salonName + ' 店舗管理';
     }
 
     const needInactive = !!(openTargetId || state.focusedId);
@@ -971,26 +1080,87 @@
     return placed;
   }
 
+  // Month view: whole weeks, each day lists its bookings by start time. Tap a day to open it in the day view.
+  function renderMonth(dates, grid, today, scroller) {
+    const MAX_ROWS = 4;
+    const month = state.anchorDate.slice(0, 7);
+    for (const w of [1, 2, 3, 4, 5, 6, 0]) grid.append(el('div', 'mon-head' + (w === 6 ? ' sat' : w === 0 ? ' sun' : ''), WD[w]));
+    for (const d of dates) {
+      const info = state.days[d] || { closed: false };
+      const w = wdOf(d);
+      const cls = ['mon-cell'];
+      if (d.slice(0, 7) !== month) cls.push('other');
+      if (info.closed) cls.push('closed');
+      if (d === today) cls.push('today');
+      if (w === 6) cls.push('sat');
+      if (w === 0) cls.push('sun');
+      const cell = el('div', cls.join(' '));
+      cell.dataset.date = d;
+      const top = el('div', 'mon-top');
+      top.append(el('span', 'mon-num', Number(d.slice(8))));
+      if (info.closed) top.append(el('span', 'day-off', '休'));
+      cell.append(top);
+      const items = state.reservations
+        .filter(r => r.start.date === d && (r.status === 'confirmed' || r.status === 'pending'))
+        .sort((a, b) => (a.start.time < b.start.time ? -1 : 1));
+      for (const r of items.slice(0, MAX_ROWS)) {
+        const typeCls = r.kind === 'block' ? 'block' : (r.status === 'pending' ? 'pending' : 'confirmed');
+        const name = r.kind === 'block'
+          ? `個人予定：${r.title || ''}`
+          : (r.customer?.deleted ? (r.customer.name || '削除済みのお客様') : `${r.customer?.name || ''} 様`);
+        const b = el('button', `mon-ev ${typeCls}`);
+        b.append(el('span', 'mon-ev-time', r.start.time + ' '), el('span', 'mon-ev-name', name));
+        b.type = 'button';
+        b.dataset.id = r.id;
+        b.title = `${r.status === 'pending' ? '［承認待ち］' : ''}${r.start.time}〜${r.end.time} ${name}`;
+        b.addEventListener('click', ev => {
+          ev.stopPropagation();
+          state.focusedId = r.id;
+          openDetailModal(r);
+        });
+        cell.append(b);
+      }
+      if (items.length > MAX_ROWS) cell.append(el('span', 'mon-more', `ほか${items.length - MAX_ROWS}件`));
+      cell.addEventListener('click', () => {
+        state.anchorDate = d;
+        state.view = 'day';
+        loadCalendar({ autoScroll: true }).catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });
+      });
+      grid.append(cell);
+    }
+    scroller.scrollTop = 0;
+    if (!$('calendarSection').hidden && scroller.clientHeight > 0) state.calendarRenderedVisible = true;
+  }
+
   function renderCalendar(dates, { autoScroll = false, preserveScrollMin = null, preserveScrollOverFocus = false } = {}) {
     const startMin = toMin(state.calStart);
     const endMin = toMin(state.calEnd);
     const today = salonToday();
     const scroller = $('calScroll');
 
-    $('prevBtn').textContent = state.view === 'week' ? '‹ 前の週' : '‹ 前の日';
-    $('nextBtn').textContent = state.view === 'week' ? '次の週 ›' : '次の日 ›';
+    const unit = { week: '週', day: '日', month: '月' }[state.view] || '週';
+    $('prevBtn').textContent = '‹';
+    $('nextBtn').textContent = '›';
+    $('prevBtn').setAttribute('aria-label', '前の' + unit);
+    $('nextBtn').setAttribute('aria-label', '次の' + unit);
     $('viewWeek').setAttribute('aria-pressed', String(state.view === 'week'));
     $('viewDay').setAttribute('aria-pressed', String(state.view === 'day'));
+    const monthBtn = $('viewMonth');
+    if (monthBtn) monthBtn.setAttribute('aria-pressed', String(state.view === 'month'));
+    const yearOf = s => s.slice(0, 4) + '年 ';
     $('periodLabel').textContent = state.view === 'week'
-      ? `${longLabel(dates[0])} 〜 ${shortLabel(dates[dates.length - 1])}`
-      : longLabel(dates[0]);
+      ? `${yearOf(dates[0])}${mdLabel(dates[0])}〜${mdLabel(dates[dates.length - 1])}`
+      : state.view === 'month'
+        ? `${state.anchorDate.slice(0, 4)}年 ${Number(state.anchorDate.slice(5, 7))}月`
+        : `${yearOf(dates[0])}${mdLabel(dates[0])}`;
 
     const grid = $('calGrid');
     grid.className = 'cal-grid ' + state.view;
     grid.textContent = '';
+    if (state.view === 'month') return renderMonth(dates, grid, today, scroller);
 
     // Header row
-    grid.append(el('div', 'cal-corner'));
+    grid.append(el('div', 'cal-corner', '時刻'));
     let firstHead = null;
     for (const d of dates) {
       const info = state.days[d] || { closed: false, open: null, close: null, reason: null };
@@ -1001,13 +1171,14 @@
       if (w === 0) cls.push('sun');
       if (info.closed) cls.push('closed');
       const head = el('div', cls.join(' '));
-      head.append(el('span', 'day-title', shortLabel(d)));
+      head.title = shortLabel(d) + (info.closed ? (info.reason === 'regular_holiday' ? ' 定休日' : ' 休業日') : (info.open && info.close ? ` ${info.open}〜${info.close}` : ''));
+      head.append(el('span', 'day-num', Number(d.slice(8))));
+      head.append(el('span', 'day-wd', state.view === 'day' ? `${Number(d.slice(5, 7))}月・${WD[w]}` : WD[w]));
       if (info.closed) {
-        const word = info.reason === 'regular_holiday' ? '定休日' : '休業日';
-        head.append(el('span', 'day-badge', word));
+        head.append(el('span', 'day-off', '休'));
       } else if (info.open && info.close) {
         if (info.reason === 'special_open') head.append(el('span', 'day-badge special-open', '臨時営業'));
-        head.append(el('span', 'day-sub', `${info.open}〜${info.close}`));
+        else head.append(el('span', 'day-sub', `${info.open}〜${info.close}`));
       }
       if (!firstHead) firstHead = head;
       grid.append(head);
@@ -1029,8 +1200,9 @@
     const timesCol = el('div', 'cal-times');
     timesCol.style.height = totalHeight + 'px';
     const firstHour = Math.ceil(startMin / 60) * 60;
-    for (let m = firstHour; m < endMin; m += 60) {
-      const mk = el('div', 'cal-time-mark', toTime(m));
+    const firstHalf = Math.ceil(startMin / 30) * 30;
+    for (let m = firstHalf; m < endMin; m += 30) {
+      const mk = el('div', 'cal-time-mark' + (m % 60 ? ' half' : ''), toTime(m));
       mk.style.top = ((m - startMin) * pxPerMin) + 'px';
       timesCol.append(mk);
     }
@@ -1059,8 +1231,6 @@
           botShade.style.height = (endMin - Math.max(closeM, startMin)) * pxPerMin + 'px';
           col.append(botShade);
         }
-      } else if (info.closed) {
-        col.append(el('div', 'cal-col-closed-label', info.reason === 'regular_holiday' ? '定休日' : '休業日'));
       }
 
       // Hour & half-hour grid lines
@@ -1102,7 +1272,7 @@
         btn.style.width = `calc(${wPct}% - 4px)`;
 
         const dispName = r.kind === 'block'
-          ? `（予定）${r.title || ''}`
+          ? `個人予定：${r.title || ''}`
           : (r.customer?.deleted ? (r.customer.name || '削除済みのお客様') : `${r.customer?.name || ''} 様`);
         const mText = r.kind === 'block' ? '' : formatMenus(r);
         const pendingPrefix = r.status === 'pending' ? '［承認待ち］' : '';
@@ -1115,11 +1285,12 @@
           line.append(document.createTextNode(dispName));
           btn.append(line);
         } else {
-          const timeRow = el('span', 'ev-time');
-          if (r.status === 'pending') timeRow.append(el('span', 'ev-tag', '承認待ち'));
-          timeRow.append(document.createTextNode(`${r.start.time}〜${r.end.time}`));
-          btn.append(timeRow);
-          btn.append(el('span', 'ev-name', dispName));
+          // Name first, then the time range (centred), then the menu if it fits.
+          const nameRow = el('span', 'ev-name');
+          if (r.status === 'pending') nameRow.append(el('span', 'ev-tag', '承認待ち'));
+          nameRow.append(document.createTextNode(dispName));
+          btn.append(nameRow);
+          btn.append(el('span', 'ev-time', `${r.start.time}–${r.end.time}`));
           if (mText) btn.append(el('span', 'ev-menu', mText));
         }
 
@@ -4662,12 +4833,15 @@
 
   $('reloadBtn').onclick = () => loadCalendar().catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });
   $('settingsBtn').onclick = () => isWideViewport() ? setActiveSection('settings') : openSettingsModal('menus');
+  const stepAnchor = dir => state.view === 'month'
+    ? addMonths(state.anchorDate, dir)
+    : addDays(state.anchorDate, (state.view === 'week' ? 7 : 1) * dir);
   $('prevBtn').onclick = () => {
-    state.anchorDate = addDays(state.anchorDate, state.view === 'week' ? -7 : -1);
+    state.anchorDate = stepAnchor(-1);
     loadCalendar().catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });
   };
   $('nextBtn').onclick = () => {
-    state.anchorDate = addDays(state.anchorDate, state.view === 'week' ? 7 : 1);
+    state.anchorDate = stepAnchor(1);
     loadCalendar().catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });
   };
   $('todayBtn').onclick = () => {
@@ -4680,6 +4854,10 @@
   };
   $('viewDay').onclick = () => {
     state.view = 'day';
+    loadCalendar().catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });
+  };
+  if ($('viewMonth')) $('viewMonth').onclick = () => {
+    state.view = 'month';
     loadCalendar().catch(e => { if (!e.unauthorized) $('error').textContent = e.message; });
   };
   $('addBtn').onclick = () => openCreateModal({ date: state.anchorDate });

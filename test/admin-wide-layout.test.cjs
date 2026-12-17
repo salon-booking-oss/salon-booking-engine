@@ -262,7 +262,7 @@ async function bootAdmin({
     'tokenLoginForm', 'token', 'tokenLoginBtn',
     'adminWorkspace', 'adminNav', 'adminContent',
     'pendingBar', 'notifBar', 'calendarSection', 'prevBtn', 'todayBtn', 'nextBtn', 'periodLabel',
-    'viewWeek', 'viewDay', 'addBtn', 'settingsBtn', 'reloadBtn', 'calScroll', 'calGrid',
+    'viewWeek', 'viewDay', 'viewMonth', 'addBtn', 'settingsBtn', 'reloadBtn', 'calScroll', 'calGrid',
     'karte', 'k-new', 'k-q', 'k-search', 'k-list', 'k-more', 'k-detail', 'k-name', 'k-info',
     'k-stats', 'k-first-before', 'k-before-save', 'k-add-booking', 'k-merge', 'k-msg',
     'k-profile', 'k-profile-save', 'k-same-day', 'k-upcoming', 'k-past', 'k-notes-wrap', 'k-notes', 'k-delete',
@@ -709,7 +709,7 @@ test('admin.html wide layout: short 10-min reservations render 1-line compact wi
   // 60-min confirmed: normal multi-line (60 * 0.8 = 48px >= 30px)
   assert.equal(nextLong.classList.contains('ev-compact'), false);
   assert.equal(nextLong.style.height, '46px'); // 60 * 0.8 - 2
-  assert.match(nextLong.textContent, /16:10〜17:10/);
+  assert.match(nextLong.textContent, /16:10–17:10/);
   assert.match(nextLong.textContent, /佐藤 様/);
   assert.match(nextLong.textContent, /カット/);
   assert.equal(nextLong.title, '16:10〜17:10 佐藤 様（カット）');
@@ -1335,4 +1335,37 @@ test('admin.html settings UI hides internal IDs in cancel reasons, FAQ, and Curr
   await env.flush();
   const curText = container.textContent;
   assert.doesNotMatch(curText, /customer_request|\bstore\b|no_show|faq-1/);
+});
+
+test('admin.html month view: whole Mon–Sun weeks, bookings and 個人予定 per day, tap a day to open the day view', async () => {
+  const reservations = [
+    { id: 'm-res', kind: 'reservation', status: 'confirmed', start: { date: '2026-12-08', time: '10:30' }, end: { date: '2026-12-08', time: '11:30' }, customer: { name: '山田' }, pricing: { items: [{ name: 'カット' }] } },
+    { id: 'm-blk', kind: 'block', status: 'confirmed', title: '買い出し', start: { date: '2026-12-08', time: '13:00' }, end: { date: '2026-12-08', time: '14:00' } },
+    { id: 'm-gone', kind: 'reservation', status: 'cancelled', start: { date: '2026-12-09', time: '10:00' }, end: { date: '2026-12-09', time: '11:00' }, customer: { name: '取消' } }
+  ];
+  const env = await bootAdmin({ width: 1180, calScrollHeight: 532, headHeight: 52, reservations });
+  env.$('viewMonth').onclick();
+  await env.flush();
+
+  assert.equal(env.$('viewMonth').getAttribute('aria-pressed'), 'true');
+  assert.equal(env.$('viewWeek').getAttribute('aria-pressed'), 'false');
+  assert.equal(env.$('periodLabel').textContent, '2026年 12月');
+  assert.equal(env.$('prevBtn').getAttribute('aria-label'), '前の月');
+  // December 2026: Mon 11/30 .. Sun 1/3 = 5 weeks
+  assert.ok(env.apiCalls.some(c => c.url === '/api/admin/business-days?from=2026-11-30&to=2027-01-03'));
+  const cells = env.$('calGrid').findAll(n => n.classList.contains('mon-cell'));
+  assert.equal(cells.length, 35);
+  assert.equal(cells[0].classList.contains('other'), true);
+  const tue = cells.find(c => c.dataset.date === '2026-12-08');
+  const evs = tue.findAll(n => n.classList.contains('mon-ev'));
+  assert.deepEqual(evs.map(e => e.textContent), ['10:30 山田 様', '13:00 個人予定：買い出し']);
+  assert.equal(evs[1].classList.contains('block'), true);
+  const wed = cells.find(c => c.dataset.date === '2026-12-09');
+  assert.equal(wed.findAll(n => n.classList.contains('mon-ev')).length, 0, 'cancelled bookings stay off the calendar');
+  assert.equal(cells.find(c => c.dataset.date === '2026-12-07').classList.contains('closed'), true);
+
+  tue.dispatchEvent('click', {});
+  await env.flush();
+  assert.equal(env.$('viewDay').getAttribute('aria-pressed'), 'true');
+  assert.match(env.$('periodLabel').textContent, /12\/8（火）/);
 });
