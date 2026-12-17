@@ -400,6 +400,7 @@ test('booking page in LINE (LIFF): fills phone & remembered name, keeps email hi
   assert.equal(p.$('phone').value, '090-5555-6666');
   assert.equal(p.$('email').value, '', 'email must stay empty in LIFF');
   assert.equal(p.$('rememberField').hidden, false);
+  assert.equal(p.$('rememberLabel').textContent, '次回のために、お名前・電話番号をこの端末に記憶する', 'no email field, so the sentence leaves email out');
   assert.equal(p.$('rememberCustomer').checked, true);
 
   // Submit in LIFF -> saves with email: ''

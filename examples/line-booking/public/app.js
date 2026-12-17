@@ -221,6 +221,8 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   const storageOk = canUseStorage(storage);
   if (storageOk && !state.lineLinked) {
     $('rememberField').hidden = false;
+    // Say only what is kept: no email field (LINE friends get LINE notices), no email in the sentence.
+    if (!needEmail()) $('rememberLabel').textContent = '次回のために、お名前・電話番号をこの端末に記憶する';
     const remembered = loadRememberedCustomer(storage, salon.name);
     if (remembered) {
       if (remembered.name) $('name').value = remembered.name;
