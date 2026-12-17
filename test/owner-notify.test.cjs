@@ -92,9 +92,10 @@ test('email (default): owner gets new bookings and customer cancels by mail, no 
   assert.equal(ownerMails()[0].from, 'owner@example.invalid');
   assert.equal(ownerMails()[0].to, 'owner@example.invalid');
   assert.equal(ownerMails()[0].subject, '【新しい予約】12/1 12:30 山田様');
-  assert.match(ownerMails()[0].text, /2026-12-01 12:30〜[\s\S]*4,000円[\s\S]*山田 様 09000000000（WEB）[\s\S]*ご要望：短めで/);
+  assert.match(ownerMails()[0].text, /2026-12-01 12:30〜[\s\S]*4,000円[\s\S]*山田 様（WEB）[\s\S]*ご要望：短めで/);
   assert.match(ownerMails()[0].text, /https:\/\/booking\.example\/admin\.html#r=[^&\s]+&d=2026-12-01/);
   assert.doesNotMatch(ownerMails()[0].text, /yamada@example\.invalid/);
+  assert.doesNotMatch(ownerMails()[0].text, /09000000000/, "owner notice leaves the phone number out");
   assert.equal(s.calls.filter(c => c.url.endsWith('/push')).length, 0, 'no LINE message is used for the owner');
   const token = decodeURIComponent(made.body.cancelUrl.split('token=')[1]);
   await s.call(`/api/reservations/${made.body.reservation.id}/cancel`, { method: 'POST', body: { requestId: 'mail-req-00002', cancelToken: token } });
@@ -159,7 +160,7 @@ test('AI受付 booking: one confirmation (the AI reply, no push), owner mail say
   const replies = s.calls.filter(c => c.url.endsWith('/reply')).map(c => c.body.messages[0].text).join('\n');
   assert.equal(replies.match(/ご予約が確定しました/g).length, 1);
   assert.equal(mail.sent.length, 1);
-  assert.match(mail.sent[0].text, /佐藤 一郎 様 08011112222（LINE・AI受付）/);
+  assert.match(mail.sent[0].text, /佐藤 一郎 様（LINE・AI受付）/);
 });
 
 test('AI受付: a confirmation question without a proposal makes the AI propose first, so はい books at once', async () => {

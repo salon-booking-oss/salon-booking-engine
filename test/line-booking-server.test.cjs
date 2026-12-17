@@ -107,7 +107,7 @@ test('owner gets customer bookings on LINE (notify.owner "line"), not their own 
   assert.equal(made.status, 200);
   const toOwner = s.line.calls.filter(c => c.url.endsWith('/push') && JSON.parse(c.opts.body).to === 'U' + 'b'.repeat(32));
   assert.equal(toOwner.length, 1);
-  assert.match(JSON.parse(toOwner[0].opts.body).messages[0].text, /新しい予約[\s\S]*山田 様 09000000000（WEB）[\s\S]*ご要望：短めで/);
+  assert.match(JSON.parse(toOwner[0].opts.body).messages[0].text, /新しい予約[\s\S]*山田 様（WEB）[\s\S]*ご要望：短めで/);
   const admin = { Authorization: 'Bearer ' + env.ADMIN_TOKEN };
   const c = await s.call(`/api/admin/reservations/${made.body.reservation.id}/cancel`, { method: 'POST', headers: admin, body: { requestId: 'own-req-000002', expectedRevision: 1 } });
   assert.equal(c.body.reservation.status, 'cancelled');

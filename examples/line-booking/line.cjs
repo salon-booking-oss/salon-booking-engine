@@ -155,7 +155,7 @@ function ownerNoticeFor(event, { publicUrl = '', customerLineNotFriend = false }
   const menuLine = total ? `${menus}（${total}）` : menus;
   const couponLine = r.pricing?.coupon ? `\nクーポン：${r.pricing.coupon.name}（−${r.pricing.coupon.amountYen.toLocaleString('ja-JP')}円）` : '';
   const how = c.lineUserId ? (event.actor?.via === 'ai-reception' || event.actor?.staffId === 'ai-reception' ? 'LINE・AI受付' : 'LINE') : 'WEB';
-  const who = `${c.name || ''} 様 ${c.phone || ''}（${how}）`;
+  const who = `${c.name || ''} 様（${how}）`; // phone is left out: mail/LINE are not the place for it (admin screen has it)
   const head = `${md(r.start.date)} ${r.start.time} ${c.name || ''}様`;
   const base = String(publicUrl || '').trim().replace(/\/+$/, '');
   const adminLink = base ? `\n管理画面で開く：${base}/admin.html#r=${encodeURIComponent(r.id)}&d=${encodeURIComponent(r.start.date)}` : '';
