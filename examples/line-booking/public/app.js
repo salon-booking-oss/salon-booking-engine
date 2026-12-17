@@ -167,7 +167,10 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
           $('lineLinkedInfo').textContent = `お名前：${me.name} 様\n電話番号：${me.phone}`;
           $('lineLinkedBox').hidden = false;
           $('customerInputs').hidden = true;
+          $('lineFirstTimeHint').hidden = true;
         } else {
+          // First LINE booking: name and phone are saved with the LINE link, so later bookings skip them.
+          $('lineFirstTimeHint').hidden = false;
           const profile = await liff.getProfile().catch(() => null);
           if (profile && !$('name').value) $('name').value = profile.displayName.slice(0, 40);
         }

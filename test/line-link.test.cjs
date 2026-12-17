@@ -435,6 +435,7 @@ test('mypage.html, app.js linked LIFF UI, and richmenu maker My Page option work
 
   assert.equal($('lineLinkedBox').hidden, false);
   assert.equal($('customerInputs').hidden, true);
+  assert.equal($('lineFirstTimeHint').hidden, true, 'linked customers do not see the first-time hint');
   assert.match($('lineLinkedInfo').textContent, /連携 太郎 様/);
   assert.match($('lineLinkedInfo').textContent, /090-\*\*\*\*-5678/);
 
@@ -452,6 +453,12 @@ test('mypage.html, app.js linked LIFF UI, and richmenu maker My Page option work
   $('editLineCustomer').onclick();
   assert.equal($('lineLinkedBox').hidden, true);
   assert.equal($('customerInputs').hidden, false);
+  assert.equal($('lineFirstTimeHint').hidden, true);
+
+  // Not linked yet (first LINE booking): the hint says name/phone are needed only this time
+  const html = fs.readFileSync(path.join(__dirname, '../examples/line-booking/public/index.html'), 'utf8');
+  assert.match(html, /id="lineFirstTimeHint"[^>]*hidden>お名前・電話番号の入力は初回のみです。次回からはLINEのご登録内容でご予約できるため、入力は不要です。</);
+  assert.match(APP_SRC, /\} else \{\s*\/\/ First LINE booking[^\n]*\n\s*\$\('lineFirstTimeHint'\)\.hidden = false;/);
 });
 
 test('LIFF sub-path static serving (/booking.html/mypage.html, /booking.html/style.css, /mypage.html) and path traversal protection', async t => {

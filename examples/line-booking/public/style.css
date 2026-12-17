@@ -189,3 +189,4 @@ body.booking { --mark: color-mix(in srgb, var(--accent) 80%, #fff); --accent-dar
 .booking .first-question-label { font-size: 16px; font-weight: 600; margin: 0 0 12px; }
 .booking .first-question-option { display: block; width: 100%; min-height: 56px; margin: 12px 0 4px; font-size: 16px; font-weight: 700; }
 .booking .first-question-note { margin: 4px 0 0; font-size: 13px; }
+.booking .line-first-time-hint { margin: 0 0 4px; color: #234f43; font-weight: 500; }
