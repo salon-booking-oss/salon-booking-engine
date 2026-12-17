@@ -159,7 +159,12 @@ function createNotificationQueue({
       });
     }
 
-    for (const [field, reminderKind] of [['reminder', null], ['sameDayReminder', 'sameDay']]) for (const { data } of await store.list('reservations/')) {
+    // Reminders are claimed for bookings from today to a week ahead (notify.reminder.daysBefore is at most 7).
+    const c0 = T.clockIn(tz, now());
+    const recent = svc && svc.activeReservationsBetween
+      ? await svc.activeReservationsBetween(T.addDays(c0.date, -1), T.addDays(c0.date, 8))
+      : (await store.list('reservations/')).map(x => x.data);
+    for (const [field, reminderKind] of [['reminder', null], ['sameDayReminder', 'sameDay']]) for (const data of recent) {
       const rem = data[field];
       if (!rem || !rem.claimedAt || rem.sentAt || rem.error || rem.skippedAt || rem.unknownRecordedAt) continue;
       if (rem.claimedAt > cutoffIso) continue;

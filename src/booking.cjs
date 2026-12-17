@@ -147,6 +147,17 @@ function createBookingService({
     return out;
   }
   function occupancyItem(r) { return { id: r.id, startDate: r.start.date, startTime: r.start.time, endDate: r.end.date, endTime: r.end.time }; }
+  // Active (pending / confirmed) reservations that touch fromDate..toDate, found through the days docs:
+  // reads one days doc per date and one document per reservation instead of every reservation ever made.
+  async function activeReservationsBetween(fromDate, toDate) {
+    const dates = [];
+    for (let d = fromDate; d <= toDate; d = T.addDays(d, 1)) dates.push(d);
+    const days = await Promise.all(dates.map(d => store.get(dayPath(d))));
+    const ids = [...new Set(days.flatMap(d => (d.exists && Array.isArray(d.data.items) ? d.data.items.map(x => x.id) : [])))];
+    const docs = await Promise.all(ids.map(id => store.get(resPath(id))));
+    return docs.filter(d => d.exists && d.data && d.data.kind === 'reservation').map(d => d.data);
+  }
+
   // Writes the reservation's new interval into days docs (removing it from old ones).
   function writeDays(tx, days, id, oldItem, newItem) {
     const touched = new Set();
@@ -403,6 +414,7 @@ function createBookingService({
           ...(nextSuggestion ? { mergeSuggestion: nextSuggestion } : {}),
           revision: (base.revision || 0) + 1,
           reservationIds: [...base.reservationIds, id].slice(-500),
+          lastBookedOn: base.lastBookedOn && base.lastBookedOn > content.date ? base.lastBookedOn : content.date,
           updatedAt: nowIso
         };
         karteWrite = { path: customerPath(karteCandidateId), data: nextKarte };
@@ -586,9 +598,13 @@ function createBookingService({
 
   // Pending customer bookings become confirmed automatically shortly before the start.
   // Call this from a scheduler (cron, Cloud Scheduler, GAS time trigger ...).
+  // Reads only the days around now (a deadline is shortly before the start); a pending booking whose start
+  // passed more than a week ago is left as it is.
   async function autoConfirmDue() {
     const c = clock(), nowKey = c.date + ' ' + c.time, done = [];
-    for (const { data } of await store.list('reservations/')) {
+    const { effConfig } = resolveEffective(await store.get(OVERRIDES));
+    const ahead = Math.ceil((effConfig.booking.approval?.autoConfirmMinutesBefore || 0) / 1440) + 1;
+    for (const data of await activeReservationsBetween(T.addDays(c.date, -7), T.addDays(c.date, ahead))) {
       if (data.status !== 'pending' || !data.approvalDeadline) continue;
       if (data.approvalDeadline.date + ' ' + data.approvalDeadline.time > nowKey) continue;
       const events = [];
@@ -624,10 +640,15 @@ function createBookingService({
     const triggerKey = c.date + ' ' + time;
     const nowKey = c.date + ' ' + c.time;
     const field = REMINDER_FIELD[kind];
-    const asked = sameDay
-      ? new Set((await store.list('customers/')).filter(({ data }) => data && data.sameDayReminder === true && !data.mergedInto).map(({ data }) => data.id))
-      : null;
-    return r => {
+    // Only the customers who have a booking on the day are read.
+    const dayReservations = await activeReservationsBetween(targetDate, targetDate);
+    let asked = null;
+    if (sameDay) {
+      const custIds = [...new Set(dayReservations.map(r => r.customerId).filter(Boolean))];
+      const custs = await Promise.all(custIds.map(id => store.get(customerPath(String(id)))));
+      asked = new Set(custs.filter(d => d.exists && d.data.sameDayReminder === true && !d.data.mergedInto).map(d => d.data.id));
+    }
+    const isDue = r => {
       if (!r || r.status !== 'confirmed' || r.kind !== 'reservation') return false;
       if (r.start.date !== targetDate) return false;
       if (asked && !(r.customerId && asked.has(r.customerId))) return false;
@@ -641,6 +662,8 @@ function createBookingService({
       }
       return true;
     };
+    isDue.candidates = dayReservations;
+    return isDue;
   }
 
   async function claimWith(isDue, id, kind = 'dayBefore') {
@@ -658,7 +681,7 @@ function createBookingService({
   async function listDueReminders({ kind = 'dayBefore' } = {}) {
     const isDue = await reminderRule(kind);
     if (!isDue) return [];
-    return (await store.list('reservations/')).filter(({ data }) => isDue(data)).map(({ data }) => data.id);
+    return isDue.candidates.filter(isDue).map(r => r.id);
   }
 
   // Claims one reservation's reminder right before sending it: writes reminder: { for, claimedAt }
@@ -676,7 +699,7 @@ function createBookingService({
     const isDue = await reminderRule();
     if (!isDue) return [];
     const claimed = [];
-    for (const { data } of await store.list('reservations/')) {
+    for (const data of isDue.candidates) {
       if (!isDue(data)) continue;
       const rec = await claimWith(isDue, data.id);
       if (rec) claimed.push(rec);
@@ -1852,6 +1875,48 @@ function createBookingService({
   }
 
   // Legacy karte-specific delete entrypoint (requires features.karte: true) delegating to deleteCustomerData.
+  // カルテの保存期間 (config.karte.deleteAfterYears): deletes customers whose last booking started before the
+  // cutoff and who have nothing booked ahead, the same way as 「このお客様のデータを削除」. Runs at most once a
+  // day (settings/karteRetention keeps the date). Returns { ran, deleted: [ids], skipped }.
+  async function purgeExpiredCustomers({ force = false } = {}) {
+    const years = config.karte?.deleteAfterYears;
+    if (!config.features.karte || !years) return { ran: false, deleted: [], skipped: 0 };
+    const c = clock();
+    const mark = await store.get('settings/karteRetention');
+    if (!force && mark.exists && mark.data.lastRunOn === c.date) return { ran: false, deleted: [], skipped: 0 };
+    await store.runTransaction(async tx => { tx.set('settings/karteRetention', { lastRunOn: c.date, at: isoNow() }); });
+    const cutoff = String(Number(c.date.slice(0, 4)) - years) + c.date.slice(4);
+    const deleted = [];
+    let skipped = 0;
+    for (const { data: cust } of await store.list('customers/')) {
+      if (!cust || cust.mergedInto) continue;
+      let last = cust.lastBookedOn || null;
+      if (!last) {
+        // Customers saved before lastBookedOn existed: look at their bookings once and keep the date.
+        const res = await Promise.all([...new Set(cust.reservationIds || [])].map(id => store.get(resPath(id))));
+        last = res.filter(d => d.exists && d.data?.start).map(d => d.data.start.date).sort().pop() || (cust.createdAt || '').slice(0, 10) || c.date;
+        await store.runTransaction(async tx => {
+          const cur = await tx.get(customerPath(cust.id));
+          if (cur.exists && !cur.data.lastBookedOn) tx.set(customerPath(cust.id), { ...cur.data, lastBookedOn: last });
+        });
+      }
+      if (last >= cutoff) continue;
+      // Check the bookings themselves before deleting (a moved booking may be later than lastBookedOn).
+      const res = await Promise.all([...new Set(cust.reservationIds || [])].map(id => store.get(resPath(id))));
+      const actual = res.filter(d => d.exists && d.data?.start).map(d => d.data.start.date).sort().pop() || last;
+      if (actual >= cutoff) {
+        await store.runTransaction(async tx => {
+          const cur = await tx.get(customerPath(cust.id));
+          if (cur.exists) tx.set(customerPath(cust.id), { ...cur.data, lastBookedOn: actual });
+        });
+        continue;
+      }
+      const out = await deleteCustomerData({ requestId: 'retention-' + cust.id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 60), customerId: cust.id }, { kind: 'store', staffId: 'karte-retention' });
+      if (out.ok) deleted.push(cust.id); else skipped++;
+    }
+    return { ran: true, deleted, skipped };
+  }
+
   async function deleteCustomer({ customerId, confirmName, requestId = null } = {}, actorInput) {
     karteActor(actorInput);
     const cid = String(customerId || '');
@@ -2226,7 +2291,7 @@ function createBookingService({
   }
 
   return Object.freeze({ config, evaluator, listMenus: evaluator.listMenus, listCoupons: evaluator.listCoupons, listQuestions: evaluator.listQuestions, create, reschedule, cancel, approve, reject,
-    autoConfirmDue, claimDueReminders, listDueReminders, claimReminder, recordReminderResult, cancelTokenFor: tokenFor,
+    purgeExpiredCustomers, activeReservationsBetween, autoConfirmDue, claimDueReminders, listDueReminders, claimReminder, recordReminderResult, cancelTokenFor: tokenFor,
     availability, getReservation, listReservations, listBusinessDays, setSpecialDay,
     getEffectiveConfig, getEffectiveEvaluator, getSettings, previewBusinessHoursChange, updateSettings,
     getLineLink, setLineFriendship, unlinkLine, listLineReservations,

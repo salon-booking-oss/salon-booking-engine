@@ -122,19 +122,19 @@ test('autoConfirmDue throwing does not stop reminders or retryDue; errors record
   mail.sent.length = 0;
   s.setNow('2026-12-09T10:00:00Z'); // 2026-12-09 19:00 JST (both retry and reminder due)
 
-  // Make the very first store.list('reservations/') inside autoConfirmDue throw
-  const origList = s.store.list;
+  // Make the very first days read (autoConfirmDue runs first and reads the days around now) throw
+  const origGet = s.store.get;
   let threwAutoConfirm = false;
-  s.store.list = async prefix => {
-    if (prefix === 'reservations/' && !threwAutoConfirm) {
+  s.store.get = async path => {
+    if (path.startsWith('days/') && !threwAutoConfirm) {
       threwAutoConfirm = true;
       throw new Error('autoConfirm DB outage');
     }
-    return origList.call(s.store, prefix);
+    return origGet.call(s.store, path);
   };
 
   const cronRes = await s.call('/api/cron/run-scheduled', { method: 'POST', headers: SCHED_HDR });
-  s.store.list = origList;
+  s.store.get = origGet;
 
   assert.equal(cronRes.status, 200);
   assert.equal(cronRes.body.autoConfirmed, 0);
@@ -241,7 +241,8 @@ test('retryDue: store.get failure on one notification does not block later retri
   // Throw on store.get for firstResId inside retryDue (after claim transitioned it to 'sending')
   const origGet = s.store.get;
   s.store.get = async p => {
-    if (p === 'reservations/' + firstResId) throw new Error('transient store.get error');
+    // Only the retry's own read fails (the scan of upcoming bookings reads the same document first).
+    if (p === 'reservations/' + firstResId && !new Error().stack.includes('activeReservationsBetween')) throw new Error('transient store.get error');
     return origGet.call(s.store, p);
   };
 
