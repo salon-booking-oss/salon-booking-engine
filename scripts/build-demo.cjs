@@ -113,7 +113,6 @@ body.booking .demo-banner { margin: -32px -16px 20px; }
 .demo-shots { display: grid; gap: 14px; margin: 8px 0 0; }
 .demo-shots figure { margin: 0; }
 .demo-shots img { display: block; width: 100%; max-width: 360px; margin: auto; border: 1px solid #dedbd4; border-radius: 8px; }
-.demo-shots .shot-todo { border: 1px dashed #bbb; border-radius: 8px; padding: 28px 12px; text-align: center; color: #888; font-size: 13px; background: #fafaf8; }
 .demo-links { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .demo-links a { color: inherit; }
 .demo-links .demo-again { background: var(--accent); color: #fff; text-decoration: none; font-weight: 700; padding: 12px 20px; border-radius: 8px; }
@@ -124,18 +123,21 @@ function replaceOnce(html, from, to) {
   return html.replace(from, () => to);
 }
 
-function aiSection(outDir) {
-  const dir = rel('examples/demo/ai-reception');
-  const shots = JSON.parse(fs.readFileSync(path.join(dir, 'shots.json'), 'utf8'));
-  const items = shots.map(s => {
-    const have = fs.existsSync(path.join(dir, s.file));
-    if (have) { fs.mkdirSync(path.join(outDir, 'ai-reception'), { recursive: true }); fs.copyFileSync(path.join(dir, s.file), path.join(outDir, 'ai-reception', s.file)); }
-    return `<figure>${have ? `<img src="ai-reception/${esc(s.file)}" alt="${esc(s.caption)}" loading="lazy">` : '<div class="shot-todo">スクショ準備中</div>'}<figcaption>${esc(s.caption)}</figcaption></figure>`;
+function aiSection(outDir, shotsDir = rel('examples/demo/ai-reception')) {
+  const shotsPath = path.join(shotsDir, 'shots.json');
+  if (!fs.existsSync(shotsPath)) return '';
+  const shots = JSON.parse(fs.readFileSync(shotsPath, 'utf8'));
+  const available = shots.filter(s => fs.existsSync(path.join(shotsDir, s.file)));
+  if (!available.length) return '';
+  fs.mkdirSync(path.join(outDir, 'ai-reception'), { recursive: true });
+  const items = available.map(s => {
+    fs.copyFileSync(path.join(shotsDir, s.file), path.join(outDir, 'ai-reception', s.file));
+    return `<figure><img src="ai-reception/${esc(s.file)}" alt="${esc(s.caption)}" loading="lazy"><figcaption>${esc(s.caption)}</figcaption></figure>`;
   }).join('');
   return `<section class="panel"><h2>AI受付（LINEのトーク）の様子</h2><p>お客様がお店の公式LINEに普通の言葉で話しかけると、AIが空き時間を調べて予約・変更・キャンセルを受け付けます。このデモでは動かさず、実際の画面をスクショでお見せします。</p><div class="demo-shots">${items}</div></section>`;
 }
 
-function build(outDir = rel('demo-dist')) {
+function build(outDir = rel('demo-dist'), opts = {}) {
   const { renderHomepage } = require(rel('examples/line-booking/homepage.cjs'));
   const { browserConfigScript } = require(rel('examples/line-booking/public-api.cjs'));
   const { normalizeConfig } = require(rel('src/index.cjs'));
@@ -153,7 +155,8 @@ function build(outDir = rel('demo-dist')) {
   home = replaceOnce(home, '</body>', `<script>document.getElementById('demoLine').addEventListener('click', function (e) { e.preventDefault(); document.getElementById('demoLineNote').hidden = false; });</script>\n</body>`);
   home = replaceOnce(home, '</style>', BANNER_CSS + '\n</style>');
   home = replaceOnce(home, '<div class="wrap">', '<div class="wrap">\n' + BANNER);
-  home = replaceOnce(home, '<footer>', aiSection(outDir) + '\n<footer>');
+  const ai = aiSection(outDir, opts.shotsDir);
+  if (ai) home = replaceOnce(home, '<footer>', ai + '\n<footer>');
   fs.writeFileSync(path.join(outDir, 'index.html'), home);
 
   // Booking page: the real page, with the config and the in-browser engine in place of the server.

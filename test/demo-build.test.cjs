@@ -63,3 +63,35 @@ test('demo: rich menu maker and the bundled images are published under richmenu/
   assert.ok(fs.existsSync(path.join(out, 'richmenu', 'index.html')));
   assert.ok(fs.existsSync(path.join(out, 'richmenu', 'richmenu-large-2buttons-green.png')));
 });
+
+test('demo: AI reception section shows only existing shots (04, 05, 06) without placeholders or 01-buttons', () => {
+  const html = file('index.html');
+  assert.doesNotMatch(html, /スクショ準備中/);
+  assert.doesNotMatch(html, /shot-todo/);
+  assert.doesNotMatch(html, /01-buttons\.png/);
+  assert.ok(!fs.existsSync(path.join(out, 'ai-reception', '01-buttons.png')));
+  for (const f of ['04-check.png', '05-change.png', '06-cancel.png']) {
+    assert.match(html, new RegExp(`<img src="ai-reception/${f.replace('.', '\\.')}"`));
+    assert.ok(fs.existsSync(path.join(out, 'ai-reception', f)));
+  }
+  for (const f of ['02-ask.png', '03-book.png', '07-owner.png']) {
+    assert.doesNotMatch(html, new RegExp(f.replace('.', '\\.')));
+  }
+  assert.strictEqual((html.match(/<figure>/g) || []).length, 3);
+});
+
+test('demo: AI reception section is omitted when no shot PNGs exist', () => {
+  const tmpShots = fs.mkdtempSync(path.join(os.tmpdir(), 'demo-shots-empty-'));
+  fs.writeFileSync(path.join(tmpShots, 'shots.json'), JSON.stringify([{ file: '02-ask.png', caption: '空き確認' }]));
+  const emptyOut = build(fs.mkdtempSync(path.join(os.tmpdir(), 'demo-empty-')), { shotsDir: tmpShots });
+  try {
+    const html = fs.readFileSync(path.join(emptyOut, 'index.html'), 'utf8');
+    assert.doesNotMatch(html, /AI受付（LINEのトーク）の様子/);
+    assert.doesNotMatch(html, /<div class="demo-shots">/);
+    assert.doesNotMatch(html, /空き確認/);
+    assert.ok(!fs.existsSync(path.join(emptyOut, 'ai-reception')));
+  } finally {
+    fs.rmSync(tmpShots, { recursive: true, force: true });
+    fs.rmSync(emptyOut, { recursive: true, force: true });
+  }
+});
