@@ -197,7 +197,8 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
       }
     } catch (e) { console.error(e); }
   }
-  const needEmail = () => !!salon.askEmail && (!state.lineIdToken || state.lineFriend !== true);
+  // In LINE, friends get LINE notices: no email field unless the salon asks for it anyway (notify.customer.emailInLine).
+  const needEmail = () => !!salon.askEmail && (!state.lineIdToken || state.lineFriend !== true || !!salon.emailInLine);
   const emailRequired = () => !!salon.askEmail && !state.lineIdToken;
   const updateEmailWarn = () => {
     const warn = $('emailNoNoticeWarn');
@@ -213,6 +214,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     $('emailField').hidden = false;
     $('email').required = emailRequired();
     $('emailLabel').textContent = emailRequired() ? 'メールアドレス（必須）' : 'メールアドレス（任意）';
+    if (state.lineIdToken && state.lineFriend === true) $('emailHint').textContent = 'ご予約のお知らせはLINEでお送りします。LINEが届かないときのために、よろしければご入力ください。';
     updateEmailWarn();
   }
 
@@ -221,6 +223,8 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   const storageOk = canUseStorage(storage);
   if (storageOk && !state.lineLinked) {
     $('rememberField').hidden = false;
+    // Say only what is kept: no email field (LINE friends get LINE notices), no email in the sentence.
+    if (!needEmail()) $('rememberLabel').textContent = '次回のために、お名前・電話番号をこの端末に記憶する';
     const remembered = loadRememberedCustomer(storage, salon.name);
     if (remembered) {
       if (remembered.name) $('name').value = remembered.name;

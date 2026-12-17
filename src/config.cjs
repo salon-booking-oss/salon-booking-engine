@@ -295,10 +295,13 @@ function normalizeConfig(input) {
 
   const custIn = notifyIn.customer === undefined ? {} : notifyIn.customer;
   if (!isObj(custIn)) fail('invalid_config', 'notify.customer は {"line": true/false, "email": true/false} の形で書いてください');
-  for (const k of Object.keys(custIn)) if (!['line', 'email'].includes(k)) fail('invalid_config', `notify.customer.${k} は使えません（line / email）`);
+  for (const k of Object.keys(custIn)) if (!['line', 'email', 'emailInLine'].includes(k)) fail('invalid_config', `notify.customer.${k} は使えません（line / email / emailInLine）`);
   if (custIn.line !== undefined && typeof custIn.line !== 'boolean') fail('invalid_config', 'notify.customer.line は true か false');
   if (custIn.email !== undefined && typeof custIn.email !== 'boolean') fail('invalid_config', 'notify.customer.email は true か false');
-  const customerNotify = Object.freeze({ line: custIn.line !== false, email: custIn.email !== false });
+  // emailInLine: in LINE, friends of the official account (who get LINE notices) see an optional email field too.
+  // The email is kept with the booking and karte, and used when LINE cannot reach them (no longer a friend).
+  if (custIn.emailInLine !== undefined && typeof custIn.emailInLine !== 'boolean') fail('invalid_config', 'notify.customer.emailInLine は true か false');
+  const customerNotify = Object.freeze({ line: custIn.line !== false, email: custIn.email !== false, ...(custIn.emailInLine ? { emailInLine: true } : {}) });
 
   const remIn = notifyIn.reminder === undefined ? {} : notifyIn.reminder;
   if (!isObj(remIn)) fail('invalid_config', 'notify.reminder は {"enabled": true/false, "daysBefore": 1, "time": "19:00"} の形で書いてください');

@@ -68,6 +68,7 @@ function fakeElement() {
 async function openBookingPage({
   salonName = 'テストヘア',
   askEmail = true,
+  emailInLine = false,
   liffId = null,
   inClient = false,
   loggedIn = false,
@@ -151,7 +152,7 @@ async function openBookingPage({
     addEventListener() {}
   };
   const window = {
-    SALON: { name: salonName, timeZone: 'Asia/Tokyo', liffId, askEmail },
+    SALON: { name: salonName, timeZone: 'Asia/Tokyo', liffId, askEmail, ...(emailInLine ? { emailInLine: true } : {}) },
     scrollTo() {},
     addEventListener() {}
   };
@@ -400,6 +401,7 @@ test('booking page in LINE (LIFF): fills phone & remembered name, keeps email hi
   assert.equal(p.$('phone').value, '090-5555-6666');
   assert.equal(p.$('email').value, '', 'email must stay empty in LIFF');
   assert.equal(p.$('rememberField').hidden, false);
+  assert.equal(p.$('rememberLabel').textContent, '次回のために、お名前・電話番号をこの端末に記憶する', 'no email field, so the sentence leaves email out');
   assert.equal(p.$('rememberCustomer').checked, true);
 
   // Submit in LIFF -> saves with email: ''
@@ -408,6 +410,18 @@ test('booking page in LINE (LIFF): fills phone & remembered name, keeps email hi
   assert.equal(saved.name, '記憶 太郎');
   assert.equal(saved.phone, '090-5555-6666');
   assert.equal(saved.email, '');
+});
+
+test('booking page in LINE with emailInLine: friends see an optional email field and it is sent', async () => {
+  const p = await openBookingPage({ liffId: '1000000000-dummy', inClient: true, loggedIn: true, askEmail: true, emailInLine: true });
+  assert.equal(p.$('emailField').hidden, false);
+  assert.equal(p.$('emailLabel').textContent, 'メールアドレス（任意）');
+  assert.match(p.$('emailHint').textContent, /LINEでお送りします/);
+  assert.notEqual(p.$('rememberLabel').textContent, '次回のために、お名前・電話番号をこの端末に記憶する', 'email field shown, so the sentence keeps email');
+  p.$('email').value = 'friend@example.com';
+  await p.selectSlotAndSubmit();
+  assert.equal(p.posted.length, 1);
+  assert.equal(p.posted[0].customer.email, 'friend@example.com');
 });
 
 test('index.html and app.js have required remember UI copy and use no innerHTML / confirm / alert', () => {
