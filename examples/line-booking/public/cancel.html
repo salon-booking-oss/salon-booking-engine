@@ -6,14 +6,31 @@
 <meta name="referrer" content="no-referrer">
 <title>ご予約のキャンセル</title>
 <link rel="stylesheet" href="style.css">
+<script src="/config.js"></script>
+<style>
+  .cancel-confirm { margin-top: 12px; padding: 12px; border: 1px solid #e8b4b4; border-radius: 8px; background: #fff8f8; }
+  .cancel-confirm p { margin: 0 0 10px; font-weight: 700; }
+  .cancel-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  #cancel.danger-outline { background: #fff; color: #c00; border-color: #e8b4b4; }
+  .cancel-yes { background: #c00; color: #fff; border-color: #c00; font-weight: 600; }
+  .cancel-detail { white-space: pre-line; }
+</style>
 </head>
 <body>
 <main>
   <h1 id="title">ご予約のキャンセル</h1>
   <p id="status" class="note" hidden></p>
-  <p id="info">読み込んでいます…</p>
-  <button id="cancel" type="button" hidden>この予約をキャンセルする</button>
+  <p id="info" class="cancel-detail">読み込んでいます…</p>
+  <button id="cancel" type="button" class="danger-outline" hidden>この予約をキャンセルする</button>
+  <div id="confirmBox" class="cancel-confirm" hidden>
+    <p id="confirmText">この予約をキャンセルしますか？</p>
+    <div class="cancel-actions">
+      <button id="confirmYes" type="button" class="cancel-yes">キャンセルを確定する</button>
+      <button id="confirmNo" type="button">やめる</button>
+    </div>
+  </div>
   <p id="error" class="error" role="alert"></p>
+  <p><a id="backLink" href="booking.html">ご予約ページへ</a></p>
 </main>
 <script>
 'use strict';
@@ -24,15 +41,27 @@
   const titleEl = document.getElementById('title');
   const statusEl = document.getElementById('status');
   const info = document.getElementById('info'), btn = document.getElementById('cancel'), err = document.getElementById('error');
+  const salon = window.SALON || {};
+  const contact = salon.contact || 'お店にお問い合わせください';
+  const confirmBox = document.getElementById('confirmBox'), yes = document.getElementById('confirmYes'), no = document.getElementById('confirmNo');
+  const WD = ['日', '月', '火', '水', '木', '金', '土'];
+  const jpDate = s => { const d = new Date(s + 'T00:00:00'); return `${d.getMonth() + 1}月${d.getDate()}日(${WD[d.getDay()]})`; };
+  const menusOf = r => (r.pricing?.items || []).map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name).join('、');
+  if (salon.name) document.title = salon.name + ' ご予約のキャンセル';
   const newReqId = () => 'cancel-' + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
 
   async function loadReservation() {
-    const res = await fetch('/api/reservations/' + encodeURIComponent(id || 'x'), { headers: { 'X-Cancel-Token': token || '' } });
-    if (!res.ok) return null;
-    return res.json();
+    try {
+      const res = await fetch('/api/reservations/' + encodeURIComponent(id || 'x'), { headers: { 'X-Cancel-Token': token || '' } });
+      if (!res.ok) return null;
+      return res.json();
+    } catch (_) {
+      return undefined; // network error
+    }
   }
 
   let current = await loadReservation();
+  if (current === undefined) { info.textContent = '通信できませんでした。電波のよいところで、ページを開き直してください。'; return; }
   if (!current) { info.textContent = 'ご予約が見つかりません。リンクをご確認ください。'; return; }
 
   let requestId = newReqId();
@@ -50,23 +79,40 @@
     document.title = titleEl.textContent;
     statusEl.textContent = isPending ? '状態：お店の確認待ち' : '状態：確定';
     statusEl.hidden = false;
-    info.textContent = `${r.start.date} ${r.start.time}〜 のご予約`;
+    const menus = menusOf(r);
+    info.textContent = `${jpDate(r.start.date)} ${r.start.time}〜 のご予約${menus ? '\n' + menus : ''}`;
     btn.textContent = isPending ? 'リクエストを取り下げる' : 'この予約をキャンセルする';
+    document.getElementById('confirmText').textContent = isPending ? 'このリクエストを取り下げますか？' : 'この予約をキャンセルしますか？';
+    yes.textContent = isPending ? '取り下げを確定する' : 'キャンセルを確定する';
     btn.hidden = false;
     btn.disabled = false;
+    confirmBox.hidden = true;
   }
 
   render(current);
-  btn.onclick = async () => {
+  // One tap opens the confirmation; the second (red) button cancels.
+  btn.onclick = () => { err.textContent = ''; btn.hidden = true; confirmBox.hidden = false; yes.focus(); };
+  no.onclick = () => { confirmBox.hidden = true; btn.hidden = false; };
+  yes.onclick = async () => {
     err.textContent = '';
-    btn.disabled = true;
+    yes.disabled = true; no.disabled = true;
     const expectedStatus = current.status === 'pending' ? 'pending' : 'confirmed';
-    const out = await fetch('/api/reservations/' + encodeURIComponent(id) + '/cancel', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requestId, cancelToken: token, expectedStatus })
-    }).then(x => x.json());
+    let out;
+    try {
+      out = await fetch('/api/reservations/' + encodeURIComponent(id) + '/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId, cancelToken: token, expectedStatus })
+      }).then(x => x.json());
+    } catch (_) {
+      // Same requestId on retry, so a second tap can never cancel twice.
+      err.textContent = '通信できませんでした。電波のよいところで、もう一度「' + yes.textContent + '」を押してください。';
+      yes.disabled = false; no.disabled = false;
+      return;
+    }
+    yes.disabled = false; no.disabled = false;
     if (out.ok) {
+      confirmBox.hidden = true;
       info.textContent = out.withdrawn
         ? 'ご予約リクエストを取り下げました。またのご利用をお待ちしております。'
         : 'キャンセルしました。またのご利用をお待ちしております。';
@@ -81,9 +127,8 @@
       return;
     }
     err.textContent = out.code === 'cancel_deadline_passed'
-      ? 'WEBでのキャンセル期限を過ぎています。お店にお電話ください。'
-      : 'キャンセルできませんでした。';
-    btn.disabled = false;
+      ? `WEBでのキャンセル期限を過ぎています。${contact}。`
+      : 'キャンセルできませんでした。時間をおいてもう一度お試しください。';
   };
 })();
 </script>

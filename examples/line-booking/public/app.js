@@ -142,7 +142,8 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
   // キャンセルについて: built from booking.customerCancelMinutesBefore.
   const cm = Number(salon.cancelMinutesBefore) || 0;
   const deadline = salon.cancelMinutesBefore === 'previous_day' ? 'ご予約の前日まで' : !cm ? 'ご予約の開始時刻まで' : cm % 1440 === 0 ? `ご予約の${cm / 1440}日前の同じ時刻まで` : cm % 60 === 0 ? `ご予約の${cm / 60}時間前まで` : `ご予約の${cm}分前まで`;
-  $('cancelPolicyText').textContent = `キャンセルは、予約完了画面に表示されるキャンセル用リンクから${deadline}ご自身で行えます。それを過ぎた場合や、日時・メニューの変更、遅れそうな場合は${salon.lineUrl ? '公式LINE' : 'お店'}${salon.phone ? '（' + salon.phone + '）' : ''}へご連絡ください。当日のキャンセルでも、必ずご連絡をお願いいたします。`;
+  const contactTo = salon.lineUrl ? '公式LINE' : salon.phoneBooking && salon.phone ? `お店（${salon.phone}）` : 'お店';
+  $('cancelPolicyText').textContent = `キャンセルは、予約完了画面に表示されるキャンセル用リンクから${deadline}ご自身で行えます。それを過ぎた場合や、日時・メニューの変更、遅れそうな場合は${contactTo}へご連絡ください。当日のキャンセルでも、必ずご連絡をお願いいたします。`;
 
   // ---- LINE (LIFF): only when opened with a LIFF id ----
   // Inside the LINE app (LINE予約 / リッチメニュー) the booking is tied to the customer's LINE: name filled in, LINE通知.
@@ -609,18 +610,39 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
 
   // ------------------------------------------------------------ 3. お客様情報 / 4. 確認
   const usingLineLink = () => !!(state.lineIdToken && state.lineLinked && !state.editingLineCustomer);
-  const customerReady = () => {
-    if (usingLineLink()) return !!$('cancelPolicy').checked;
-    return $('name').value.trim() && $('phone').value.trim() && (!emailRequired() || $('email').value.trim()) && $('cancelPolicy').checked;
+  // Same rule as the server (0 + 9–10 digits; hyphens, spaces and full-width digits are fine).
+  const phoneOk = v => /^0\d{9,10}$/.test(String(v).normalize('NFKC').replace(/[-\s()]/g, ''));
+  // What is still missing, in plain words, shown under the button so the customer knows why it can't be pressed.
+  const customerMissing = () => {
+    const out = [];
+    if (!usingLineLink()) {
+      if (!$('name').value.trim()) out.push('お名前を入力してください');
+      const ph = $('phone').value.trim();
+      if (!ph) out.push('電話番号を入力してください');
+      else if (!phoneOk(ph)) out.push('電話番号は0から始まる10〜11桁で入力してください');
+      if (emailRequired() && !$('email').value.trim()) out.push('メールアドレスを入力してください');
+    }
+    if (!$('cancelPolicy').checked) out.push('「キャンセルポリシーを確認しました」にチェックしてください');
+    return out;
   };
-  for (const id of ['name', 'phone', 'email', 'cancelPolicy']) $(id).addEventListener('input', () => { updateEmailWarn(); $('reviewBtn').disabled = !customerReady(); });
-  $('cancelPolicy').addEventListener('change', () => { $('reviewBtn').disabled = !customerReady(); });
+  const customerReady = () => customerMissing().length === 0;
+  // The reasons appear once the customer has started filling in the form (not as errors on arrival).
+  let customerTouched = false;
+  const refreshCustomerReady = () => {
+    const missing = customerMissing();
+    $('reviewBtn').disabled = missing.length > 0;
+    const why = $('customerWhy');
+    if (why) { why.textContent = customerTouched ? missing.join('\n') : ''; why.hidden = !customerTouched || missing.length === 0; }
+  };
+  const touchCustomer = () => { customerTouched = true; refreshCustomerReady(); };
+  for (const id of ['name', 'phone', 'email', 'cancelPolicy']) $(id).addEventListener('input', () => { updateEmailWarn(); touchCustomer(); });
+  $('cancelPolicy').addEventListener('change', touchCustomer);
   $('editLineCustomer').onclick = () => {
     state.editingLineCustomer = true;
     $('lineLinkedBox').hidden = true;
     $('customerInputs').hidden = false;
     if (state.lineLinked?.name && !$('name').value) $('name').value = state.lineLinked.name;
-    $('reviewBtn').disabled = !customerReady();
+    refreshCustomerReady();
   };
   $('clearRemembered').onclick = () => {
     clearRememberedCustomer(storage, salon.name);
@@ -630,7 +652,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     $('rememberCustomer').checked = false;
     $('clearRemembered').hidden = true;
     updateEmailWarn();
-    $('reviewBtn').disabled = !customerReady();
+    refreshCustomerReady();
   };
 
   function reviewRows(box, extra = []) {
@@ -665,7 +687,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     if (state.slot) $('dateSummaryText').textContent = `${label(state.slot.date)}　${state.slot.time}〜`;
     $('error').textContent = '';
     if (step === 'date') loadWeek();
-    if (step === 'customer') $('reviewBtn').disabled = !customerReady();
+    if (step === 'customer') refreshCustomerReady();
     if (step === 'review') reviewRows($('reviewDetails'));
     const focus = { menu: 'menuHeading', date: 'dateLabel', customer: 'customerHeading', review: 'reviewHeading' }[step];
     window.scrollTo(0, 0); $(focus).focus({ preventScroll: true });
@@ -709,7 +731,11 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
           return;
         }
         showStep('date');
-        $('error').textContent = 'その時間は先に埋まってしまいました。別の時間を選んでください。';
+        const codes = (out.reasons || []).map(r => r.code);
+        const taken = !codes.length || codes.some(c => /overlap|conflict|unavailable|taken|slot/.test(c));
+        $('error').textContent = taken
+          ? 'その時間は先に埋まってしまいました。別の時間を選んでください。'
+          : (out.message || 'その時間ではご予約できませんでした。別の時間を選んでください。');
         return;
       }
       if (storageOk && !usingLineLink()) {
@@ -734,10 +760,10 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     } catch (e) {
       const msg = {
         invalid_customer_name: 'お名前を確認してください（40文字まで）。',
-        invalid_customer_phone: '電話番号を確認してください。',
+        invalid_customer_phone: '電話番号は0から始まる10〜11桁で入力してください。',
         email_required: 'メールアドレスを入力してください。',
         invalid_customer_email: 'メールアドレスの形を確認してください。',
-        daily_limit_reached: '本日のWEBでのご予約の受付上限に達しました。お手数ですがお店に直接ご連絡ください。'
+        daily_limit_reached: `本日のWEBでのご予約の受付上限に達しました。お手数ですが${salon.contact || 'お店にお問い合わせください'}。`
       }[e.message];
       $('error').textContent = msg || '予約できませんでした。時間をおいてもう一度お試しください。';
       // A retry after a network error reuses the same requestId, so it can never book twice.
@@ -757,10 +783,28 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') (async fun
     }
     saveAnswers(kept);
   }
+  // Shows the answers given first, each with 「変更する」 so a wrong pick (or a remembered one) can be changed.
+  function renderFirstAnswers() {
+    const bar = $('firstAnswers');
+    if (!bar) return;
+    bar.textContent = '';
+    for (const q of state.questions.filter(x => x.askFirst && state.answers[x.id])) {
+      const o = q.options.find(x => x.value === state.answers[q.id]);
+      if (!o) continue;
+      const row = el('p', 'first-answer');
+      row.append(el('span', null, `${q.label}：${o.label}`));
+      const b = el('button', 'first-answer-change', '変更する'); b.type = 'button';
+      b.onclick = () => { delete state.answers[q.id]; if (!askFirstGate()) { renderMenus(); renderMenuDock(); } };
+      row.append(b);
+      bar.append(row);
+    }
+    bar.hidden = !bar.childNodes.length;
+  }
   function askFirstGate() {
     const q = state.questions.find(x => x.askFirst && !state.answers[x.id]);
     const box = $('firstQuestion');
-    if (!q) { box.hidden = true; $('menus').hidden = false; $('menuHeading').hidden = false; $('menuDock').hidden = false; return false; }
+    if (!q) { box.hidden = true; $('menus').hidden = false; $('menuHeading').hidden = false; $('menuDock').hidden = false; renderFirstAnswers(); return false; }
+    if ($('firstAnswers')) $('firstAnswers').hidden = true;
     box.textContent = ''; box.hidden = false; $('menus').hidden = true; $('menuHeading').hidden = true; $('menuDock').hidden = true;
     box.append(el('h2', 'first-question-label', q.label));
     for (const o of q.options) {

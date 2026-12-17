@@ -421,7 +421,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         try { await onLineEvent(ev, activeReception); }
         catch (err) {
           log.error('AI受付でエラー:', err.status || '', err.message);
-          if (ev.replyToken) await line.reply(ev.replyToken, '申し訳ありません、ただいま自動受付が混み合っています。少し時間をおいてお送りいただくか、お店に直接ご連絡ください。', MAIN_BUTTONS).catch(() => {});
+          if (ev.replyToken) await line.reply(ev.replyToken, '申し訳ありません、ただいま自動受付が混み合っています。少し時間をおいて、もう一度お送りください。', MAIN_BUTTONS).catch(() => {});
         }
       }
       return send(res, 200, { ok: true });
