@@ -332,6 +332,9 @@
     .mon-ev { font-size: .64rem; padding: 1px 2px; }
     .mon-ev-time { display: none; }
   }
+  .review-link-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+  .review-link-row input[type="text"] { flex: 0 1 12em; min-width: 8em; }
+  .review-link-row input[type="url"] { flex: 1 1 18em; min-width: 12em; }
 </style>
 </head>
 <body class="admin">
@@ -799,6 +802,7 @@
     state.allMenus = biz.allMenus || state.menus;
     state.coupons = biz.coupons || [];
     state.questions = Array.isArray(biz.questions) ? biz.questions : [];
+    state.reviewRequestOn = biz.reviewRequestOn === true;
     state.cancelReasons = Array.isArray(biz.cancelReasons) && biz.cancelReasons.length ? biz.cancelReasons : [
       { id: 'customer_request', label: 'お客様のご都合', customerMessage: 'ご予約のキャンセルを承りました。', notifyCustomer: true },
       { id: 'store', label: '店舗都合', customerMessage: '店舗都合により、ご予約を取り消しました。ご迷惑をおかけし申し訳ありません。', notifyCustomer: true }
@@ -960,7 +964,8 @@
       rejected: 'お断りのお知らせ',
       rescheduled: '変更のお知らせ',
       cancelled: 'キャンセルのお知らせ',
-      reminder: '前日リマインド'
+      reminder: '前日リマインド',
+      review_request: '口コミ案内'
     };
     const chMap = { email: 'メール', line: 'LINE', none: '連絡先なし' };
     const prefix = n.target === 'owner' ? '店主あて・' : '';
@@ -1635,6 +1640,29 @@
   }
 
   // ---- Detail Modal (Reservation or Block) ----
+  // 口コミ案内 on the booking detail: sent (when) / not sent. Only for bookings it applies to.
+  function reviewRequestLabel(r) {
+    const x = r.reviewRequest;
+    const at = iso => {
+      const d = new Date(iso);
+      if (isNaN(d)) return '';
+      const p = Object.fromEntries(new Intl.DateTimeFormat('ja-JP', { timeZone: state.timeZone || 'Asia/Tokyo', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d).map(o => [o.type, o.value]));
+      return `${p.month}/${p.day} ${p.hour}:${p.minute}`;
+    };
+    if (x) {
+      if (x.sentAt) return `送信済み（${at(x.sentAt)}）`;
+      if (x.skippedAt) {
+        const why = { recent: '前回の案内から日が浅いため', stopped: 'お客様が停止したため', line_not_friend: 'LINEの友だちではないため' }[x.reason] || '送り先がないため';
+        return `送っていません（${why}）`;
+      }
+      if (x.error) return '未送信（送信に失敗。自動で再送します）';
+      if (x.unknownRecordedAt) return '送れたか不明（未解決の通知を確認してください）';
+      return '送信中';
+    }
+    if (!state.reviewRequestOn || r.kind !== 'reservation' || r.source !== 'customer' || r.status !== 'confirmed' || r.customer?.deleted) return '';
+    return '未送信';
+  }
+
   function openDetailModal(r) {
     state.modalTargetId = r.id;
     if (r.kind === 'block') return openBlockDetailModal(r);
@@ -1677,6 +1705,7 @@
       if (r.status === 'cancelled' && r.cancelReason) {
         addRow('キャンセル理由', formatCancelReasonName(r.cancelReason));
       }
+      addRow('口コミ案内', reviewRequestLabel(r));
       body.append(dl);
 
       const feedback = el('div');
@@ -4212,7 +4241,68 @@
           }
         };
         actions.append(saveBtn);
-        contentBox.append(gCust, gOwner, actions);
+        const gReview = renderReviewRequestGroup();
+        gReview.style.marginTop = '20px';
+        contentBox.append(gCust, gOwner, actions, gReview);
+      }
+
+      // 口コミ案内: the owner registers up to 3 pages (Googleマップ, ホットペッパー ...). None = off.
+      function renderReviewRequestGroup() {
+        const rrEff = (settingsData.effective.notify && settingsData.effective.notify.reviewRequest) || { links: [] };
+        const g = el('div', 'settings-group');
+        g.append(
+          el('h3', null, '口コミ案内'),
+          el('p', 'note', 'ご来店の数時間後に、お客様へ「ご来店ありがとうございました」と、ここに登録したページのリンクを1回だけ送ります。登録が1つもなければ送りません。'),
+          el('p', 'note', rrEff.sendBy === 'line'
+            ? 'LINEで連携しているお客様にだけ、LINEで送ります（メールでは送りません）。'
+            : '送り方はほかのお知らせと同じです（LINE連携のお客様はLINE、それ以外はメール）。'),
+          el('p', 'note', 'LINEで送ると、無料プランの月の通数を使います。')
+        );
+        const rowsBox = el('div');
+        const rows = [];
+        function addLinkRow(link) {
+          if (rows.length >= 3) return;
+          const row = el('div', 'review-link-row');
+          const labelIn = document.createElement('input');
+          labelIn.type = 'text'; labelIn.maxLength = 20; labelIn.placeholder = '名前（例：Googleマップ）'; labelIn.value = link.label || '';
+          labelIn.setAttribute('aria-label', '口コミページの名前');
+          const urlIn = document.createElement('input');
+          urlIn.type = 'url'; urlIn.inputMode = 'url'; urlIn.placeholder = 'URL（https で始まるもの）'; urlIn.value = link.url || '';
+          urlIn.setAttribute('aria-label', '口コミページのURL');
+          const del = el('button', 'danger', '消す'); del.type = 'button';
+          const item = { row, labelIn, urlIn };
+          del.onclick = () => {
+            rows.splice(rows.indexOf(item), 1);
+            row.remove();
+            syncAdd();
+          };
+          row.append(labelIn, urlIn, del);
+          rows.push(item);
+          rowsBox.append(row);
+          syncAdd();
+        }
+        const addBtn = el('button', null, '＋ リンクを追加'); addBtn.type = 'button';
+        const syncAdd = () => { addBtn.hidden = rows.length >= 3; };
+        addBtn.onclick = () => addLinkRow({});
+        for (const l of rrEff.links || []) addLinkRow(l);
+        const resultEl = el('p', 'note');
+        const actions = el('div', 'panel-actions');
+        const saveBtn = el('button', 'btn-primary', '口コミ案内を保存'); saveBtn.type = 'button';
+        saveBtn.onclick = async () => {
+          const links = rows
+            .map(x => ({ label: x.labelIn.value.trim(), url: x.urlIn.value.trim() }))
+            .filter(x => x.label || x.url);
+          saveBtn.disabled = true;
+          try {
+            await saveSettings({ patch: { notify: { reviewRequest: { links } } } },
+              links.length ? '口コミ案内を保存しました。これから終わるご来店から送ります。' : '口コミ案内をオフにしました（リンクなし）。');
+          } finally {
+            saveBtn.disabled = false;
+          }
+        };
+        actions.append(addBtn, saveBtn);
+        g.append(rowsBox, actions);
+        return g;
       }
 
       function renderAiTab() {
@@ -4518,6 +4608,7 @@
           ['お客様への通知', `LINE:${eff.notify.customer.line ? 'ON' : 'OFF'} / メール:${eff.notify.customer.email ? 'ON' : 'OFF'}`, ['notify.customer.line', 'notify.customer.email'], ['notify.customer']],
           ['前日リマインド', eff.notify.reminder.enabled ? `ON（${eff.notify.reminder.time}）` : 'OFF', ['notify.reminder.enabled', 'notify.reminder.time'], ['notify.reminder']],
           ['店主への通知', formatOwnerNotifyLabel(eff.notify.owner), ['notify.owner'], ['notify.owner']],
+          ['口コミ案内', eff.notify.reviewRequest && eff.notify.reviewRequest.links.length ? `ON（リンク${eff.notify.reviewRequest.links.length}件）` : 'OFF（リンクなし）', ['notify.reviewRequest.links'], ['notify.reviewRequest']],
           ['AI受付', eff.features.aiReception ? 'ON' : 'OFF', ['features.aiReception'], ['features.aiReception']],
           ['よくある質問（FAQ）', `${(eff.faq || []).length}件`, ['faq'], ['faq']],
           ['定休日・営業時間スケジュール', (eff.businessHours.schedule || []).length ? `${eff.businessHours.schedule.length}件の変更登録あり` : '最初の設定のまま', ['businessHoursSchedule'], ['businessHoursSchedule']]

@@ -141,7 +141,7 @@ test('autoConfirmDue throwing does not stop reminders or retryDue; errors record
   assert.equal(cronRes.body.remindersSent, 2, 'reminders still ran after autoConfirm error');
   assert.equal(cronRes.body.notificationsRetried, 1, 'retryDue still ran after autoConfirm error');
   assert.equal(cronRes.body.errors, 1);
-  assert.deepEqual(cronRes.body.errorsByStep, { autoConfirm: 1, reminder: 0, retry: 0 });
+  assert.deepEqual(cronRes.body.errorsByStep, { autoConfirm: 1, reminder: 0, reviewRequest: 0, retry: 0 });
   assert.ok(s.logs.some(l => l.includes('定期処理でエラー（工程：自動確定）') && l.includes('autoConfirm DB outage')));
 });
 
