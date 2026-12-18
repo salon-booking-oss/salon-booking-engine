@@ -108,8 +108,11 @@ var nodeCrypto = {
 `;
 
 const BANNER = '<div class="demo-banner" role="note">デモ（架空の店です）　実際には予約されません</div>';
+const ADMIN_BANNER = '<div class="demo-banner" role="note">デモ（架空の店です）　変更はこの画面の中だけで、再読み込みすると元に戻ります</div>';
+const ADMIN_SECTION = '<section class="panel"><h2>お店側の画面（店舗画面）</h2><p>お店の人が使う予約カレンダー・カルテ・設定画面です。本物では合言葉でログインします。このデモでは架空のお客様で自由に触れます（保存はされません）。</p><a class="btn web" href="admin.html">店舗画面を開く</a></section>';
 const BANNER_CSS = `.demo-banner { background: #222; color: #fff; text-align: center; font-size: 12.5px; letter-spacing: .08em; padding: 6px 8px; margin: -24px -16px 16px; }
 body.booking .demo-banner { margin: -32px -16px 20px; }
+body.admin .demo-banner { margin: 0; flex: none; }
 .demo-shots { display: grid; gap: 14px; margin: 8px 0 0; }
 .demo-shots figure { margin: 0; }
 .demo-shots img { display: block; width: 100%; max-width: 360px; margin: auto; border: 1px solid #dedbd4; border-radius: 8px; }
@@ -157,6 +160,7 @@ function build(outDir = rel('demo-dist'), opts = {}) {
   home = replaceOnce(home, '<div class="wrap">', '<div class="wrap">\n' + BANNER);
   const ai = aiSection(outDir, opts.shotsDir);
   if (ai) home = replaceOnce(home, '<footer>', ai + '\n<footer>');
+  home = replaceOnce(home, '<footer>', ADMIN_SECTION + '\n<footer>');
   fs.writeFileSync(path.join(outDir, 'index.html'), home);
 
   // Booking page: the real page, with the config and the in-browser engine in place of the server.
@@ -172,7 +176,17 @@ function build(outDir = rel('demo-dist'), opts = {}) {
   </section>
   <p id="error" class="error" role="alert"></p>`);
   fs.writeFileSync(path.join(outDir, 'booking.html'), page);
-  for (const f of ['app.js', 'style.css']) fs.copyFileSync(rel('examples/line-booking/public', f), path.join(outDir, f));
+
+  // Admin page: the real admin screen, with karte enabled and the in-browser engine in place of the server.
+  const adminRaw = { ...raw, features: { ...raw.features, karte: true } };
+  let admin = read('examples/line-booking/public/admin.html');
+  admin = replaceOnce(admin, '</head>', `<script>window.__DEMO_CONFIG=${JSON.stringify(adminRaw).replace(/</g, '\\u003c')};</script>\n<script src="demo-engine.js"></script>\n<style>${BANNER_CSS}</style>\n</head>`);
+  admin = replaceOnce(admin, '<body class="admin">', '<body class="admin">\n' + ADMIN_BANNER);
+  fs.writeFileSync(path.join(outDir, 'admin.html'), admin);
+
+  for (const f of ['app.js', 'style.css', 'admin-time.js', 'admin-layout.js', 'admin-menu.js', 'admin-settings-id.js']) {
+    fs.copyFileSync(rel('examples/line-booking/public', f), path.join(outDir, f));
+  }
 
   const engine = bundle(['src/index.cjs', 'examples/line-booking/public-api.cjs']) + '\n' + read('examples/demo/demo-runtime.js');
   fs.writeFileSync(path.join(outDir, 'demo-engine.js'), engine);

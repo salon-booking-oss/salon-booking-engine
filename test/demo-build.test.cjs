@@ -6,7 +6,9 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const crypto = require('node:crypto');
-const { build } = require('../scripts/build-demo.cjs');
+const { build, demoConfig } = require('../scripts/build-demo.cjs');
+const { renderHomepage } = require('../examples/line-booking/homepage.cjs');
+const { normalizeConfig } = require('../src/index.cjs');
 
 const out = build(fs.mkdtempSync(path.join(os.tmpdir(), 'demo-')));
 const file = f => fs.readFileSync(path.join(out, f), 'utf8');
@@ -94,4 +96,175 @@ test('demo: AI reception section is omitted when no shot PNGs exist', () => {
     fs.rmSync(tmpShots, { recursive: true, force: true });
     fs.rmSync(emptyOut, { recursive: true, force: true });
   }
+});
+
+
+test('demo: admin page is built with banner, demo-engine.js and admin-*.js helpers', () => {
+  const html = file('admin.html');
+  assert.match(html, /demo-engine\.js/);
+  assert.match(html, /デモ（架空の店です）　変更はこの画面の中だけで、再読み込みすると元に戻ります/);
+  for (const f of ['admin-time.js', 'admin-layout.js', 'admin-menu.js', 'admin-settings-id.js']) {
+    assert.strictEqual(file(f), fs.readFileSync(path.join(__dirname, '../examples/line-booking/public', f), 'utf8'));
+  }
+});
+
+test('demo: entry page links to admin.html, while real homepage.cjs does not', () => {
+  const html = file('index.html');
+  assert.match(html, /<h2>お店側の画面（店舗画面）<\/h2>/);
+  assert.match(html, /href="admin\.html">店舗画面を開く<\/a>/);
+  assert.ok(html.indexOf('お店側の画面（店舗画面）') < html.indexOf('<footer>'));
+
+  const realHome = renderHomepage(normalizeConfig(demoConfig()), { bookingPath: '/booking.html' });
+  assert.doesNotMatch(realHome, /admin\.html/);
+  assert.doesNotMatch(realHome, /店舗画面を開く/);
+});
+
+test('demo: admin runtime answers /api/admin/* in memory with fake data and zero outbound fetch', async () => {
+  const calls = [];
+  const makeRuntime = (pageFile, pageUrl) => {
+    const window = {
+      crypto: { randomUUID: () => crypto.randomUUID() },
+      fetch: async u => { calls.push(u); return new Response('x'); }
+    };
+    const ctx = vm.createContext({
+      window,
+      document: { addEventListener() {}, getElementById() {} },
+      location: { href: pageUrl },
+      TextEncoder, URL, Response, Intl, Date, Math, JSON, Promise, console
+    });
+    const html = file(pageFile);
+    vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], ctx);
+    vm.runInContext(file('demo-engine.js'), ctx);
+    return window;
+  };
+
+  const adminWin = makeRuntime('admin.html', 'https://salon-booking-oss.github.io/salon-booking-engine/admin.html');
+  const bookingWin = makeRuntime('booking.html', 'https://salon-booking-oss.github.io/salon-booking-engine/booking.html');
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo' }).format(new Date());
+  const addDays = (iso, n) => {
+    const [y, m, d] = iso.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d + n));
+    return dt.toISOString().slice(0, 10);
+  };
+
+  // Booking page and admin page share the exact same seeded occupancy.
+  const [bookingAvail, adminAvail] = await Promise.all([
+    (await bookingWin.fetch(`/salon-booking-engine/api/availability?menuIds=cut&startDate=${today}&days=7`)).json(),
+    (await adminWin.fetch(`/salon-booking-engine/api/availability?menuIds=cut&startDate=${today}&days=7`)).json()
+  ]);
+  assert.deepStrictEqual(bookingAvail, adminAvail);
+
+  // Login mode, features, sessions, notifications, logout, backup, scheduled
+  const loginMode = await (await adminWin.fetch('/api/admin/login-mode')).json();
+  assert.strictEqual(loginMode.passwordEnabled, false);
+
+  const features = await (await adminWin.fetch('/api/admin/features')).json();
+  assert.strictEqual(features.karte, true);
+  assert.strictEqual(features.aiReception, false);
+  assert.strictEqual(features.aiReceptionRunning, false);
+
+  const sessions = await (await adminWin.fetch('/api/admin/sessions')).json();
+  assert.strictEqual(sessions.length, 1);
+  assert.strictEqual(sessions[0].label, 'この端末（デモ）');
+  assert.strictEqual(sessions[0].current, true);
+  const revokeRes = await (await adminWin.fetch('/api/admin/sessions/demo-session/revoke', { method: 'POST', body: '{}' })).json();
+  assert.strictEqual(revokeRes.ok, true);
+
+  const notifs = await (await adminWin.fetch('/api/admin/notifications?status=open')).json();
+  assert.deepStrictEqual(notifs, []);
+  assert.strictEqual((await (await adminWin.fetch('/api/admin/notifications/n1/resend', { method: 'POST', body: '{}' })).json()).ok, true);
+  assert.strictEqual((await (await adminWin.fetch('/api/admin/notifications/n1/dismiss', { method: 'POST', body: '{}' })).json()).ok, true);
+
+  const logoutRes = await adminWin.fetch('/api/admin/logout', { method: 'POST', body: '{}' });
+  assert.strictEqual(logoutRes.ok, false);
+  assert.match((await logoutRes.json()).message, /デモなのでこの操作はできません/);
+
+  const backupRes = await adminWin.fetch('/api/admin/backup');
+  assert.strictEqual(backupRes.ok, false);
+  assert.match((await backupRes.json()).message, /デモなのでこの操作はできません/);
+
+  assert.strictEqual((await (await adminWin.fetch('/api/admin/auto-confirm', { method: 'POST', body: '{}' })).json()).ok, true);
+  assert.strictEqual((await (await adminWin.fetch('/api/admin/run-scheduled', { method: 'POST', body: '{}' })).json()).ok, true);
+
+  // Seeded reservations: multiple clearly fake names, 000-prefixed phones, example.com-only emails, pending & block
+  const from = addDays(today, -14);
+  const to = addDays(today, 30);
+  const reservations = await (await adminWin.fetch(`/api/admin/reservations?from=${from}&to=${to}`)).json();
+  assert.ok(reservations.length > 10, 'expected seeded reservations');
+  const customerReservations = reservations.filter(r => r.kind === 'reservation');
+  const names = new Set(customerReservations.map(r => r.customer.name));
+  assert.ok(names.size >= 5, `expected multiple fake customer names, got ${names.size}`);
+  for (const r of customerReservations) {
+    assert.match(r.customer.name, /^(架空|試験|見本)\s/, `name must be clearly fake: ${r.customer.name}`);
+    assert.match(r.customer.phone, /^000\d{7,8}$/, `phone must start with 000: ${r.customer.phone}`);
+    if (r.customer.email) {
+      assert.match(r.customer.email, /@example\.com$/, `email must be example.com: ${r.customer.email}`);
+    }
+  }
+  assert.ok(reservations.some(r => r.status === 'pending'), 'expected a seeded pending reservation');
+  assert.ok(reservations.some(r => r.kind === 'block'), 'expected a seeded personal block');
+
+  // Seeded customers (karte): non-empty, with profile notes and past visit records
+  const customers = await (await adminWin.fetch('/api/admin/customers')).json();
+  assert.ok(customers.length >= 5, 'expected seeded customers');
+  let hasProfileNote = false;
+  let hasVisitRecord = false;
+  for (const c of customers) {
+    assert.match(c.name, /^(架空|試験|見本)\s/, `customer name must be clearly fake: ${c.name}`);
+    assert.match(c.phone, /^000\d{7,8}$/, `customer phone must start with 000: ${c.phone}`);
+    const detail = await (await adminWin.fetch(`/api/admin/customers/${c.id}`)).json();
+    if (detail.profileNote) hasProfileNote = true;
+    if (detail.visitRecords && Object.keys(detail.visitRecords).length > 0) hasVisitRecord = true;
+  }
+  assert.ok(hasProfileNote, 'expected at least one seeded customer profile note');
+  assert.ok(hasVisitRecord, 'expected at least one seeded past visit record');
+
+  // Business-days metadata
+  const biz = await (await adminWin.fetch(`/api/admin/business-days?from=${today}&to=${addDays(today, 6)}`)).json();
+  assert.strictEqual(biz.salonName, 'テストヘア');
+  assert.strictEqual(Object.keys(biz.days).length, 7);
+  assert.ok(biz.menus.some(m => m.id === 'cut'));
+
+  // Settings GET & in-memory POST (and AI reception cannot be enabled)
+  const settings = await (await adminWin.fetch('/api/admin/settings')).json();
+  assert.deepStrictEqual(settings.backupInfo, { lastDownloadedAt: null });
+  assert.strictEqual(settings.aiAvailability.available, false);
+  assert.deepStrictEqual(settings.channelStatus, {
+    customerEmailReady: false,
+    customerLineReady: false,
+    ownerEmailReady: false,
+    ownerLineReady: false
+  });
+  const saveSettingsRes = await (await adminWin.fetch('/api/admin/settings', {
+    method: 'POST',
+    body: JSON.stringify({ patch: { booking: { maxDaysAhead: 45 } }, expectedRevision: settings.revision })
+  })).json();
+  assert.strictEqual(saveSettingsRes.ok, true);
+  assert.strictEqual(saveSettingsRes.settings.effective.booking.maxDaysAhead, 45);
+  const enableAiRes = await (await adminWin.fetch('/api/admin/settings', {
+    method: 'POST',
+    body: JSON.stringify({ patch: { features: { aiReception: true } }, expectedRevision: saveSettingsRes.revision })
+  })).json();
+  assert.strictEqual(enableAiRes.ok, false);
+  assert.strictEqual(enableAiRes.code, 'ai_not_available');
+
+  // Creating a reservation via POST /api/admin/reservations reflects in subsequent GET (in memory)
+  const targetDate = addDays(today, 20);
+  const created = await (await adminWin.fetch('/api/admin/reservations', {
+    method: 'POST',
+    body: JSON.stringify({
+      requestId: 'demo-test-add-1',
+      menuIds: ['cut'],
+      date: targetDate,
+      time: '10:30',
+      force: true,
+      customer: { name: '見本 テスト', phone: '00099990001' }
+    })
+  })).json();
+  assert.strictEqual(created.ok, true);
+  const afterList = await (await adminWin.fetch(`/api/admin/reservations?from=${targetDate}&to=${targetDate}`)).json();
+  assert.ok(afterList.some(r => r.id === created.reservation.id && r.customer.name === '見本 テスト'));
+
+  // Zero outbound network calls
+  assert.deepStrictEqual(calls, []);
 });
