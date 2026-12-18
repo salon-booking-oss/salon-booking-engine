@@ -110,6 +110,9 @@ function createBookingService({
   const hashKey = value => crypto.createHash('sha256').update(value).digest('hex').slice(0, 24);
   const SETTINGS = 'settings/specialDays';
   const OVERRIDES = 'settings/overrides';
+  // 口コミ案内: when links were (last) registered, and per-customer state (last sent / stopped), keyed by customerKeyOf.
+  const REVIEW_STATE = 'settings/reviewRequestState';
+  const reviewPath = key => 'reviewRequests/' + key;
   const customerPath = id => 'customers/' + id;
   const lineLinkPath = lineLinkPathOf;
   const convPath = conversationPathOf;
@@ -184,7 +187,7 @@ function createBookingService({
   const view = (r, actor) => {
     if (!r) return null;
     const v = JSON.parse(JSON.stringify(r));
-    if (actor.kind === 'customer') { delete v.customer; delete v.customerId; delete v.staffNote; delete v.history; delete v.reminder; delete v.sameDayReminder; delete v.limitHold; }
+    if (actor.kind === 'customer') { delete v.customer; delete v.customerId; delete v.staffNote; delete v.history; delete v.reminder; delete v.sameDayReminder; delete v.reviewRequest; delete v.limitHold; }
     return v;
   };
 
@@ -725,6 +728,165 @@ function createBookingService({
       tx.set(resPath(r.id), next);
       return next;
     });
+  }
+
+  // ------------------------------------------------------------------ 口コミ案内 (notify.reviewRequest)
+  // One message per visit, some time after the end (delayMinutes, moved out of quietHours), to customers who booked
+  // themselves and whose booking is confirmed. Uses the scheduled run and the notification queue like reminders.
+  // Nothing goes out for visits that ended before the links were registered (activeSince), nor more than
+  // REVIEW_LATE_DAYS after the send time (a scheduler that was stopped for days does not send stale thanks).
+  const REVIEW_LATE_DAYS = 2;
+  const REVIEW_STALE_MS = 10 * 60 * 1000;
+  const reviewStopTokenFor = key => cancelSecret ? crypto.createHmac('sha256', cancelSecret).update('review-stop:' + key).digest('base64url') : null;
+
+  // Wall-clock minutes (salon time) when the request for a visit ending at endAbs is due.
+  function reviewDueAbs(endAbs, rr) {
+    let due = endAbs + rr.delayMinutes;
+    const q = rr.quietHours;
+    if (!q || q.start === q.end) return due;
+    const qs = T.toMinutes(q.start), qe = T.toMinutes(q.end);
+    const m = ((due % 1440) + 1440) % 1440;
+    if (qs > qe) { // across midnight, e.g. 21:00-09:00
+      if (m >= qs) due += 1440 - m + qe;
+      else if (m < qe) due += qe - m;
+    } else if (m >= qs && m < qe) due += qe - m;
+    return due;
+  }
+
+  const reviewKeyOf = r => {
+    try { return r && r.customer && !r.customer.deleted ? customerKeyOf(r.customer) : null; } catch (_) { return null; }
+  };
+
+  // Keeps settings/reviewRequestState.activeSince in step with whether links are registered.
+  // Returns the wall-clock key "YYYY-MM-DD HH:MM" from which visits count, or null when off.
+  async function reviewActiveSince(rr) {
+    const st = await store.get(REVIEW_STATE);
+    const since = st.exists ? st.data.activeSince || null : null;
+    if (!rr.links.length) {
+      if (since) await store.runTransaction(async tx => { tx.set(REVIEW_STATE, { activeSince: null, updatedAt: isoNow() }); });
+      return null;
+    }
+    if (since) return since;
+    const c = clock();
+    return store.runTransaction(async tx => {
+      const cur = await tx.get(REVIEW_STATE);
+      if (cur.exists && cur.data.activeSince) return cur.data.activeSince;
+      const key = c.date + ' ' + c.time;
+      tx.set(REVIEW_STATE, { activeSince: key, updatedAt: isoNow() });
+      return key;
+    });
+  }
+
+  async function reviewRequestRule() {
+    const { effConfig } = resolveEffective(await store.get(OVERRIDES));
+    const rr = effConfig.notify.reviewRequest;
+    const since = await reviewActiveSince(rr);
+    if (!since) return null;
+    const sinceAbs = T.absolute(since.slice(0, 10), since.slice(11, 16));
+    const c = clock();
+    const nowAbs = T.absolute(c.date, c.time);
+    const isTarget = r => {
+      if (!r || r.kind !== 'reservation' || r.status !== 'confirmed' || r.source !== 'customer') return false;
+      if (!r.customer || r.customer.deleted) return false;
+      if (rr.sendBy === 'line' ? !r.customer.lineUserId : !(r.customer.lineUserId || r.customer.email)) return false;
+      return T.absolute(r.end.date, r.end.time) >= sinceAbs;
+    };
+    const isDue = r => {
+      if (!isTarget(r) || r.reviewRequest) return false;
+      const due = reviewDueAbs(T.absolute(r.end.date, r.end.time), rr);
+      return nowAbs >= due && nowAbs - due <= REVIEW_LATE_DAYS * 1440;
+    };
+    const back = Math.ceil(rr.delayMinutes / 1440) + REVIEW_LATE_DAYS + 1;
+    isDue.candidates = await activeReservationsBetween(T.addDays(c.date, -back), c.date);
+    isDue.isTarget = isTarget;
+    isDue.rr = rr;
+    return isDue;
+  }
+
+  // Ids due now, and claims left without a result for 10+ minutes (the run stopped while sending).
+  async function scanReviewRequests() {
+    const isDue = await reviewRequestRule();
+    if (!isDue) return { due: [], stale: [] };
+    const cutoff = new Date(now().getTime() - REVIEW_STALE_MS).toISOString();
+    const stale = isDue.candidates.filter(r => {
+      const x = r.reviewRequest;
+      return x && x.claimedAt && !x.sentAt && !x.error && !x.skippedAt && !x.unknownRecordedAt && x.claimedAt <= cutoff;
+    });
+    return { due: isDue.candidates.filter(isDue).map(r => r.id), stale };
+  }
+
+  // Claims one reservation's review request: reviewRequest: { claimedAt } on the reservation (revision unchanged),
+  // and lastAt on the customer's reviewRequests doc, in one transaction, so two runs at once send one message.
+  // A customer who asked to stop, or who got one within intervalDays, is marked skipped instead.
+  async function claimReviewRequest(id) {
+    const isDue = await reviewRequestRule();
+    if (!isDue) return null;
+    const rr = isDue.rr;
+    return store.runTransaction(async tx => {
+      const cur = await tx.get(resPath(String(id)));
+      if (!cur.exists || !isDue(cur.data)) return null;
+      const r = cur.data;
+      const key = reviewKeyOf(r);
+      if (!key) return null;
+      const kd = await tx.get(reviewPath(key));
+      const k = kd.exists ? kd.data : {};
+      const t = isoNow();
+      let skip = null;
+      if (k.stoppedAt) skip = 'stopped';
+      else if (k.lastAt && rr.intervalDays > 0 && now().getTime() - Date.parse(k.lastAt) < rr.intervalDays * 86400000) skip = 'recent';
+      const next = { ...r, reviewRequest: skip ? { claimedAt: t, skippedAt: t, reason: skip } : { claimedAt: t } };
+      tx.set(resPath(r.id), next);
+      if (!skip) tx.set(reviewPath(key), { ...k, lastAt: t });
+      return next;
+    });
+  }
+
+  // Records the result of a claimed review request (sentAt / error / skippedAt). Never increments revision.
+  async function recordReviewRequestResult(reservationId, { sent = false, skipped = false, error = null, reason = null, unknown = false } = {}) {
+    return store.runTransaction(async tx => {
+      const cur = await tx.get(resPath(String(reservationId)));
+      if (!cur.exists || !cur.data.reviewRequest) return null;
+      const r = cur.data;
+      const x = r.reviewRequest;
+      const t = isoNow();
+      const rec = sent ? { claimedAt: x.claimedAt, sentAt: t }
+        : skipped ? { claimedAt: x.claimedAt, skippedAt: t, ...(reason ? { reason } : {}) }
+          : unknown ? { ...x, unknownRecordedAt: t }
+            : { ...x, error: String(error || 'send_failed').slice(0, 500) };
+      const next = { ...r, reviewRequest: rec };
+      tx.set(resPath(r.id), next);
+      return next;
+    });
+  }
+
+  // For retries: false once the booking is no longer a confirmed booking of a customer who still wants it.
+  async function reviewRequestAllowed(r) {
+    if (!r || r.status !== 'confirmed' || !r.customer || r.customer.deleted) return false;
+    const key = reviewKeyOf(r);
+    if (!key) return false;
+    const kd = await store.get(reviewPath(key));
+    return !(kd.exists && kd.data.stoppedAt);
+  }
+
+  // The signed "stop" link in review request e-mails: k = customer key (a hash, no personal data), s = HMAC.
+  function reviewStopLinkFor(r) {
+    const key = reviewKeyOf(r);
+    const sig = key ? reviewStopTokenFor(key) : null;
+    return key && sig ? { k: key, s: sig } : null;
+  }
+
+  async function stopReviewRequests({ k, s } = {}) {
+    if (typeof k !== 'string' || !/^c[0-9a-f]{24}$/.test(k) || typeof s !== 'string' || s.length > 100) return { ok: false, code: 'invalid_link' };
+    const want = reviewStopTokenFor(k);
+    if (!want) return { ok: false, code: 'invalid_link' };
+    const a = crypto.createHash('sha256').update(want).digest(), b = crypto.createHash('sha256').update(s).digest();
+    if (!crypto.timingSafeEqual(a, b)) return { ok: false, code: 'invalid_link' };
+    await store.runTransaction(async tx => {
+      const cur = await tx.get(reviewPath(k));
+      const d = cur.exists ? cur.data : {};
+      if (!d.stoppedAt) tx.set(reviewPath(k), { ...d, stoppedAt: isoNow() });
+    });
+    return { ok: true };
   }
 
   // ------------------------------------------------------------------ reads
@@ -1804,6 +1966,9 @@ function createBookingService({
       if (!d.exists || !d.data || d.data.customer?.deleted) return false;
       if (isUpcomingActive(d.data, checkKey)) return false;
       tx.set(p, anonymizeReservationDoc(d.data, nowIso));
+      // 口コミ案内の記録 (last sent / stopped) for this customer goes too.
+      const rk = reviewKeyOf(d.data);
+      if (rk) tx.delete(reviewPath(rk));
       return true;
     });
     if (doneEarly1) return formatDone(doneEarly1, { replayed: true, resumed: false });
@@ -1975,7 +2140,8 @@ function createBookingService({
       notify: {
         owner: cfg.notify.owner,
         customer: { line: cfg.notify.customer.line, email: cfg.notify.customer.email },
-        reminder: { enabled: cfg.notify.reminder.enabled, time: cfg.notify.reminder.time, daysBefore: cfg.notify.reminder.daysBefore, sameDayTime: cfg.notify.reminder.sameDayTime }
+        reminder: { enabled: cfg.notify.reminder.enabled, time: cfg.notify.reminder.time, daysBefore: cfg.notify.reminder.daysBefore, sameDayTime: cfg.notify.reminder.sameDayTime },
+        reviewRequest: { links: cfg.notify.reviewRequest.links.map(l => ({ label: l.label, url: l.url })), sendBy: cfg.notify.reviewRequest.sendBy }
       },
       features: {
         aiReception: cfg.features.aiReception
@@ -2017,6 +2183,7 @@ function createBookingService({
         if ('enabled' in ov.notify.reminder) keys.push('notify.reminder.enabled');
         if ('time' in ov.notify.reminder) keys.push('notify.reminder.time');
       }
+      if (ov.notify.reviewRequest && 'links' in ov.notify.reviewRequest) keys.push('notify.reviewRequest.links');
     }
     if (ov.features && 'aiReception' in ov.features) keys.push('features.aiReception');
     if ('faq' in ov) keys.push('faq');
@@ -2063,6 +2230,10 @@ function createBookingService({
         if (out.notify.reminder.enabled === config.notify.reminder.enabled) delete out.notify.reminder.enabled;
         if (out.notify.reminder.time === config.notify.reminder.time) delete out.notify.reminder.time;
         if (!pruneObj(out.notify.reminder)) delete out.notify.reminder;
+      }
+      if (out.notify.reviewRequest) {
+        if ('links' in out.notify.reviewRequest && canonical(out.notify.reviewRequest.links) === canonical(config.notify.reviewRequest.links)) delete out.notify.reviewRequest.links;
+        if (!pruneObj(out.notify.reviewRequest)) delete out.notify.reviewRequest;
       }
       if (!pruneObj(out.notify)) delete out.notify;
     }
@@ -2162,6 +2333,7 @@ function createBookingService({
 
     return store.runTransaction(async tx => {
       const curDoc = await tx.get(OVERRIDES);
+      const reviewState = await tx.get(REVIEW_STATE);
       const curRev = curDoc.exists ? (curDoc.data.revision || 0) : 0;
       if (curRev !== expectedRevision) {
         return { ok: false, code: 'revision_conflict', currentRevision: curRev };
@@ -2184,6 +2356,7 @@ function createBookingService({
           else if (key === 'notify.reminder' && nextValues.notify) delete nextValues.notify.reminder;
           else if (key === 'notify.reminder.enabled' && nextValues.notify?.reminder) delete nextValues.notify.reminder.enabled;
           else if (key === 'notify.reminder.time' && nextValues.notify?.reminder) delete nextValues.notify.reminder.time;
+          else if ((key === 'notify.reviewRequest' || key === 'notify.reviewRequest.links') && nextValues.notify) delete nextValues.notify.reviewRequest;
           else if (key === 'booking.sameDay' && nextValues.booking) delete nextValues.booking.sameDay;
           else if (key === 'booking.sameDay.enabled' && nextValues.booking?.sameDay) delete nextValues.booking.sameDay.enabled;
           else if (key === 'booking.sameDay.leadMinutes' && nextValues.booking?.sameDay) delete nextValues.booking.sameDay.leadMinutes;
@@ -2258,6 +2431,7 @@ function createBookingService({
           if (validatedPatch.notify.owner !== undefined) nextValues.notify.owner = validatedPatch.notify.owner;
           if (validatedPatch.notify.customer) nextValues.notify.customer = { ...(nextValues.notify.customer || {}), ...validatedPatch.notify.customer };
           if (validatedPatch.notify.reminder) nextValues.notify.reminder = { ...(nextValues.notify.reminder || {}), ...validatedPatch.notify.reminder };
+          if (validatedPatch.notify.reviewRequest) nextValues.notify.reviewRequest = { ...validatedPatch.notify.reviewRequest };
         }
         if (validatedPatch.features) {
           nextValues.features = { ...(nextValues.features || {}), ...validatedPatch.features };
@@ -2285,16 +2459,25 @@ function createBookingService({
 
       nextValues = pruneMatchingDefaults(normalizeOverrides(nextValues, { slotMinutes: config.booking.slotMinutes }));
       // Run full normalizeConfig validation on the merged result before committing.
-      applyConfigOverrides(rawConfig, nextValues);
+      const nextEff = applyConfigOverrides(rawConfig, nextValues);
 
       const nextDoc = { revision: curRev + 1, updatedAt: isoNow(), values: nextValues };
       tx.set(OVERRIDES, nextDoc);
+      // 口コミ案内: visits count from the moment links are registered (so past visits are not all sent at once).
+      const hadSince = reviewState.exists && reviewState.data.activeSince;
+      if (nextEff.notify.reviewRequest.links.length && !hadSince) {
+        const c = clock();
+        tx.set(REVIEW_STATE, { activeSince: c.date + ' ' + c.time, updatedAt: isoNow() });
+      } else if (!nextEff.notify.reviewRequest.links.length && hadSince) {
+        tx.set(REVIEW_STATE, { activeSince: null, updatedAt: isoNow() });
+      }
       return { ok: true, revision: nextDoc.revision, settings: buildSettingsPayload({ exists: true, data: nextDoc }) };
     });
   }
 
   return Object.freeze({ config, evaluator, listMenus: evaluator.listMenus, listCoupons: evaluator.listCoupons, listQuestions: evaluator.listQuestions, create, reschedule, cancel, approve, reject,
     purgeExpiredCustomers, activeReservationsBetween, autoConfirmDue, claimDueReminders, listDueReminders, claimReminder, recordReminderResult, cancelTokenFor: tokenFor,
+    scanReviewRequests, claimReviewRequest, recordReviewRequestResult, reviewRequestAllowed, reviewStopLinkFor, stopReviewRequests,
     availability, getReservation, listReservations, listBusinessDays, setSpecialDay,
     getEffectiveConfig, getEffectiveEvaluator, getSettings, previewBusinessHoursChange, updateSettings,
     getLineLink, setLineFriendship, unlinkLine, listLineReservations,

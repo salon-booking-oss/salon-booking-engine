@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>ご来店後のご案内の停止</title>
+<link rel="stylesheet" href="style.css">
+<script src="/config.js"></script>
+</head>
+<body>
+<main>
+  <h1>ご来店後のご案内の停止</h1>
+  <p id="info">ご来店後にお送りしている「ご感想のお願い」を、今後お送りしないようにします。</p>
+  <button id="stop" type="button">今後は受け取らない</button>
+  <p id="done" class="note" role="status" hidden></p>
+  <p id="error" class="error" role="alert"></p>
+</main>
+<script>
+'use strict';
+(function () {
+  // The key and signature are in the URL fragment (#...), which browsers never send to servers by themselves.
+  // Nothing changes until the button is pressed (mail apps that open links in advance do not stop anything).
+  const params = new URLSearchParams(location.hash.slice(1));
+  const k = params.get('k'), s = params.get('s');
+  const btn = document.getElementById('stop');
+  const done = document.getElementById('done');
+  const error = document.getElementById('error');
+  const salon = (window.SALON && window.SALON.name) || '';
+  if (salon) document.title = `${document.title}｜${salon}`;
+  if (!k || !s) {
+    btn.hidden = true;
+    error.textContent = 'リンクが正しくありません。メールのリンクをもう一度開いてください。';
+    return;
+  }
+  btn.onclick = async () => {
+    btn.disabled = true;
+    error.textContent = '';
+    try {
+      const res = await fetch('/api/review-request/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ k, s })
+      });
+      if (!res.ok) {
+        error.textContent = 'リンクが正しくないか、期限が切れています。メールのリンクをもう一度開いてください。';
+        btn.disabled = false;
+        return;
+      }
+      btn.hidden = true;
+      done.hidden = false;
+      done.textContent = '承りました。今後このご案内はお送りしません。';
+    } catch (_) {
+      error.textContent = '通信できませんでした。電波の良いところでもう一度お試しください。';
+      btn.disabled = false;
+    }
+  };
+})();
+</script>
+</body>
+</html>

@@ -153,7 +153,9 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     getLineLink: uid => svc.getLineLink(uid),
     publicUrl,
     liffId: env.LIFF_ID || '',
-    cancelTokenFor: svc.cancelTokenFor
+    cancelTokenFor: svc.cancelTokenFor,
+    reviewStopLinkFor: svc.reviewStopLinkFor,
+    ...(now ? { now } : {})
   });
 
   // Owner notices: prepare both email and LINE senders so switching notify.owner in settings works without restart.
@@ -265,6 +267,53 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       }
     }
 
+    // 口コミ案内 (notify.reviewRequest): claimed one by one right before sending, like reminders.
+    const reviewed = [], reviewFailed = [];
+    let reviewScan = { due: [], stale: [] };
+    try {
+      reviewScan = await svc.scanReviewRequests();
+    } catch (err) {
+      logScheduledError('口コミ案内', err);
+      errors.push({ step: 'reviewRequest', message: String(err?.message || err) });
+    }
+    for (const r of reviewScan.stale) {
+      try { await notifQueue.recordStaleReviewRequest(r); } catch (err) {
+        logScheduledError('口コミ案内', err, r.id);
+        errors.push({ step: 'reviewRequest', id: r.id, message: String(err?.message || err) });
+      }
+    }
+    for (const id of reviewScan.due) {
+      try {
+        const r = await svc.claimReviewRequest(id);
+        if (!r || r.reviewRequest.skippedAt) continue;
+        const retryKey = crypto.randomUUID();
+        let res;
+        try {
+          res = await customerNotifier.sendReviewRequest(r, { retryKey });
+        } catch (sendErr) {
+          res = { sent: false, channel: await customerNotifier.channelFor(r), error: sendErr?.message || 'send_failed' };
+        }
+        if (res.sent) {
+          await svc.recordReviewRequestResult(r.id, { sent: true });
+          reviewed.push(r.id);
+        } else if (res.error) {
+          log.error('口コミ案内の送信に失敗しました:', res.error);
+          await svc.recordReviewRequestResult(r.id, { sent: false, error: res.error });
+          await notifQueue.recordFailure({
+            id: retryKey, reservation: r, target: 'customer', type: 'review_request',
+            channel: res.channel, error: res.error, actorKind: 'system'
+          });
+          reviewFailed.push(r.id);
+        } else {
+          // No route (not a LINE friend, e-mail off ...): nothing is sent and nothing is listed as unresolved.
+          await svc.recordReviewRequestResult(r.id, { skipped: true, reason: res.reason || 'no_destination' });
+        }
+      } catch (err) {
+        logScheduledError('口コミ案内', err, id);
+        errors.push({ step: 'reviewRequest', id, message: String(err?.message || err) });
+      }
+    }
+
     let retryOut = { retried: 0, unresolved: 0, errors: 0, errorDetails: [] };
     try {
       retryOut = await notifQueue.retryDue();
@@ -287,10 +336,10 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     }
 
     save();
-    const errorsByStep = { autoConfirm: 0, reminder: 0, retry: 0 };
+    const errorsByStep = { autoConfirm: 0, reminder: 0, reviewRequest: 0, retry: 0 };
     for (const e of errors) if (e.step in errorsByStep) errorsByStep[e.step]++;
     return {
-      confirmed, reminded, failed, karteDeleted: retention.deleted.length,
+      confirmed, reminded, failed, reviewed, reviewFailed, karteDeleted: retention.deleted.length,
       notificationsRetried: retryOut.retried,
       notificationsUnresolved: retryOut.unresolved,
       errors,
@@ -517,6 +566,13 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       save();
       return send(res, out.ok ? 200 : 409, out);
     }
+    // 口コミ案内の「今後不要」: the signed link from the e-mail (review-stop.html posts it here).
+    if (req.method === 'POST' && p === '/api/review-request/stop') {
+      const body = await readBody(req);
+      const out = await svc.stopReviewRequests({ k: body.k, s: body.s });
+      if (out.ok) save();
+      return send(res, out.ok ? 200 : 400, out);
+    }
     if (req.method === 'POST' && p === '/api/cron/run-scheduled') {
       if (!isScheduler(req)) return send(res, 401, { code: 'unauthorized' });
       const r = await runScheduled();
@@ -524,6 +580,8 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         autoConfirmed: r.confirmed.length,
         remindersSent: r.reminded.length,
         remindersFailed: r.failed.length,
+        reviewRequestsSent: r.reviewed.length,
+        reviewRequestsFailed: r.reviewFailed.length,
         notificationsRetried: r.notificationsRetried,
         notificationsUnresolved: r.notificationsUnresolved,
         errors: r.errorCount,
@@ -719,7 +777,8 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
           allMenus: effEval.listMenus({ includeOffline: true, includeHidden: true }),
           coupons: effEval.listCoupons({ includeOffline: true }),
           questions: effEval.listQuestions(),
-          cancelReasons: effConfig.booking.cancelReasons || []
+          cancelReasons: effConfig.booking.cancelReasons || [],
+          reviewRequestOn: effConfig.notify.reviewRequest.links.length > 0
         });
       }
       if (req.method === 'GET' && p === '/api/admin/reservations') {

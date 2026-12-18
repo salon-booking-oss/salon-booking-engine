@@ -4,6 +4,7 @@
 
 const T = require('../../src/time.cjs');
 const { RECEPTION_ACTOR, RECEPTION_VIA } = require('../../src/ai/reception.cjs');
+const { DEFAULT_REVIEW_MESSAGE } = require('../../src/config.cjs');
 
 const WD_JA = { sun: '日', mon: '月', tue: '火', wed: '水', thu: '木', fri: '金', sat: '土' };
 
@@ -171,7 +172,28 @@ function customerNoticeFor(event, config, { publicUrl = '', liffId = '', cancelT
   }
 }
 
-function createCustomerNotifier({ config, getConfig = null, line, mailer = null, getLineLink = null, publicUrl = '', liffId = '', cancelTokenFor = () => null } = {}) {
+// 口コミ案内 (notify.reviewRequest): { subject, text, lineText } with the registered links, or null when off.
+// stopUrl: the signed "no more of these" link, put at the end of the e-mail only.
+// sentOnVisitDay: false when the message goes out on a later day (night hours moved it), so the default text
+// does not say 「本日は」.
+function reviewRequestNoticeFor(r, config, { stopUrl = '', sentOnVisitDay = true } = {}) {
+  const rr = config.notify?.reviewRequest;
+  if (!r || r.kind !== 'reservation' || !rr || !rr.links || !rr.links.length) return null;
+  const salonName = config.salon?.name || 'Salon';
+  const customerName = r.customer?.name || '';
+  let message = rr.message || DEFAULT_REVIEW_MESSAGE;
+  if (!rr.message && !sentOnVisitDay) message = message.replace(/^本日は/, 'このたびは');
+  const links = rr.links.map(l => `▼${l.label}\n${l.url}`).join('\n\n');
+  const greet = customerName ? `${customerName} 様\n\n` : '';
+  const stop = stopUrl ? `\n\n今後この案内が不要な方はこちら：\n${stopUrl}` : '';
+  return {
+    subject: `【${salonName}】ご来店ありがとうございました`,
+    text: `${greet}${message}\n\n${links}${stop}\n\n--\n${salonName}`,
+    lineText: `【${salonName}】${message}\n\n${links}`
+  };
+}
+
+function createCustomerNotifier({ config, getConfig = null, line, mailer = null, getLineLink = null, publicUrl = '', liffId = '', cancelTokenFor = () => null, reviewStopLinkFor = null, now = () => new Date() } = {}) {
   const resolveConfig = async () => (typeof getConfig === 'function' ? await getConfig() : config);
 
   async function checkFriend(userId) {
@@ -260,7 +282,27 @@ function createCustomerNotifier({ config, getConfig = null, line, mailer = null,
     return deliver(reservation, notice, { retryKey, cfg });
   }
 
-  return { notifyEvent, sendReminder, channelFor };
+  // 口コミ案内. sendBy "line": LINE only (no e-mail, also not when the customer blocked the account).
+  async function sendReviewRequest(reservation, { retryKey = null } = {}) {
+    const cfg = await resolveConfig();
+    const rr = cfg.notify?.reviewRequest;
+    if (!rr || !rr.links || !rr.links.length) return { sent: false, channel: 'none', applicable: false };
+    const r = reservation;
+    if (!r?.customer || r.customer.deleted) return { sent: false, channel: 'none', applicable: false };
+    if (rr.sendBy === 'line' && !r.customer.lineUserId) return { sent: false, channel: 'none', applicable: true, noDestination: true };
+    const base = String(publicUrl || '').trim().replace(/\/+$/, '');
+    const link = base && typeof reviewStopLinkFor === 'function' ? reviewStopLinkFor(r) : null;
+    const stopUrl = link ? `${base}/review-stop.html#k=${encodeURIComponent(link.k)}&s=${encodeURIComponent(link.s)}` : '';
+    const today = T.clockIn(cfg.salon?.timeZone || 'Asia/Tokyo', now()).date;
+    const notice = reviewRequestNoticeFor(r, cfg, { stopUrl, sentOnVisitDay: today === r.end.date });
+    if (!notice) return { sent: false, channel: 'none', applicable: false };
+    const routeCfg = rr.sendBy === 'line'
+      ? { ...cfg, notify: { ...cfg.notify, customer: { ...cfg.notify.customer, email: false } } }
+      : cfg;
+    return deliver(r, notice, { retryKey, cfg: routeCfg });
+  }
+
+  return { notifyEvent, sendReminder, sendReviewRequest, channelFor };
 }
 
-module.exports = { customerNoticeFor, createCustomerNotifier, formatWhen, formatTotal, formatCancelDeadline, mypageUrlOf };
+module.exports = { customerNoticeFor, reviewRequestNoticeFor, createCustomerNotifier, formatWhen, formatTotal, formatCancelDeadline, mypageUrlOf };

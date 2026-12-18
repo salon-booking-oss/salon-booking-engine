@@ -289,7 +289,7 @@ function normalizeConfig(input) {
   // "line": LINE push to OWNER_LINE_USER_ID (counts toward the LINE plan's monthly message limit). "none": no notice.
   const notifyIn = input.notify === undefined ? {} : input.notify;
   if (!isObj(notifyIn)) fail('invalid_config', 'notify は {"owner": "email", "customer": {"line": true, "email": true}, "reminder": {"enabled": true, "daysBefore": 1, "time": "19:00"}} の形で書いてください');
-  for (const k of Object.keys(notifyIn)) if (!['owner', 'customer', 'reminder'].includes(k)) fail('invalid_config', `notify.${k} は使えません（owner / customer / reminder）`);
+  for (const k of Object.keys(notifyIn)) if (!['owner', 'customer', 'reminder', 'reviewRequest'].includes(k)) fail('invalid_config', `notify.${k} は使えません（owner / customer / reminder / reviewRequest）`);
   const ownerNotify = notifyIn.owner ?? 'email';
   if (!['email', 'line', 'none'].includes(ownerNotify)) fail('invalid_config', 'notify.owner は email / line / none のどれか');
 
@@ -316,7 +316,7 @@ function normalizeConfig(input) {
   if (sameDayTime !== null && !T.isTime(sameDayTime)) fail('invalid_config', 'notify.reminder.sameDayTime は "HH:MM" 形式か null で書いてください');
   const reminderNotify = Object.freeze({ enabled: remIn.enabled !== false, daysBefore, time: remTime, sameDayTime });
 
-  const notify = Object.freeze({ owner: ownerNotify, customer: customerNotify, reminder: reminderNotify });
+  const notify = Object.freeze({ owner: ownerNotify, customer: customerNotify, reminder: reminderNotify, reviewRequest: normalizeReviewRequest(notifyIn.reviewRequest) });
   // Admin calendar display range (optional). Defaults to 06:00-24:00.
   const adminIn = input.admin === undefined ? {} : input.admin;
   if (!isObj(adminIn)) fail('invalid_config', 'admin は {"calendarStart": "06:00", "calendarEnd": "24:00"} の形で書いてください');
@@ -578,10 +578,70 @@ function normalizeBusinessHoursSchedule(input) {
   return out;
 }
 
+// 口コミ案内 (notify.reviewRequest): after a visit, one message with links to the pages where the salon asks for reviews.
+// No links = off. Only `links` can be changed from the admin screen; the rest are config.json values with defaults.
+const DEFAULT_REVIEW_MESSAGE = '本日はご来店ありがとうございました。よろしければ、ご感想をお聞かせください。';
+const REVIEW_KEYS = ['links', 'delayMinutes', 'quietHours', 'intervalDays', 'message', 'sendBy'];
+
+function normalizeReviewLinks(input) {
+  if (input === undefined || input === null) return Object.freeze([]);
+  if (!Array.isArray(input)) fail('invalid_config', '口コミ案内のリンクは [{"label": "Googleマップ", "url": "https://..."}] の形で書いてください');
+  if (input.length > 3) fail('invalid_config', '口コミ案内のリンクは3件までです');
+  return Object.freeze(input.map((l, i) => {
+    const no = `口コミ案内のリンク${i + 1}件目`;
+    if (!isObj(l)) fail('invalid_config', `${no}は {"label": "...", "url": "https://..."} の形で書いてください`);
+    for (const k of Object.keys(l)) if (!['label', 'url'].includes(k)) fail('invalid_config', `${no}の ${k} は使えません（label / url）`);
+    const label = typeof l.label === 'string' ? l.label.normalize('NFKC').trim() : '';
+    if (!label) fail('invalid_config', `${no}の名前（例：Googleマップ）を入れてください`);
+    if ([...label].length > 20) fail('invalid_config', `${no}の名前は20文字までにしてください`);
+    if (/[\u0000-\u001f\u007f<>]/.test(label)) fail('invalid_config', `${no}の名前に使えない文字が入っています`);
+    const url = typeof l.url === 'string' ? l.url.trim() : '';
+    if (!url) fail('invalid_config', `${no}のURLを入れてください`);
+    if (url.length > 500) fail('invalid_config', `${no}のURLが長すぎます（500文字まで）`);
+    if (!/^https:\/\//i.test(url)) fail('invalid_config', `${no}のURLは https:// から始まるものだけ登録できます`);
+    // Plain ASCII URL only: no spaces, quotes, angle brackets or control characters (they could break the message).
+    if (!/^[\x21-\x7e]+$/.test(url) || /["'<>\\`]/.test(url)) fail('invalid_config', `${no}のURLに使えない文字が入っています（スペースや全角文字は使えません）`);
+    let parsed;
+    try { parsed = new URL(url); } catch (_) { fail('invalid_config', `${no}のURLの形が正しくありません`); }
+    if (parsed.protocol !== 'https:' || !parsed.hostname || !parsed.hostname.includes('.') || parsed.username || parsed.password) {
+      fail('invalid_config', `${no}のURLの形が正しくありません`);
+    }
+    return Object.freeze({ label, url });
+  }));
+}
+
+function normalizeReviewRequest(input) {
+  const rrIn = input === undefined || input === null ? {} : input;
+  if (!isObj(rrIn)) fail('invalid_config', 'notify.reviewRequest は {"links": [{"label": "Googleマップ", "url": "https://..."}]} の形で書いてください');
+  for (const k of Object.keys(rrIn)) if (!REVIEW_KEYS.includes(k)) fail('invalid_config', `notify.reviewRequest.${k} は使えません（${REVIEW_KEYS.join(' / ')}）`);
+  const links = normalizeReviewLinks(rrIn.links);
+  // Minutes after the end of the visit (default 3 hours, at most 7 days).
+  const delayMinutes = rrIn.delayMinutes ?? 180;
+  if (!isInt(delayMinutes, 0) || delayMinutes > 10080) fail('invalid_config', 'notify.reviewRequest.delayMinutes は 0〜10080 の整数（分）');
+  // Not sent at night: a send time inside quietHours moves to quietHours.end (default 21:00-09:00). null = any time.
+  let quietHours = rrIn.quietHours === undefined ? { start: '21:00', end: '09:00' } : rrIn.quietHours;
+  if (quietHours !== null) {
+    if (!isObj(quietHours) || !T.isTime(quietHours.start) || !T.isTime(quietHours.end) || Object.keys(quietHours).some(k => !['start', 'end'].includes(k))) {
+      fail('invalid_config', 'notify.reviewRequest.quietHours は {"start": "21:00", "end": "09:00"} の形か null で書いてください');
+    }
+    quietHours = Object.freeze({ start: quietHours.start, end: quietHours.end });
+  }
+  // The same customer gets the next one only after this many days (regulars are not asked every visit).
+  const intervalDays = rrIn.intervalDays ?? 180;
+  if (!isInt(intervalDays, 0) || intervalDays > 3650) fail('invalid_config', 'notify.reviewRequest.intervalDays は 0〜3650 の整数（日）');
+  const message = rrIn.message === undefined || rrIn.message === null ? null : String(rrIn.message).trim();
+  if (message !== null && (!message || [...message].length > 300)) fail('invalid_config', 'notify.reviewRequest.message は1〜300文字で書いてください');
+  // "line_or_email" (default): the same route as other customer notices (LINE if linked, otherwise email).
+  // "line": LINE only; customers without LINE (or who blocked the account) get nothing.
+  const sendBy = rrIn.sendBy ?? 'line_or_email';
+  if (!['line_or_email', 'line'].includes(sendBy)) fail('invalid_config', 'notify.reviewRequest.sendBy は "line_or_email" か "line"');
+  return Object.freeze({ links, delayMinutes, quietHours, intervalDays, message, sendBy });
+}
+
 const COUPON_KEYS = ['id', 'name', 'description', 'menuIds', 'priceYen', 'discountYen', 'durationMinutes', 'validFrom', 'validUntil', 'weekdays', 'online', 'sortOrder'];
 const ALLOWED_OVERRIDE_TOP = ['booking', 'notify', 'features', 'businessHoursSchedule', 'faq', 'menus', 'coupons'];
 const ALLOWED_OVERRIDE_BOOKING = ['sameDay', 'customerCancelMinutesBefore', 'maxDaysAhead', 'approval', 'dailyLimits', 'cancelReasons'];
-const ALLOWED_OVERRIDE_NOTIFY = ['owner', 'customer', 'reminder'];
+const ALLOWED_OVERRIDE_NOTIFY = ['owner', 'customer', 'reminder', 'reviewRequest'];
 const ALLOWED_OVERRIDE_FEATURES = ['aiReception'];
 
 // Validates and normalizes store overrides (settings/overrides.values) so only allowed editable keys are stored.
@@ -690,6 +750,12 @@ function normalizeOverrides(input, { slotMinutes = DEFAULT_BOOKING.slotMinutes }
       }
       if (Object.keys(next).length) n.reminder = next;
     }
+    if (input.notify.reviewRequest !== undefined) {
+      const rr = input.notify.reviewRequest;
+      if (!isObj(rr)) fail('invalid_config', '口コミ案内の設定はオブジェクトで指定してください');
+      for (const k of Object.keys(rr)) if (k !== 'links') fail('invalid_config', `notify.reviewRequest.${k} は画面から変更できません`);
+      if (rr.links !== undefined) n.reviewRequest = { links: normalizeReviewLinks(rr.links).map(l => ({ label: l.label, url: l.url })) };
+    }
     if (Object.keys(n).length) out.notify = n;
   }
   if (input.features !== undefined) {
@@ -760,7 +826,8 @@ function applyConfigOverrides(rawConfig, overrideValues) {
       ...(ov.notify ? {
         ...(ov.notify.owner !== undefined ? { owner: ov.notify.owner } : {}),
         ...(ov.notify.customer ? { customer: { ...(rawConfig.notify?.customer || {}), ...ov.notify.customer } } : {}),
-        ...(ov.notify.reminder ? { reminder: { ...(rawConfig.notify?.reminder || {}), ...ov.notify.reminder } } : {})
+        ...(ov.notify.reminder ? { reminder: { ...(rawConfig.notify?.reminder || {}), ...ov.notify.reminder } } : {}),
+        ...(ov.notify.reviewRequest ? { reviewRequest: { ...(rawConfig.notify?.reviewRequest || {}), ...ov.notify.reviewRequest } } : {})
       } : {})
     },
     features: {
@@ -854,7 +921,7 @@ function dayHours(config, date, extraSpecialDays = {}) {
   return { closed: false, open: base.open, close: base.close, lastStart: base.lastStart || null, reason: null };
 }
 
-module.exports = {
+module.exports = { DEFAULT_REVIEW_MESSAGE,
   normalizeConfig, normalizeMenuList, mergeMenusWithConfig, assertMenusKeepReferencedIds, normalizeSpecialDays, normalizeBusinessHoursSchedule, normalizeFaq, normalizeCancelReasons, normalizeOverrides,
   applyConfigOverrides, businessHoursForDate, dayHours, DEFAULT_BOOKING, DEFAULT_CANCEL_REASONS, REQUIRED_CANCEL_REASON_IDS
 };

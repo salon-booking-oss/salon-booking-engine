@@ -36,7 +36,8 @@ const BACKUP_COLLECTIONS = Object.freeze([
   'limits',
   'aiUsage',
   'operations',
-  'adminLogin'
+  'adminLogin',
+  'reviewRequests'
 ]);
 
 // Store collections intentionally excluded from backups and untouched by restore.

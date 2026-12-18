@@ -86,6 +86,7 @@ function createNotificationQueue({
   function isObsolete(doc, reservation) {
     if (!reservation) return true;
     if (doc.type === 'cancelled') return false;
+    if (doc.type === 'review_request') return reservation.status !== 'confirmed' || !reservation.customer || !!reservation.customer.deleted;
     if (doc.type === 'rejected') return reservation.revision !== doc.reservationRevision;
     if (doc.type === 'reminder') {
       if (reservation.status !== 'confirmed') return true;
@@ -122,11 +123,26 @@ function createNotificationQueue({
       if (!notice) return { sent: false, error: 'no_owner_notice' };
       return sendOwnerNotice(notice, { retryKey: doc.id });
     }
+    if (doc.type === 'review_request') {
+      // The customer may have asked to stop after the first attempt failed.
+      if (svc?.reviewRequestAllowed && !(await svc.reviewRequestAllowed(reservation))) return { sent: false, obsolete: true };
+      return customerNotifier.sendReviewRequest(reservation, { retryKey: doc.id });
+    }
     if (doc.type === 'reminder') {
       return customerNotifier.sendReminder(reservation, { retryKey: doc.id, sameDay: doc.reminderKind === 'sameDay' });
     }
     const event = rebuildEvent(doc, reservation);
     return customerNotifier.notifyEvent(event, { retryKey: doc.id });
+  }
+
+  // Keeps the reservation's own record (reminder / reviewRequest) in step with the queue.
+  async function recordResult(doc, reservation, outcome) {
+    if (!reservation) return;
+    if (doc.type === 'reminder' && svc?.recordReminderResult) {
+      await svc.recordReminderResult(reservation.id, { forKey: doc.reminderFor, ...outcome });
+    } else if (doc.type === 'review_request' && svc?.recordReviewRequestResult) {
+      await svc.recordReviewRequestResult(reservation.id, outcome);
+    }
   }
 
   async function saveDoc(id, updater) {
@@ -202,6 +218,29 @@ function createNotificationQueue({
     }
   }
 
+  // A review request claimed 10+ minutes ago with no result (the run stopped while sending): recorded once as
+  // 'unknown' (never retried automatically, so the customer never gets two), shown in the unresolved list.
+  async function recordStaleReviewRequest(r) {
+    const nowIso = isoNow();
+    const cutoffIso = new Date(now().getTime() - STALE_SENDING_MS).toISOString();
+    const ch = customerNotifier.channelFor ? await customerNotifier.channelFor(r) : 'none';
+    const notifId = crypto.randomUUID();
+    return store.runTransaction(async tx => {
+      const cur = await tx.get(resPath(r.id));
+      if (!cur.exists) return null;
+      const d = cur.data;
+      const x = d.reviewRequest;
+      if (!x || !x.claimedAt || x.sentAt || x.error || x.skippedAt || x.unknownRecordedAt || x.claimedAt > cutoffIso) return null;
+      tx.set(resPath(d.id), { ...d, reviewRequest: { ...x, unknownRecordedAt: nowIso } });
+      tx.set(notifPath(notifId), {
+        id: notifId, reservationId: d.id, reservationRevision: d.revision, target: 'customer', type: 'review_request',
+        channel: ch, actorKind: 'system', attempts: 1, status: 'unknown', lastError: STALE_ERROR, nextAttemptAt: null,
+        createdAt: nowIso, updatedAt: nowIso
+      });
+      return true;
+    });
+  }
+
   // Retries all due notifications (status === 'retrying' && nextAttemptAt <= now).
   // Atomically claims each record in a transaction before sending to prevent double sends.
   async function retryDue() {
@@ -255,9 +294,10 @@ function createNotificationQueue({
 
         if (result && result.sent) {
           await saveDoc(claimed.id, d => ({ ...d, status: 'sent', sentAt: isoNow(), lastError: null, nextAttemptAt: null, updatedAt: isoNow() }));
-          if (claimed.type === 'reminder' && svc?.recordReminderResult) {
-            await svc.recordReminderResult(reservation.id, { forKey: claimed.reminderFor, sent: true });
-          }
+          await recordResult(claimed, reservation, { sent: true });
+        } else if (result && result.obsolete) {
+          await saveDoc(claimed.id, d => ({ ...d, status: 'obsolete', nextAttemptAt: null, updatedAt: isoNow() }));
+          await recordResult(claimed, reservation, { skipped: true, reason: 'stopped' });
         } else if (result && result.noDestination) {
           await saveDoc(claimed.id, d => ({
             ...d, status: 'no_destination', channel: 'none',
@@ -273,9 +313,7 @@ function createNotificationQueue({
           } else {
             await saveDoc(claimed.id, d => ({ ...d, status: 'retrying', lastError: errMsg, nextAttemptAt: nextAfter(claimed.attempts), updatedAt: isoNow() }));
           }
-          if (claimed.type === 'reminder' && svc?.recordReminderResult) {
-            await svc.recordReminderResult(reservation.id, { forKey: claimed.reminderFor, sent: false, error: errMsg });
-          }
+          await recordResult(claimed, reservation, { sent: false, error: errMsg });
         }
       } catch (err) {
         const msg = String(err?.message || err);
@@ -356,10 +394,13 @@ function createNotificationQueue({
 
     if (result && result.sent) {
       const updated = await saveDoc(doc.id, d => ({ ...d, status: 'sent', sentAt: isoNow(), lastError: null, nextAttemptAt: null, updatedAt: isoNow() }));
-      if (doc.type === 'reminder' && svc?.recordReminderResult) {
-        await svc.recordReminderResult(reservation.id, { forKey: doc.reminderFor, sent: true });
-      }
+      await recordResult(doc, reservation, { sent: true });
       return { ok: true, status: 200, notification: updated };
+    }
+    if (result && result.obsolete) {
+      const updated = await saveDoc(doc.id, d => ({ ...d, status: 'obsolete', nextAttemptAt: null, updatedAt: isoNow() }));
+      await recordResult(doc, reservation, { skipped: true, reason: 'stopped' });
+      return { ok: false, status: 409, code: 'notification_obsolete', notification: updated };
     }
     if (result && result.noDestination) {
       const updated = await saveDoc(doc.id, d => ({
@@ -371,9 +412,7 @@ function createNotificationQueue({
     }
     const errMsg = String(result?.error || 'send_failed').slice(0, 500);
     const updated = await saveDoc(doc.id, d => ({ ...d, status: 'unresolved', lastError: errMsg, nextAttemptAt: null, updatedAt: isoNow() }));
-    if (doc.type === 'reminder' && svc?.recordReminderResult) {
-      await svc.recordReminderResult(reservation.id, { forKey: doc.reminderFor, sent: false, error: errMsg });
-    }
+    await recordResult(doc, reservation, { sent: false, error: errMsg });
     return { ok: false, status: 409, code: 'send_failed', error: errMsg, notification: updated };
   }
 
@@ -389,7 +428,7 @@ function createNotificationQueue({
     return { ok: true, status: 200, notification: out };
   }
 
-  return { recordFailure, recordNoDestination, isObsolete, recoverStale, retryDue, list, resend, dismiss };
+  return { recordFailure, recordNoDestination, recordStaleReviewRequest, isObsolete, recoverStale, retryDue, list, resend, dismiss };
 }
 
 module.exports = { createNotificationQueue, MAX_ATTEMPTS, RETRY_DELAYS_MS, STALE_SENDING_MS, STALE_ERROR };

@@ -95,7 +95,8 @@ test('config: notify.customer and notify.reminder defaults and Japanese validati
   assert.deepEqual(def.notify, {
     owner: 'email',
     customer: { line: true, email: true },
-    reminder: { enabled: true, daysBefore: 1, time: '19:00', sameDayTime: null }
+    reminder: { enabled: true, daysBefore: 1, time: '19:00', sameDayTime: null },
+    reviewRequest: { links: [], delayMinutes: 180, quietHours: { start: '21:00', end: '09:00' }, intervalDays: 180, message: null, sendBy: 'line_or_email' }
   });
   assert.equal(normalizeConfig({ ...sample, notify: { reminder: { sameDayTime: '08:00' } } }).notify.reminder.sameDayTime, '08:00');
   assert.equal(normalizeConfig({ ...sample, notify: { customer: { emailInLine: true } } }).notify.customer.emailInLine, true);
@@ -587,10 +588,12 @@ test('POST /api/cron/run-scheduled: requires SCHEDULER_TOKEN (32+ chars, separat
     autoConfirmed: 1,
     remindersSent: 1,
     remindersFailed: 1,
+    reviewRequestsSent: 0,
+    reviewRequestsFailed: 0,
     notificationsRetried: 0,
     notificationsUnresolved: 0,
     errors: 0,
-    errorsByStep: { autoConfirm: 0, reminder: 0, retry: 0 }
+    errorsByStep: { autoConfirm: 0, reminder: 0, reviewRequest: 0, retry: 0 }
   });
 
   // Successful booking received reminder; failed booking has reminder.error stored
