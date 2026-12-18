@@ -9,3 +9,7 @@ credentials*.json
 service-account*.json
 demo-dist/
 backups/
+
+# 導入中にAIが作るメモとコマンドファイル
+SETUP_MEMO.md
+.setup/
