@@ -976,3 +976,29 @@ test('admin.html includes karte bottom delete button, settings deletion tab, con
   assert.ok(m);
   assert.doesNotThrow(() => new vm.Script(m[1]));
 });
+
+test('an older booking of ANOTHER customer that only shares the email is not reported as a booking made after deletion', async () => {
+  const store = createMemoryStore();
+  let currentNow = new Date('2026-12-01T00:00:00.000Z');
+  const svc = createBookingService({
+    config: { ...sample, features: { ...sample.features, karte: true } },
+    store,
+    now: () => new Date(currentNow.getTime()),
+    cancelSecret: SECRET
+  });
+  const shared = 'family@example.invalid';
+  const mine = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-02', time: '11:00',
+    customer: { name: '消す 一郎', phone: '09011112222', email: shared } }, CUSTOMER);
+  const other = await svc.create({ requestId: rid(), menuIds: ['cut'], date: '2026-12-03', time: '11:00',
+    customer: { name: '残す 花子', phone: '09033334444', email: shared } }, CUSTOMER);
+  const cid = (await store.get('reservations/' + mine.reservation.id)).data.customerId;
+  const otherCid = (await store.get('reservations/' + other.reservation.id)).data.customerId;
+  assert.notEqual(cid, otherCid);
+
+  currentNow = new Date('2026-12-10T00:00:00.000Z');
+  const out = await svc.deleteCustomerData({ requestId: rid(), customerId: cid }, STAFF);
+  assert.equal(out.ok, true);
+  assert.equal(out.postStartReservations, 0);
+  const kept = (await store.get('reservations/' + other.reservation.id)).data;
+  assert.equal(kept.customer.name, '残す 花子');
+});

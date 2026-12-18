@@ -740,7 +740,7 @@ test('admin.html Menu tab UI (wide & mobile): tab order, quick-add, reorder disa
     assert.match(container.textContent, /トリートメント　30分　3,500円/);
 
     // 4) Edit variants menu ('カラー') -> shows note, rename & save -> variants preserved!
-    const colorCard = container.findAll(n => n.classList.contains('settings-sched-card') && n.textContent.includes('カラー') && n.textContent.includes('種類ごとの料金は設定ファイルで変えます'))[0];
+    const colorCard = container.findAll(n => n.classList.contains('settings-sched-card') && n.textContent.includes('カラー') && n.textContent.includes('種類（長さなど）ごとの料金は、最初の設定でだけ変えられます'))[0];
     assert.ok(colorCard);
     colorCard.findAll(n => n.tagName === 'BUTTON' && n.textContent === '編集')[0].click();
     const editNameIn = colorCard.findAll(n => n.tagName === 'INPUT' && n.type === 'text')[0];

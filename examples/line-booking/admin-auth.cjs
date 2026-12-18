@@ -67,12 +67,26 @@ function lockKeyOf(ip) {
   return 'unknown';
 }
 
+// "PC（Windows・Chrome）", "iPhone（LINE）": the kind of device plus, when the User-Agent says so, the system and
+// browser, so the owner can tell their devices apart. (An iPad in desktop mode reports itself as a Mac.)
 function deviceLabel(userAgent) {
   const ua = String(userAgent || '');
-  if (/iPhone/i.test(ua)) return 'iPhone';
-  if (/iPad/i.test(ua)) return 'iPad';
-  if (/Android/i.test(ua)) return 'Android';
-  if (/Macintosh|Mac OS X|Windows|Linux|CrOS/i.test(ua)) return 'PC';
+  const browser = /Edg\//.test(ua) ? 'Edge'
+    : /\bLine\//i.test(ua) ? 'LINE'
+      : /FxiOS|Firefox\//.test(ua) ? 'Firefox'
+        : /CriOS|Chrome\//.test(ua) ? 'Chrome'
+          : /Version\/[\d.]+.*Safari\//.test(ua) ? 'Safari' : '';
+  const withDetail = (kind, ...parts) => {
+    const d = parts.filter(Boolean).join('・');
+    return d ? `${kind}（${d}）` : kind;
+  };
+  if (/iPhone/i.test(ua)) return withDetail('iPhone', browser);
+  if (/iPad/i.test(ua)) return withDetail('iPad', browser);
+  if (/Android/i.test(ua)) return withDetail('Android', browser);
+  if (/Macintosh|Mac OS X|Windows|Linux|CrOS/i.test(ua)) {
+    const os = /Windows/.test(ua) ? 'Windows' : /CrOS/.test(ua) ? 'Chromebook' : /Macintosh|Mac OS X/.test(ua) ? 'Mac' : 'Linux';
+    return withDetail('PC', os, browser);
+  }
   return '不明な端末';
 }
 

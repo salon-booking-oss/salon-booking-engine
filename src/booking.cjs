@@ -1849,7 +1849,10 @@ function createBookingService({
     const knownSet = new Set(job.knownReservationIds || []);
     const fp = job.matchFingerprints || { customerIds: [], lineHashes: [], phoneNameHashes: [], emailHashes: [] };
     const allResNow = (await store.list('reservations/')).map(x => x.data).filter(Boolean);
-    const postStartCount = allResNow.filter(r => !knownSet.has(r.id) && reservationMatchesFingerprints(r, fp)).length;
+    // Only bookings made after the deletion started count: an older booking that merely shares an email (or
+    // name+phone) with this customer but was not chosen for deletion is someone else's and is not "new".
+    const startedAt = job.startedAt || '';
+    const postStartCount = allResNow.filter(r => !knownSet.has(r.id) && (!startedAt || !r.createdAt || r.createdAt >= startedAt) && reservationMatchesFingerprints(r, fp)).length;
 
     const finalDoc = await store.runTransaction(async tx => {
       const cur = await tx.get(deletionPath(reqId));
