@@ -369,7 +369,8 @@ test('mypage.html, app.js linked LIFF UI, and richmenu maker My Page option work
   assert.match(mypageHtml, /\/api\/line\/my-reservations/);
   assert.match(mypageHtml, /\/api\/line\/unlink/);
   assert.match(mypageHtml, /LINE連携を解除する/);
-  assert.match(mypageHtml, /キャンセルの受付時間を過ぎています。お店に直接ご連絡ください。/);
+  assert.match(mypageHtml, /キャンセルの受付時間を過ぎています。' \+ CONTACT \+ '。/);
+  assert.doesNotMatch(mypageHtml, /お店に直接ご連絡ください/);
   const sm = mypageHtml.match(/<script>([\s\S]*?)<\/script>/);
   assert.ok(sm);
   assert.doesNotThrow(() => new vm.Script(sm[1]), 'mypage.html script parses cleanly');
@@ -557,4 +558,36 @@ test('app.js with liff.state hides booking UI and hands off to liff.init() witho
   assert.equal(headEl.hidden, true);
   assert.deepEqual(calls, [['sdk'], ['init', '2000000000-AbCdEfGh']]);
   assert.deepEqual(fetched, []);
+});
+
+test('contactPhrase: official LINE first, phone only when the salon takes phone bookings', () => {
+  const { contactPhrase, browserConfigScript } = require('../examples/line-booking/public-api.cjs');
+  assert.equal(contactPhrase({ site: { lineUrl: 'https://line.me/R/ti/p/@x', phone: '0770-00-0000', phoneBooking: true } }), '公式LINEでお問い合わせください');
+  assert.equal(contactPhrase({ site: { phone: '0770-00-0000', phoneBooking: true } }), 'お店（0770-00-0000）にお電話ください');
+  assert.equal(contactPhrase({ site: { phone: '0770-00-0000', phoneBooking: false } }), 'お店にお問い合わせください');
+  assert.equal(contactPhrase({}), 'お店にお問い合わせください');
+  const js = browserConfigScript({ salon: { name: 'S', timeZone: 'Asia/Tokyo' }, features: {}, booking: {}, site: { lineUrl: 'https://line.me/R/ti/p/@x' } });
+  assert.match(js, /"contact":"公式LINEでお問い合わせください"/);
+});
+
+test('cancel.html: asks before cancelling, shows weekday and menu, handles network errors, no phone wording', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../examples/line-booking/public/cancel.html'), 'utf8');
+  assert.match(html, /<script src="\/config.js"><\/script>/);
+  assert.match(html, /id="confirmBox"[^>]*hidden/);
+  assert.match(html, /btn\.onclick = \(\) => \{[^}]*confirmBox\.hidden = false/);
+  assert.match(html, /yes\.onclick = async/);
+  assert.match(html, /catch \(_\) \{[\s\S]*通信できませんでした/);
+  assert.match(html, /jpDate\(r\.start\.date\)/);
+  assert.doesNotMatch(html, /お電話ください/);
+});
+
+test('booking page: says why 「予約内容を確認する」 is disabled, and first answers can be changed', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../examples/line-booking/public/app.js'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '../examples/line-booking/public/index.html'), 'utf8');
+  assert.match(html, /id="customerWhy"[^>]*aria-live="polite"[^>]*hidden/);
+  assert.match(html, /id="firstAnswers"/);
+  assert.match(app, /電話番号は0から始まる10〜11桁で入力してください/);
+  assert.match(app, /「キャンセルポリシーを確認しました」にチェックしてください/);
+  assert.match(app, /'変更する'/);
+  assert.doesNotMatch(app, /お店に直接ご連絡ください/);
 });

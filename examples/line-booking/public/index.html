@@ -30,6 +30,7 @@
       <p id="menuHeading" class="hint" tabindex="-1">ご希望のメニューを選択してください（複数選択可）。もう一度押すと解除できます。</p>
       <div id="menuLoading" class="menu-loading" role="status"><p>メニューを読み込んでいます…</p></div>
       <div id="firstQuestion" class="first-question" hidden></div>
+      <div id="firstAnswers" class="first-answers" hidden></div>
       <div id="menus"></div>
       <div class="menu-dock" id="menuDock"><div class="dock-inner">
         <p id="menuDetails" class="hint" aria-live="polite">メニューを選択してください</p>
@@ -63,7 +64,7 @@
       </div>
       <div id="customerInputs">
         <p id="lineFirstTimeHint" class="hint line-first-time-hint" hidden>お名前・電話番号の入力は初回のみです。次回からはLINEのご登録内容でご予約できるため、入力は不要です。</p>
-        <label for="name">お名前（フルネーム）</label>
+        <label for="name">お名前（フルネーム・必須）</label>
         <input type="text" id="name" name="name" autocomplete="name" maxlength="40" placeholder="山田 太郎" required>
         <label for="phone">電話番号（必須）</label>
         <input type="tel" id="phone" name="phone" inputmode="tel" autocomplete="tel" maxlength="40" placeholder="090-1234-5678" aria-describedby="phoneHint" required>
@@ -87,6 +88,7 @@
         <p id="cancelPolicyText"></p>
         <label class="policy-check" for="cancelPolicy"><input id="cancelPolicy" type="checkbox" aria-describedby="cancelPolicyText" required><span>キャンセルポリシーを確認しました</span></label>
       </section>
+      <p id="customerWhy" class="hint customer-why" aria-live="polite" hidden></p>
       <div class="actions"><button id="backDate" type="button">日時へ戻る</button><button class="btn" id="reviewBtn" type="button" disabled>予約内容を確認する</button></div>
     </section>
 

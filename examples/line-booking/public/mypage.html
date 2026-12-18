@@ -74,6 +74,9 @@
   const newReqId = () => 'line-cancel-' + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
 
   const salon = window.SALON || {};
+  const CONTACT = salon.contact || 'お店にお問い合わせください';
+  // Opened outside LINE: WEB bookings are checked / cancelled from the link they got when booking.
+  const WEB_NOTE = 'このページはLINEでご予約の方用です（LINEアプリの中から開いてください）。WEBでご予約の方は、予約完了画面やお知らせメールのキャンセル用リンクから、ご予約の確認・キャンセルができます。リンクが見当たらないときは、' + CONTACT + '。';
   if (salon.themeColor) document.documentElement.style.setProperty('--accent', salon.themeColor);
   if (salon.name) {
     $('salon').textContent = salon.name;
@@ -81,7 +84,7 @@
   }
 
   if (!salon.liffId) {
-    $('statusMsg').textContent = 'このページはLINEアプリの中から開いてください。';
+    $('statusMsg').textContent = WEB_NOTE;
     return;
   }
 
@@ -96,7 +99,7 @@
     });
     await liff.init({ liffId: salon.liffId });
     if (!liff.isInClient()) {
-      $('statusMsg').textContent = 'このページはLINEアプリの中から開いてください。';
+      $('statusMsg').textContent = WEB_NOTE;
       return;
     }
     if (!liff.isLoggedIn()) {
@@ -150,7 +153,7 @@
 
       const isPending = r.status === 'pending';
       if (!isPending && r.canCancel === false) {
-        card.append(el('p', 'hint', 'キャンセルの受付時間を過ぎています。お店に直接ご連絡ください。'));
+        card.append(el('p', 'hint', 'キャンセルの受付時間を過ぎています。' + CONTACT + '。'));
       } else {
         const actions = el('div', 'mypage-actions');
         const btn = el('button', 'mypage-danger', isPending ? 'リクエストを取り下げる' : 'この予約をキャンセルする');
@@ -176,10 +179,12 @@
                 expectedStatus: isPending ? 'pending' : 'confirmed'
               });
               if (out.ok && out.data.ok) {
-                $('statusMsg').textContent = out.data.withdrawn
+                const doneMsg = out.data.withdrawn
                   ? 'ご予約リクエストを取り下げました。'
                   : 'ご予約をキャンセルしました。';
                 await loadAll();
+                // After the list is drawn again, so the message is not wiped out by it.
+                $('statusMsg').textContent = doneMsg;
                 return;
               }
               if (out.data.code === 'already_confirmed') {
@@ -188,7 +193,7 @@
                 return;
               }
               const msg = out.data.code === 'cancel_deadline_passed'
-                ? 'キャンセルの受付時間を過ぎています。お店に直接ご連絡ください。'
+                ? 'キャンセルの受付時間を過ぎています。' + CONTACT + '。'
                 : 'キャンセルできませんでした。時間をおいてもう一度お試しください。';
               feedback.textContent = '';
               feedback.append(el('p', 'error', msg));
