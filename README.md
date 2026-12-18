@@ -16,7 +16,23 @@ ChatGPTやClaudeに指示文を貼ると、AIが「ホームページを作る�
 - サンプルの店の設定：`examples/sample-salon/config.json`
 - 設定ファイルの確認：`npm run check-config -- <設定ファイル.json>`（エラーが出たら、その文をそのままAIに貼れば直してもらえます）
 
-導入手順・設定の書き方・LINE連携のやり方は、Noteの解説記事にまとめています（リンクは公開時に追記）。
+## 導入（無料）
+
+- 用意するもの：パソコン、Googleアカウント、クレジットカード（Google Cloud の登録用。ひとりのお店の予約の量なら無料枠に収まる見込みで、予算アラートも自動で設定します）
+- 手順：
+  1. https://console.cloud.google.com/billing/create を開き、クレジットカードを登録する
+  2. https://shell.cloud.google.com/ を開く
+  3. 次の1行を貼って Enter を押す
+
+```bash
+git clone https://github.com/salon-booking-oss/salon-booking-engine.git ~/salon-booking-engine 2>/dev/null; bash ~/salon-booking-engine/install.sh
+```
+
+  4. 聞かれたこと（店名・合言葉など）に答える
+
+- 終わったら：店舗画面の「設定」でメニュー・営業時間・定休日を自分の店に直します。LINE でも予約を受けるなら `bash ~/salon-booking-engine/install-line.sh`、Gmail をあとで足すなら `bash ~/salon-booking-engine/install-mail.sh`、更新するときは `bash ~/salon-booking-engine/update.sh` を実行します
+- 途中で止まったら、同じ1行をもう一度貼れば続きから進みます。エラーが出たら、出た文をそのまま ChatGPT や Gemini などのAIに貼って聞けば大丈夫です
+- AI受付（LINEのトークでAIが予約を受ける機能）はインストールではオフになっています。使うには AI の会社の APIキーと利用料が別途かかります
 
 ## ライセンス
 
