@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>AI受付</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/config.js"></script>
+<style>
+  .ai-log { display: flex; flex-direction: column; gap: 10px; padding: 4px 0 12px; min-height: 40vh; }
+  .ai-msg { max-width: 85%; padding: 10px 12px; border-radius: 14px; font-size: 15px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+  .ai-msg.bot { align-self: flex-start; background: #f1f1ee; border-top-left-radius: 4px; }
+  .ai-msg.me { align-self: flex-end; background: var(--accent, #06c755); color: #fff; border-top-right-radius: 4px; }
+  .ai-msg.wait { color: #777; font-style: italic; }
+  .ai-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
+  .ai-chips button { border-radius: 999px; padding: 6px 14px; font-size: 14px; }
+  .ai-form { position: sticky; bottom: 0; display: flex; gap: 8px; padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); background: #fff; border-top: 1px solid var(--rule, #ddd); }
+  .ai-form textarea { flex: 1; resize: none; min-height: 44px; max-height: 120px; font: inherit; padding: 10px; border-radius: 10px; }
+  .ai-form button { min-width: 72px; }
+</style>
+</head>
+<body class="booking">
+<div class="container">
+  <header class="bk-head">
+    <h1 id="salon">AI受付</h1>
+    <p>AI / ご予約・確認・変更・キャンセル</p>
+  </header>
+  <section class="panel">
+    <div id="log" class="ai-log" aria-live="polite"></div>
+    <div id="chips" class="ai-chips"></div>
+    <form id="form" class="ai-form" hidden>
+      <textarea id="text" rows="1" maxlength="500" placeholder="メッセージを入力" aria-label="メッセージ"></textarea>
+      <button id="send" type="submit">送信</button>
+    </form>
+    <p id="note" class="hint" role="status"></p>
+  </section>
+  <p id="error" class="error" role="alert"></p>
+</div>
+<script>
+'use strict';
+(async function () {
+  const $ = id => document.getElementById(id);
+  const salon = window.SALON || {};
+  const CONTACT = salon.contact || 'お店にお問い合わせください';
+  if (salon.themeColor) document.documentElement.style.setProperty('--accent', salon.themeColor);
+  if (salon.name) document.title = salon.name + ' AI受付';
+  const OUTSIDE = 'このページはLINEアプリの中から開いてください。';
+
+  function add(cls, text) {
+    const node = document.createElement('div');
+    node.className = 'ai-msg ' + cls;
+    node.textContent = text;
+    $('log').append(node);
+    node.scrollIntoView({ block: 'end' });
+    return node;
+  }
+  function chips(list) {
+    const box = $('chips');
+    box.textContent = '';
+    for (const label of list || []) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.addEventListener('click', () => say(label));
+      box.append(b);
+    }
+  }
+
+  if (!salon.liffId) { $('note').textContent = OUTSIDE; return; }
+  let idToken = '';
+  try {
+    await new Promise((ok, ng) => {
+      const s = document.createElement('script');
+      s.src = 'https://static.line-scdn.net/liff/edge/2/sdk.js';
+      s.onload = ok; s.onerror = ng;
+      document.head.append(s);
+    });
+    await liff.init({ liffId: salon.liffId });
+    if (!liff.isInClient()) { $('note').textContent = OUTSIDE; return; }
+    if (!liff.isLoggedIn()) { liff.login(); return; }
+    idToken = liff.getIDToken() || '';
+  } catch (_) {
+    $('error').textContent = 'LINEの読み込みに失敗しました。もう一度開き直してください。';
+    return;
+  }
+
+  let busy = false;
+  async function post(text) {
+    const res = await fetch('/api/ai/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lineIdToken: idToken, text }) });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 403) {
+      // The ID token expired: log in again once (the page reopens). A second 403 is shown as an error, not looped.
+      if (!sessionStorage.getItem('aiRelogin')) {
+        sessionStorage.setItem('aiRelogin', '1');
+        liff.logout(); liff.login({ redirectUri: location.href });
+        throw new Error('relogin');
+      }
+      throw new Error('forbidden');
+    }
+    sessionStorage.removeItem('aiRelogin');
+    return data;
+  }
+  async function say(text) {
+    text = String(text || '').trim();
+    if (!text || busy) return;
+    busy = true;
+    $('send').disabled = true;
+    $('error').textContent = '';
+    add('me', text);
+    chips([]);
+    const wait = add('bot wait', '考えています…');
+    try {
+      const data = await post(text);
+      wait.remove();
+      if (data.code === 'ai_off') { add('bot', 'ただいまAI受付はお休み中です。ご予約は予約画面から、ご質問は' + CONTACT + '。'); return; }
+      if (data.text) add('bot', data.text);
+      chips(data.quickReply);
+    } catch (err) {
+      wait.remove();
+      if (err.message !== 'relogin') $('error').textContent = '送信できませんでした。通信状態をご確認のうえ、もう一度お送りください。';
+    } finally {
+      busy = false;
+      $('send').disabled = false;
+    }
+  }
+
+  $('form').addEventListener('submit', e => {
+    e.preventDefault();
+    const t = $('text').value;
+    $('text').value = '';
+    say(t);
+  });
+  try {
+    const first = await post('');
+    if (first.code === 'ai_off') { $('note').textContent = 'ただいまAI受付はお休み中です。ご予約は予約画面から、ご質問は' + CONTACT + '。'; return; }
+    add('bot', first.text);
+    chips(first.quickReply);
+    $('form').hidden = false;
+  } catch (err) {
+    if (err.message !== 'relogin') $('error').textContent = '読み込みに失敗しました。もう一度開き直してください。';
+  }
+})();
+</script>
+</body>
+</html>

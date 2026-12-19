@@ -32,7 +32,7 @@ const say = text => ({ candidates: [{ finishReason: 'STOP', content: { role: 'mo
 const lastResponse = body => body.contents[body.contents.length - 1].parts[0].functionResponse;
 
 test('config: provider and limits', () => {
-  assert.deepEqual({ ...normalizeConfig(cfg).ai }, { provider: 'anthropic', model: 'claude-sonnet-5-5', dailyLimitPerUser: 0, dailyLimitTotal: 0 });
+  assert.deepEqual({ ...normalizeConfig(cfg).ai }, { provider: 'anthropic', model: 'claude-sonnet-5-5', dailyLimitPerUser: 0, dailyLimitTotal: 0, talk: true });
   const g = normalizeConfig({ ...cfg, ai: { provider: 'gemini', dailyLimitPerUser: 10 } }).ai;
   assert.equal(g.model, 'gemini-3.1-flash-lite');
   assert.equal(g.dailyLimitPerUser, 10);

@@ -399,6 +399,8 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
+  const AI_CHAT_GREETING = 'ご用件をどうぞ。下のボタンを押すか、メッセージを送ってください。';
+  const AI_BUSY = '申し訳ありません、ただいま自動受付が混み合っています。少し時間をおいて、もう一度お送りください。';
   async function onLineEvent(ev, activeReception) {
     if (ev.type !== 'message' || ev.message?.type !== 'text' || ev.source?.type !== 'user' || !ev.source.userId) return;
     if (ev.deliveryContext?.isRedelivery && !ev.webhookEventId) return;
@@ -465,6 +467,8 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
           }
         }
       }
+      // ai.talk false: the AI answers only on the chat page (ai.html); talk messages are left to the salon.
+      if (!svc.config.ai.talk) return send(res, 200, { ok: true, aiTalk: false });
       const effConfig = await svc.getEffectiveConfig();
       const activeReception = effConfig.features.aiReception ? ensureReception() : null;
       if (!activeReception) return send(res, 200, { ok: true, aiReception: false });
@@ -473,10 +477,29 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
         try { await onLineEvent(ev, activeReception); }
         catch (err) {
           log.error('AI受付でエラー:', err.status || '', err.message);
-          if (ev.replyToken) await line.reply(ev.replyToken, '申し訳ありません、ただいま自動受付が混み合っています。少し時間をおいて、もう一度お送りください。', MAIN_BUTTONS).catch(() => {});
+          if (ev.replyToken) await line.reply(ev.replyToken, AI_BUSY, MAIN_BUTTONS).catch(() => {});
         }
       }
       return send(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && p === '/api/ai/chat') {
+      // AI受付 on the chat page (ai.html in LIFF): same reception as the LINE talk; the user id comes only from the verified ID token.
+      const body = await readBody(req);
+      const effConfig = await svc.getEffectiveConfig();
+      const activeReception = effConfig.features.aiReception ? ensureReception() : null;
+      if (!activeReception) return send(res, 200, { ok: false, code: 'ai_off' });
+      const who = await line.verifyIdToken(body.lineIdToken);
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!text) return send(res, 200, { ok: true, text: AI_CHAT_GREETING, quickReply: MAIN_BUTTONS });
+      if (text.length > 500) return send(res, 400, { ok: false, code: 'too_long', message: '500文字以内でお送りください' });
+      try {
+        const out = await activeReception.respond({ userId: who.userId, text, eventId: null });
+        save();
+        return send(res, 200, out ? { ok: true, text: out.text, quickReply: out.quickReply || [] } : { ok: true, text: '', quickReply: MAIN_BUTTONS });
+      } catch (err) {
+        log.error('AI受付（チャット画面）でエラー:', err.status || '', err.message);
+        return send(res, 503, { ok: false, code: 'ai_busy', text: AI_BUSY, quickReply: MAIN_BUTTONS });
+      }
     }
     if (req.method === 'POST' && p === '/api/line/me') {
       const body = await readBody(req);
@@ -839,6 +862,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       // LIFF sub-paths (e.g. /booking.html/mypage.html, /booking.html/style.css) map to files inside public/.
       let rel;
       if (p === '/' || p === '/booking.html') rel = 'index.html';
+      else if (p === '/booking.html/ai' || p === '/booking.html/ai/') rel = 'ai.html'; // LIFF URL …/ai (e.g. from a rich menu)
       else if (p.startsWith('/booking.html/')) rel = p.slice('/booking.html/'.length);
       else rel = p.replace(/^\/+/, '');
       try { rel = decodeURIComponent(rel); } catch (_) { return send(res, 404, { code: 'not_found' }); }

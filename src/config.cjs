@@ -282,8 +282,11 @@ function normalizeConfig(input) {
   };
   if (aiIn.model !== undefined && !MODEL_CHECK[provider][0](String(aiIn.model))) fail('invalid_config', MODEL_CHECK[provider][1]);
   for (const k of ['dailyLimitPerUser', 'dailyLimitTotal']) if (aiIn[k] !== undefined && !isInt(aiIn[k], 0)) fail('invalid_config', `ai.${k} は0以上の整数（0は上限なし）`);
+  // talk: true (default) = the AI answers text messages in the LINE talk. false = only the chat page (ai.html, opened in LIFF);
+  // the talk stays for the salon's own replies.
+  if (aiIn.talk !== undefined && typeof aiIn.talk !== 'boolean') fail('invalid_config', 'ai.talk は true（LINEのトークでもAIが返事する）か false（チャット画面だけ）');
   const ai = Object.freeze({ provider, model: aiIn.model || { anthropic: 'claude-sonnet-5-5', gemini: 'gemini-3.1-flash-lite', openai: 'gpt-5.6-luna' }[provider],
-    dailyLimitPerUser: aiIn.dailyLimitPerUser || 0, dailyLimitTotal: aiIn.dailyLimitTotal || 0 });
+    dailyLimitPerUser: aiIn.dailyLimitPerUser || 0, dailyLimitTotal: aiIn.dailyLimitTotal || 0, talk: aiIn.talk !== false });
   // Notifications: owner notices ("email" | "line" | "none"), customer notices (LINE / email), and reminders.
   // "email" (default): to the owner's own Gmail (OWNER_EMAIL + GMAIL_APP_PASSWORD). Uses no LINE messages.
   // "line": LINE push to OWNER_LINE_USER_ID (counts toward the LINE plan's monthly message limit). "none": no notice.
