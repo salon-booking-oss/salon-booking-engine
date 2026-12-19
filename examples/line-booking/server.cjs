@@ -357,6 +357,9 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     if (missing.length) {
       return { available: false, missing, reason: `環境変数 ${missing.join(', ')} が設定されていないため、AI受付をONにできません。` };
     }
+    if (!injected && ai.provider === 'gemini' && env.GEMINI_VERTEX_PROJECT && !require('../../src/ai/gemini.cjs').VERTEX_PROJECT.test(env.GEMINI_VERTEX_PROJECT)) {
+      return { available: false, missing: ['GEMINI_VERTEX_PROJECT'], reason: 'GEMINI_VERTEX_PROJECT が Google Cloud のプロジェクトIDの形ではないため、AI受付をONにできません。' };
+    }
     if (!injected && ai.provider === 'anthropic') {
       try { require.resolve('@anthropic-ai/sdk'); }
       catch (_) { return { available: false, missing: ['@anthropic-ai/sdk'], reason: '@anthropic-ai/sdk が入っていないため、AI受付をONにできません。' }; }
@@ -372,7 +375,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     const ai = svc.config.ai;
     const injected = aiClient || anthropicClient;
     let client = injected;
-    if (!client && ai.provider === 'gemini') client = require('../../src/ai/gemini.cjs').createGeminiClient({ apiKey: env.GEMINI_API_KEY, fetchImpl });
+    if (!client && ai.provider === 'gemini') client = require('../../src/ai/gemini.cjs').createGeminiClient({ apiKey: env.GEMINI_API_KEY, vertexProject: env.GEMINI_VERTEX_PROJECT || null, fetchImpl });
     if (!client && ai.provider === 'openai') client = require('../../src/ai/openai.cjs').createOpenAIClient({ apiKey: env.OPENAI_API_KEY, fetchImpl });
     if (!client) {
       const Anthropic = require('@anthropic-ai/sdk'); // npm install

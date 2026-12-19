@@ -117,3 +117,28 @@ test('server: Gemini needs GEMINI_API_KEY (not the Anthropic one)', () => {
   assert.match(errors[0], /GEMINI_API_KEY/);
   assert.ok(createApp({ env: { ...base, GEMINI_API_KEY: 'g' }, log: { error() {} } }).reception);
 });
+
+test('gemini: GEMINI_VERTEX_PROJECT sends the same request to Vertex AI (global endpoint)', async () => {
+  const { createGeminiClient, endpointFor } = require('../src/ai/gemini.cjs');
+  assert.equal(endpointFor('gemini-3.1-flash-lite', null), 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent');
+  const calls = [];
+  const fetchImpl = async (url, init) => { calls.push({ url, key: init.headers['x-goog-api-key'] }); return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }) }; };
+  const client = createGeminiClient({ apiKey: 'k', vertexProject: 'my-project-123456', fetchImpl });
+  const out = await client.beta.messages.create({ model: 'gemini-3.1-flash-lite', system: 's', tools: [], messages: [{ role: 'user', content: 'hi' }] });
+  assert.equal(calls[0].url, 'https://aiplatform.googleapis.com/v1/projects/my-project-123456/locations/global/publishers/google/models/gemini-3.1-flash-lite:generateContent');
+  assert.equal(calls[0].key, 'k');
+  assert.equal(out.content[0].text, 'ok');
+  assert.throws(() => createGeminiClient({ apiKey: 'k', vertexProject: 'Bad Project/x' }), /GEMINI_VERTEX_PROJECT/);
+});
+
+test('server: a malformed GEMINI_VERTEX_PROJECT keeps AI受付 off instead of crashing', () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { createApp } = require('../examples/line-booking/server.cjs');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'salon-')), 'c.json');
+  fs.writeFileSync(file, JSON.stringify({ ...cfg, ai: { provider: 'gemini' } }));
+  const base = { CANCEL_SECRET: 'c'.repeat(40), SALON_CONFIG: file, LINE_CHANNEL_SECRET: 's', LINE_CHANNEL_ACCESS_TOKEN: 't', GEMINI_API_KEY: 'g' };
+  const errors = [];
+  assert.equal(createApp({ env: { ...base, GEMINI_VERTEX_PROJECT: 'Bad Project' }, log: { error: m => errors.push(m) } }).reception, null);
+  assert.match(errors[0], /GEMINI_VERTEX_PROJECT/);
+  assert.ok(createApp({ env: { ...base, GEMINI_VERTEX_PROJECT: 'my-project-123456' }, log: { error() {} } }).reception);
+});
