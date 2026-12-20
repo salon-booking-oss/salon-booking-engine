@@ -1427,3 +1427,15 @@ test('admin.html phone week view: 7 days fit the width, names only, rows scaled 
   assert.match(wideCust.textContent, /見本花子 様/);
   assert.match(wideCust.textContent, /10:30–12:00/);
 });
+
+test('admin.html phone calendar toolbar: one row of ‹ 今日 › and 日/週/月, no ＋予約/設定/更新 or note below 900px', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../examples/line-booking/public/admin.html'), 'utf8');
+  const m = html.match(/\/\* Phone calendar toolbar:[^]*?@media \(max-width: 899px\) \{([^]*?)\n  \}/);
+  assert.ok(m, 'phone toolbar block present');
+  const css = m[1];
+  assert.match(css, /#calendarSection \.toolbar-group \{ display: contents; \}/);
+  assert.match(css, /#calendarSection #addBtn, #calendarSection #settingsBtn, #calendarSection #reloadBtn, #calendarSection \.cal-note \{ display: none; \}/);
+  assert.match(css, /#periodLabel \{ order: 10; flex-basis: 100%;/);
+  // Wide screens keep the buttons and the note (no min-width rule hides them).
+  assert.doesNotMatch(html.replace(m[0], ''), /#addBtn[^{]*\{ display: none/);
+});

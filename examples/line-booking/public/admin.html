@@ -345,6 +345,17 @@
     .cal-grid.week.fit .ev.ev-fit { padding: 2px 1px; font-size: .64rem; line-height: 1.2; justify-content: center; }
     .cal-grid.week.fit .ev.ev-fit .ev-name { display: block; white-space: normal; overflow: hidden; overflow-wrap: anywhere; word-break: break-all; -webkit-line-clamp: unset; max-height: 100%; }
   }
+  /* Phone calendar toolbar: ‹ 今日 › and 日/週/月 on one row, period below; no ＋予約/設定/更新 or note (tap an empty slot to add; 設定 is in the top menu). */
+  @media (max-width: 899px) {
+    #calendarSection .toolbar { flex-wrap: wrap; justify-content: flex-start; gap: 6px; margin-bottom: 6px; }
+    #calendarSection .toolbar-group { display: contents; }
+    #calendarSection .btn-nav { min-width: 40px; padding: 6px 8px; }
+    #calendarSection .btn-today { padding: 6px 10px; }
+    #calendarSection .seg { margin-left: auto; }
+    #calendarSection .seg .btn-toggle { min-width: 42px; padding: 6px 8px; }
+    #calendarSection #periodLabel { order: 10; flex-basis: 100%; margin: 2px 0 0; font-size: .9rem; }
+    #calendarSection #addBtn, #calendarSection #settingsBtn, #calendarSection #reloadBtn, #calendarSection .cal-note { display: none; }
+  }
   .review-link-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
   .review-link-row input[type="text"] { flex: 0 1 12em; min-width: 8em; }
   .review-link-row input[type="url"] { flex: 1 1 18em; min-width: 12em; }
