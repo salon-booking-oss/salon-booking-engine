@@ -332,6 +332,19 @@
     .mon-ev { font-size: .64rem; padding: 1px 2px; }
     .mon-ev-time { display: none; }
   }
+  /* Phone week view: 7 days fit the screen width like a paper week planner. */
+  @media (max-width: 899px) {
+    .cal-grid.week.fit { grid-template-columns: 34px repeat(7, minmax(0, 1fr)); min-width: 0; }
+    .cal-grid.week.fit .cal-corner { font-size: .6rem; padding-bottom: 4px; }
+    .cal-grid.week.fit .cal-head { padding: 4px 0 3px; min-width: 0; }
+    .cal-grid.week.fit .cal-head .day-num { font-size: .95rem; }
+    .cal-grid.week.fit .cal-head .day-wd { font-size: .66rem; }
+    .cal-grid.week.fit .cal-head .day-sub { display: none; }
+    .cal-grid.week.fit .cal-head .day-badge { font-size: .56rem; padding: 0 2px; }
+    .cal-grid.week.fit .cal-time-mark { left: 2px; font-size: .6rem; letter-spacing: -.02em; }
+    .cal-grid.week.fit .ev.ev-fit { padding: 2px 1px; font-size: .64rem; line-height: 1.2; justify-content: center; }
+    .cal-grid.week.fit .ev.ev-fit .ev-name { display: block; white-space: normal; overflow: hidden; overflow-wrap: anywhere; word-break: break-all; -webkit-line-clamp: unset; max-height: 100%; }
+  }
   .review-link-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
   .review-link-row input[type="text"] { flex: 0 1 12em; min-width: 8em; }
   .review-link-row input[type="url"] { flex: 1 1 18em; min-width: 12em; }
@@ -1179,7 +1192,9 @@
         : `${yearOf(dates[0])}${mdLabel(dates[0])}`;
 
     const grid = $('calGrid');
-    grid.className = 'cal-grid ' + state.view;
+    // Phone week: all 7 days in one screen (no sideways scroll), names only, rows scaled to fit the opening hours.
+    const fitWeek = state.view === 'week' && !isWideViewport();
+    grid.className = 'cal-grid ' + state.view + (fitWeek ? ' fit' : '');
     grid.textContent = '';
     if (state.view === 'month') return renderMonth(dates, grid, today, scroller);
 
@@ -1215,7 +1230,7 @@
       days: dates.map(d => state.days[d]),
       calStart: state.calStart,
       calEnd: state.calEnd,
-      isWide: isWideViewport()
+      isWide: isWideViewport() || fitWeek
     });
     state.pxPerMin = pxPerMin;
     const totalHeight = (endMin - startMin) * pxPerMin;
@@ -1284,7 +1299,7 @@
       const laid = layoutDayEvents(dayItems, startMin, endMin, pxPerMin);
       for (const { r, s, actualEnd, col: cIdx, cols } of laid) {
         const durationMin = Math.max(0, actualEnd - s);
-        const compact = AdminLayout.isCompactEvent(durationMin, pxPerMin);
+        const compact = !fitWeek && AdminLayout.isCompactEvent(durationMin, pxPerMin);
         const typeCls = r.kind === 'block' ? 'block' : (r.status === 'pending' ? 'pending' : 'confirmed');
         const btn = el('button', `ev ${typeCls}${compact ? ' ev-compact' : ''}${state.focusedId && r.id === state.focusedId ? ' focused' : ''}`);
         btn.type = 'button';
@@ -1302,7 +1317,17 @@
         const pendingPrefix = r.status === 'pending' ? '［承認待ち］' : '';
         btn.title = `${pendingPrefix}${r.start.time}〜${r.end.time} ${dispName}${mText ? `（${mText}）` : ''}`;
 
-        if (compact) {
+        if (fitWeek) {
+          // Narrow column: name only (block colour tells 個人予定 apart); time and menu are in the detail.
+          btn.classList.add('ev-fit');
+          const shortName = r.kind === 'block'
+            ? (r.title || '個人予定')
+            : (r.customer?.deleted ? (r.customer.name || '削除済み') : (r.customer?.name || ''));
+          const nameRow = el('span', 'ev-name');
+          if (r.status === 'pending') nameRow.append(el('span', 'ev-tag ev-tag-mini', '承'));
+          nameRow.append(document.createTextNode(shortName));
+          btn.append(nameRow);
+        } else if (compact) {
           const line = el('span', 'ev-one-line');
           line.append(document.createTextNode(r.start.time + ' '));
           if (r.status === 'pending') line.append(el('span', 'ev-tag ev-tag-mini', '承'));
