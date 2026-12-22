@@ -538,8 +538,8 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     if (req.method === 'POST' && p === '/api/line/my-reservations') {
       const body = await readBody(req);
       const who = await line.verifyIdToken(body.lineIdToken);
-      const [reservations, link] = await Promise.all([svc.listLineReservations(who.userId), svc.getLineLink(who.userId)]);
-      return send(res, 200, { reservations, linked: !!(link && link.name && link.phone) });
+      const [reservations, link, pastVisits] = await Promise.all([svc.listLineReservations(who.userId), svc.getLineLink(who.userId), svc.listLinePastVisits(who.userId)]);
+      return send(res, 200, { reservations, pastVisits, linked: !!(link && link.name && link.phone) });
     }
     if (req.method === 'POST' && p === '/api/line/unlink') {
       const body = await readBody(req);
