@@ -4,14 +4,22 @@
 (function () {
   'use strict';
   const require = window.__demoRequire;
-  const { createBookingService, createMemoryStore, BookingError, time: T } = require('src/index.cjs');
+  const { createBookingService, createMemoryStore, BookingError, dayHours, time: T } = require('src/index.cjs');
   const { customerAvailability } = require('examples/line-booking/public-api.cjs');
   const config = window.__DEMO_CONFIG;
   const store = createMemoryStore();
-  const svc = createBookingService({ config, store });
+  let clockOverride = null;
+  const svc = createBookingService({ config, store, now: () => clockOverride || new Date() });
   const STORE = { kind: 'store', staffId: 'demo' };
   const STAFF = { kind: 'store', staffId: 'admin' };
   const CUSTOMER = { kind: 'customer' };
+  let demoLineSentFor = null;
+  const setDemoLineSentVisible = visible => {
+    const note = typeof document !== 'undefined' && document && typeof document.getElementById === 'function'
+      ? document.getElementById('demoLineSent')
+      : null;
+    if (note) note.hidden = !visible;
+  };
 
   const STATUS = {
     forbidden: 403,
@@ -43,82 +51,200 @@
   const demoSessionExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
 
   // Made-up customers (clearly fake surnames, 000-prefixed phone numbers, example.com or empty email).
+  // A few customers carry clearly fictional lineUserId values so LINE messaging can be tried in the demo.
   const FAKE_CUSTOMERS = [
     {
-      name: '架空 太郎', phone: '00000000001', email: 'kaku-taro@example.com',
-      profileNote: 'トップは少し長め、サイドはすっきりめ。', firstVisitBefore: '2024-04'
+      name: '架空 太郎', phone: '00000000001', email: 'kaku-taro@example.com', lineUserId: 'Udemo0001',
+      cycle: 28, profileNote: 'トップは少し長め、サイドはすっきりめ。', firstVisitBefore: '2024-04',
+      pastLineMessages: [
+        { daysAgo: 48, text: '先日はご来店ありがとうございました。スタイリングの調子はいかがでしょうか？次回は1〜2か月後あたりがおすすめです。' },
+        { daysAgo: 16, text: '先日はありがとうございました。次回は来月あたりがおすすめです。' }
+      ]
     },
     {
-      name: '架空 花子', phone: '00000000002', email: 'kaku-hanako@example.com',
-      profileNote: 'シャンプーは熱めが好み。カラーは暗めのブラウン系。', firstVisitBefore: '2023-11'
+      name: '架空 花子', phone: '00000000002', email: 'kaku-hanako@example.com', lineUserId: 'Udemo0002',
+      cycle: 35, profileNote: 'シャンプーは熱めが好み。カラーは暗めのブラウン系。', firstVisitBefore: '2023-11'
     },
     {
-      name: '試験 一郎', phone: '00000000003',
-      profileNote: 'もみあげは自然に残す。会話は控えめが好み。'
+      name: '試験 一郎', phone: '00000000003', lineUserId: 'Udemo0003',
+      cycle: 25, profileNote: 'もみあげは自然に残す。会話は控えめが好み。'
     },
     {
-      name: '試験 美咲', phone: '00000000004', email: 'shiken-misaki@example.com'
+      name: '試験 美咲', phone: '00000000004', email: 'shiken-misaki@example.com',
+      cycle: 42, profileNote: '毛先が乾燥しやすいので保湿系トリートメントを案内。'
     },
     {
-      name: '見本 さくら', phone: '00000000005',
-      profileNote: '頭皮が敏感なのでカラー剤は保護クリームを使用。', sameDayReminder: true
+      name: '見本 さくら', phone: '00000000005', lineUserId: 'Udemo0004',
+      cycle: 30, profileNote: '頭皮が敏感なのでカラー剤は保護クリームを使用。', sameDayReminder: true
     },
     {
-      name: '見本 健太', phone: '00000000006', email: 'mihon-kenta@example.com'
+      name: '見本 健太', phone: '00000000006', email: 'mihon-kenta@example.com',
+      cycle: 26, profileNote: '前髪は上げやすい長さに調整。'
     },
-    {
-      name: '架空 ゆうき', phone: '00000000007'
-    },
-    {
-      name: '試験 あおい', phone: '00000000008'
-    }
+    { name: '架空 ゆうき', phone: '00000000007', cycle: 24 },
+    { name: '試験 あおい', phone: '00000000008', cycle: 29, email: 'shiken-aoi@example.com' },
+    { name: '見本 陽菜', phone: '00000000009', cycle: 27, profileNote: 'ボブのラインは重ためが好み。' },
+    { name: '架空 蓮', phone: '00000000010', cycle: 25 },
+    { name: '試験 結衣', phone: '00000000011', cycle: 38, email: 'shiken-yui@example.com' },
+    { name: '見本 湊', phone: '00000000012', cycle: 24 },
+    { name: '架空 葵', phone: '00000000013', cycle: 33 },
+    { name: '試験 大翔', phone: '00000000014', cycle: 26 },
+    { name: '見本 芽依', phone: '00000000015', cycle: 45, email: 'mihon-mei@example.com' },
+    { name: '架空 陽向', phone: '00000000016', cycle: 28 },
+    { name: '試験 凜', phone: '00000000017', cycle: 36 },
+    { name: '見本 悠真', phone: '00000000018', cycle: 25 },
+    { name: '架空 紬', phone: '00000000019', cycle: 49, email: 'kaku-tsumugi@example.com' },
+    { name: '試験 樹', phone: '00000000020', cycle: 27 },
+    { name: '見本 詩', phone: '00000000021', cycle: 31 },
+    { name: '架空 蒼', phone: '00000000022', cycle: 24 },
+    { name: '試験 杏', phone: '00000000023', cycle: 40 },
+    { name: '見本 朝陽', phone: '00000000024', cycle: 26 },
+    { name: '架空 莉子', phone: '00000000025', cycle: 34, email: 'kaku-riko@example.com' },
+    { name: '試験 律', phone: '00000000026', cycle: 28 },
+    { name: '見本 琴音', phone: '00000000027', cycle: 52 },
+    { name: '架空 碧', phone: '00000000028', cycle: 25 },
+    { name: '試験 楓', phone: '00000000029', cycle: 37 },
+    { name: '見本 暖', phone: '00000000030', cycle: 29 },
+    { name: '架空 咲良', phone: '00000000031', cycle: 44 },
+    { name: '試験 新', phone: '00000000032', cycle: 24 },
+    { name: '見本 結菜', phone: '00000000033', cycle: 30, email: 'mihon-yuna@example.com' },
+    { name: '架空 颯太', phone: '00000000034', cycle: 27 },
+    { name: '試験 花音', phone: '00000000035', cycle: 47 },
+    { name: '見本 陸', phone: '00000000036', cycle: 26 },
+    { name: '架空 心春', phone: '00000000037', cycle: 39 },
+    { name: '試験 悠斗', phone: '00000000038', cycle: 25 },
+    { name: '見本 陽葵', phone: '00000000039', cycle: 32 },
+    { name: '架空 翔太', phone: '00000000040', cycle: 28 },
+    { name: '試験 彩葉', phone: '00000000041', cycle: 46 },
+    { name: '見本 健司', phone: '00000000042', cycle: 27 },
+    { name: '架空 七海', phone: '00000000043', cycle: 25 },
+    { name: '試験 陽太', phone: '00000000044', cycle: 29 },
+    { name: '見本 美月', phone: '00000000045', cycle: 26 },
+    { name: '架空 大地', phone: '00000000046', cycle: 31 }
   ];
   const SAMPLE_VISITS = [
     { treatment: '前回より1cm短め。襟足すっきり希望', recipe: '', memo: '次回は2か月後くらいの目安' },
     { treatment: '全体カット＋量感調整。前髪は眉下くらい', recipe: 'アッシュブラウン 7トーン 1:1', memo: '乾かすときは後ろから前に' },
     { treatment: 'サイドをすっきり整えてトップに軽さを出す', recipe: '', memo: 'シェービングも一緒に実施' },
     { treatment: '毛先2cmカット、まとまりやすいボブに', recipe: 'ナチュラルブラウン 6トーン', memo: '次回はトリートメントも検討中' },
-    { treatment: '耳周りと襟足を短めにカット', recipe: '', memo: 'すっきりした仕上がりをご希望' }
+    { treatment: '耳周りと襟足を短めにカット', recipe: '', memo: 'すっきりした仕上がりをご希望' },
+    { treatment: '根元リタッチと全体バランス調整', recipe: 'ベージュブラウン 8トーン 1:1', memo: '退色しにくいよう低温でドライ' },
+    { treatment: 'トップに動きが出るよう軽くレイヤー追加', recipe: '', memo: 'ワックス少なめで整えやすく仕上げ' }
   ];
 
-  // Deterministic seeding shared by booking.html and admin.html: same dates give the exact same bookings.
+  // Deterministic epoch-anchored seeding shared by booking.html and admin.html:
+  // same calendar dates always produce the exact same bookings, each customer visits every 3.5-7.5 weeks
+  // (never twice on the same day or same week, at most 2 upcoming bookings), and weekly grids stay ~half full.
   const seedOf = s => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; };
-  const STARTS = ['10:30', '11:00', '12:00', '13:00', '13:30', '14:30', '15:00', '16:00', '17:00'];
   const BOOKING_PRESETS = [
-    { menuIds: ['cut'] },
-    { menuIds: ['cut_shave'] },
-    { menuIds: ['kids_cut'] },
-    { menuIds: ['cut'] },
-    { menuIds: ['color'], variants: { color: 'medium' } },
-    { menuIds: ['cut', 'head_spa'] }
+    { menuIds: ['cut'], duration: 60 },
+    { menuIds: ['cut_shave'], duration: 90 },
+    { menuIds: ['color'], variants: { color: 'medium' }, duration: 100 },
+    { menuIds: ['cut', 'color'], variants: { color: 'short' }, duration: 130 },
+    { menuIds: ['cut', 'head_spa'], duration: 90 },
+    { menuIds: ['perm'], duration: 120 },
+    { menuIds: ['kids_cut'], duration: 40 }
   ];
-  const customerPayload = fc => ({ name: fc.name, phone: fc.phone, ...(fc.email ? { email: fc.email } : {}) });
+  const customerPayload = fc => ({
+    name: fc.name,
+    phone: fc.phone,
+    ...(fc.email ? { email: fc.email } : {}),
+    ...(fc.lineUserId ? { lineUserId: fc.lineUserId } : {})
+  });
+  const EPOCH_MS = Date.UTC(2025, 0, 1);
+  const DAY_MS = 86400000;
+  const toDayIdx = iso => {
+    const [y, m, d] = iso.split('-').map(Number);
+    return Math.floor((Date.UTC(y, m - 1, d) - EPOCH_MS) / DAY_MS);
+  };
+  const fromDayIdx = idx => new Date(EPOCH_MS + idx * DAY_MS).toISOString().slice(0, 10);
 
   const ready = (async () => {
-    const today = T.clockIn(config.salon.timeZone, new Date()).date;
-    for (let offset = -14; offset < 63; offset++) {
-      const date = T.addDays(today, offset);
-      let h = seedOf(date);
-      const count = 1 + (h % 4);
-      for (let k = 0; k < count; k++) {
-        h = Math.imul(h ^ (h >>> 13), 2654435761) >>> 0;
-        const time = STARTS[h % STARTS.length];
-        const preset = BOOKING_PRESETS[(h >>> 8) % BOOKING_PRESETS.length];
-        const fc = FAKE_CUSTOMERS[(h >>> 16) % FAKE_CUSTOMERS.length];
+    const nowClock = T.clockIn(config.salon.timeZone, new Date());
+    const today = nowClock.date;
+    const todayIdx = toDayIdx(today);
+    const startIdx = svc.config.features.karte ? todayIdx - 180 : todayIdx;
+    const endIdx = todayIdx + 41;
+
+    const hoursCache = new Map();
+    const hoursFor = idx => {
+      if (!hoursCache.has(idx)) {
+        const h = dayHours(svc.config, fromDayIdx(idx));
+        hoursCache.set(idx, h && !h.closed && h.open && h.close ? h : null);
+      }
+      return hoursCache.get(idx);
+    };
+    const snapOpen = rawIdx => {
+      for (let s = 0; s < 7; s++) {
+        if (hoursFor(rawIdx + s)) return rawIdx + s;
+      }
+      return rawIdx;
+    };
+
+    // Map each open day index in [startIdx, endIdx] to the customers scheduled on that date.
+    const byDay = new Map();
+    const phases = FAKE_CUSTOMERS.map((fc, i) => Math.floor(((i * 0.61803398875) % 1) * fc.cycle));
+    for (let i = 0; i < FAKE_CUSTOMERS.length; i++) {
+      const cycle = FAKE_CUSTOMERS[i].cycle;
+      const phase = phases[i];
+      const kStart = Math.floor((startIdx - 6 - phase) / cycle);
+      const kEnd = Math.ceil((endIdx - phase) / cycle);
+      for (let k = kStart; k <= kEnd; k++) {
+        const dIdx = snapOpen(k * cycle + phase);
+        if (dIdx < startIdx || dIdx > endIdx) continue;
+        let arr = byDay.get(dIdx);
+        if (!arr) { arr = []; byDay.set(dIdx, arr); }
+        if (!arr.includes(i)) arr.push(i);
+      }
+    }
+
+    const upcomingByCustomer = new Map();
+    const sortedDayIdxs = [...byDay.keys()].sort((a, b) => a - b);
+    for (const dIdx of sortedDayIdxs) {
+      const hours = hoursFor(dIdx);
+      if (!hours) continue;
+      const date = fromDayIdx(dIdx);
+      const openMin = T.toMinutes(hours.open);
+      const closeMin = T.toMinutes(hours.close);
+      const slotStarts = [];
+      for (let m = openMin; m <= closeMin - 40; m += 30) slotStarts.push(m);
+      if (!slotStarts.length) continue;
+
+      const custIdxs = byDay.get(dIdx).slice().sort((a, b) => seedOf(`${date}:o:${a}`) - seedOf(`${date}:o:${b}`));
+      const occupied = [];
+      for (const ci of custIdxs) {
+        const fc = FAKE_CUSTOMERS[ci];
+        const h = seedOf(`${date}:b:${ci}`);
+        const preset = BOOKING_PRESETS[h % BOOKING_PRESETS.length];
+        const startPos = (h >>> 8) % slotStarts.length;
+        let chosen = null;
+        for (let step = 0; step < slotStarts.length; step++) {
+          const s = slotStarts[(startPos + step) % slotStarts.length];
+          const e = s + preset.duration;
+          if (e > closeMin) continue;
+          if (occupied.some(([os, oe]) => s < oe && e > os)) continue;
+          chosen = s;
+          occupied.push([s, e]);
+          break;
+        }
+        if (chosen === null) continue;
+        const time = T.toTime(chosen);
+        const isPastOrNow = dIdx < todayIdx || (dIdx === todayIdx && time <= nowClock.time);
         const payload = {
-          requestId: `seed-${date}-${k}`,
+          requestId: `seed-${date}-${fc.phone}`,
           menuIds: preset.menuIds,
           ...(preset.variants ? { variants: preset.variants } : {}),
           date,
           time,
+          ...(isPastOrNow ? { force: true } : {}),
           customer: customerPayload(fc)
         };
         try {
-          let out = await svc.create(payload, STORE);
-          if (!out.ok && out.code === 'needs_store_confirmation' &&
-              Array.isArray(out.evaluation?.warnings) && out.evaluation.warnings.length > 0 &&
-              out.evaluation.warnings.every(w => w.code === 'past_start')) {
-            await svc.create({ ...payload, force: true }, STORE);
+          const out = await svc.create(payload, STORE);
+          if (out.ok && dIdx >= todayIdx) {
+            let list = upcomingByCustomer.get(ci);
+            if (!list) { list = []; upcomingByCustomer.set(ci, list); }
+            list.push(dIdx);
           }
         } catch (_) { /* closed day or overlap: skip */ }
       }
@@ -136,19 +262,39 @@
       if (on && on.ok) {
         approvalOnRev = on.revision;
         const days = await svc.availability({ menuIds: ['cut'], startDate: T.addDays(today, 1), days: 14 }, CUSTOMER);
-        for (const [d, info] of Object.entries(days)) {
-          const times = info.scheduling?.availableStartTimes || [];
-          if (!times.length) continue;
-          const time = times[Math.min(1, times.length - 1)];
-          const out = await svc.create({
-            requestId: 'seed-pending-1',
-            menuIds: ['cut'],
-            date: d,
-            time,
-            customer: customerPayload(FAKE_CUSTOMERS[1]),
-            note: '前髪を少し短めにお願いしたいです'
-          }, CUSTOMER);
-          if (out.ok) { pendingDate = d; break; }
+        const pickPendingCust = (pIdx, minGap) => {
+          for (let i = 1; i < FAKE_CUSTOMERS.length; i++) {
+            const ups = upcomingByCustomer.get(i) || [];
+            if (ups.length > 1) continue;
+            const cyc = FAKE_CUSTOMERS[i].cycle;
+            const ph = phases[i];
+            const k0 = Math.round((pIdx - ph) / cyc);
+            let okGap = true;
+            for (let dk = -1; dk <= 1; dk++) {
+              if (Math.abs(snapOpen((k0 + dk) * cyc + ph) - pIdx) < minGap) { okGap = false; break; }
+            }
+            if (okGap) return FAKE_CUSTOMERS[i];
+          }
+          return null;
+        };
+        for (const minGap of [21, 14, 7]) {
+          for (const [d, info] of Object.entries(days)) {
+            const times = info.scheduling?.availableStartTimes || [];
+            if (!times.length) continue;
+            const pendingCust = pickPendingCust(toDayIdx(d), minGap);
+            if (!pendingCust) continue;
+            const time = times[Math.min(1, times.length - 1)];
+            const out = await svc.create({
+              requestId: 'seed-pending-1',
+              menuIds: ['cut'],
+              date: d,
+              time,
+              customer: customerPayload(pendingCust),
+              note: '前髪を少し短めにお願いしたいです'
+            }, CUSTOMER);
+            if (out.ok) { pendingDate = d; break; }
+          }
+          if (pendingDate) break;
         }
       }
     } catch (_) { /* ignore */ } finally {
@@ -180,41 +326,73 @@
       }
     } catch (_) { /* ignore */ }
 
-    // Seed profile notes and past visit records when karte is enabled (admin demo).
+    // Seed profile notes, past visit records (scattered over 6 months), and sample past LINE messages (admin demo).
     if (svc.config.features.karte) {
-      const fakeByPhone = new Map(FAKE_CUSTOMERS.map(fc => [fc.phone, fc]));
-      const list = await svc.searchCustomers({ query: '', limit: 50 }, STORE);
+      const fakeIdxByPhone = new Map(FAKE_CUSTOMERS.map((fc, i) => [fc.phone, i]));
+      const list = await svc.searchCustomers({ query: '', limit: 100 }, STORE);
+      // Process indices >= 6 first (with slightly earlier timestamp) and 0..5 last so LINE-linked & non-LINE
+      // featured customers always appear at the top of the first 20 items in 「一覧で見る」.
+      const ordered = list.slice().sort((a, b) => {
+        const ia = fakeIdxByPhone.has(a.phone) ? fakeIdxByPhone.get(a.phone) : 999;
+        const ib = fakeIdxByPhone.has(b.phone) ? fakeIdxByPhone.get(b.phone) : 999;
+        return ib - ia;
+      });
+      const baseNowMs = Date.now();
       let visitIdx = 0;
-      for (const summary of list) {
-        try {
-          const detail = await svc.getCustomer(summary.id, STORE);
-          if (!detail) continue;
-          let rev = detail.revision;
-          const fc = fakeByPhone.get(detail.phone);
-          if (fc && (fc.profileNote || fc.firstVisitBefore || fc.sameDayReminder)) {
-            const out = await svc.setCustomerProfileNote({
-              customerId: detail.id,
-              ...(fc.profileNote ? { profileNote: fc.profileNote } : {}),
-              ...(fc.firstVisitBefore ? { firstVisitBefore: fc.firstVisitBefore } : {}),
-              ...(fc.sameDayReminder ? { sameDayReminder: fc.sameDayReminder } : {}),
-              expectedRevision: rev
-            }, STORE);
-            if (out.ok) rev = out.revision;
-          }
-          const pastConfirmed = (detail.past || []).filter(r => r.status === 'confirmed').slice(0, 2);
-          for (const r of pastConfirmed) {
-            const sample = SAMPLE_VISITS[visitIdx++ % SAMPLE_VISITS.length];
-            const out = await svc.setCustomerVisitRecord({
-              customerId: detail.id,
-              reservationId: r.id,
-              treatment: sample.treatment,
-              recipe: sample.recipe,
-              memo: sample.memo,
-              expectedRevision: rev
-            }, STORE);
-            if (out.ok) rev = out.revision;
-          }
-        } catch (_) { /* ignore individual karte seed errors */ }
+      try {
+        for (const summary of ordered) {
+          try {
+            const detail = await svc.getCustomer(summary.id, STORE);
+            if (!detail) continue;
+            let rev = detail.revision;
+            const fi = fakeIdxByPhone.get(detail.phone);
+            const fc = fi !== undefined ? FAKE_CUSTOMERS[fi] : null;
+            clockOverride = fi !== undefined && fi < 6
+              ? new Date(baseNowMs - (fi + 1) * 50)
+              : new Date(baseNowMs - 5000 - (fi || 0) * 10);
+            if (fc && (fc.profileNote || fc.firstVisitBefore || fc.sameDayReminder)) {
+              const out = await svc.setCustomerProfileNote({
+                customerId: detail.id,
+                ...(fc.profileNote ? { profileNote: fc.profileNote } : {}),
+                ...(fc.firstVisitBefore ? { firstVisitBefore: fc.firstVisitBefore } : {}),
+                ...(fc.sameDayReminder ? { sameDayReminder: fc.sameDayReminder } : {}),
+                expectedRevision: rev
+              }, STORE);
+              if (out.ok) rev = out.revision;
+            }
+            const pastConfirmed = (detail.past || []).filter(r => r.status === 'confirmed');
+            if (pastConfirmed.length) {
+              const pickIdxs = [...new Set([0, Math.floor(pastConfirmed.length / 2), pastConfirmed.length - 1])];
+              for (const pi of pickIdxs) {
+                const r = pastConfirmed[pi];
+                const sample = SAMPLE_VISITS[visitIdx++ % SAMPLE_VISITS.length];
+                const out = await svc.setCustomerVisitRecord({
+                  customerId: detail.id,
+                  reservationId: r.id,
+                  treatment: sample.treatment,
+                  recipe: sample.recipe,
+                  memo: sample.memo,
+                  expectedRevision: rev
+                }, STORE);
+                if (out.ok) rev = out.revision;
+              }
+            }
+            if (fc && Array.isArray(fc.pastLineMessages)) {
+              for (let mi = 0; mi < fc.pastLineMessages.length; mi++) {
+                const pm = fc.pastLineMessages[mi];
+                clockOverride = new Date(baseNowMs - pm.daysAgo * DAY_MS);
+                await svc.recordCustomerLineMessage({
+                  customerId: detail.id,
+                  text: pm.text,
+                  requestId: `seed-line-msg-${fc.phone}-${mi}`,
+                  ok: true
+                }, STORE);
+              }
+            }
+          } catch (_) { /* ignore individual karte seed errors */ }
+        }
+      } finally {
+        clockOverride = null;
       }
     }
   })();
@@ -247,7 +425,7 @@
     }
     if (method === 'GET' && p === '/api/admin/features') {
       const effConfig = await svc.getEffectiveConfig();
-      return json(200, { ...effConfig.features, karte: true, aiReceptionRunning: false });
+      return json(200, { ...effConfig.features, karte: true, aiReceptionRunning: false, lineMessage: true });
     }
     if (method === 'GET' && p === '/api/admin/settings') {
       const data = await svc.getSettings(STAFF);
@@ -306,6 +484,11 @@
     }
     if (method === 'GET' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)$/))) {
       const c = await svc.getCustomer(m[1], STAFF);
+      if (c) {
+        const same = demoLineSentFor === m[1];
+        if (!same) demoLineSentFor = null;
+        setDemoLineSentVisible(same);
+      }
       return c ? json(200, c) : json(404, { code: 'customer_not_found' });
     }
     if (method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/notes$/))) {
@@ -318,6 +501,20 @@
     if (method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/visits\/([\w-]+)$/))) {
       const out = await svc.setCustomerVisitRecord({ ...readBody(), customerId: m[1], reservationId: m[2] }, STAFF);
       return json(out.ok ? 200 : 409, out);
+    }
+    if (method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/line-message$/))) {
+      const body = readBody();
+      const prep = await svc.prepareCustomerLineMessage({ customerId: m[1], text: body.text, requestId: body.requestId }, STAFF);
+      if (!prep.ok) return json(409, prep);
+      if (prep.alreadySent) {
+        demoLineSentFor = m[1];
+        setDemoLineSentVisible(true);
+        return json(200, { ok: true, sent: true, duplicate: true });
+      }
+      await svc.recordCustomerLineMessage({ customerId: m[1], text: prep.text, requestId: prep.requestId, ok: true }, STAFF);
+      demoLineSentFor = m[1];
+      setDemoLineSentVisible(true);
+      return json(200, { ok: true, sent: true });
     }
     if (method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/dismiss-suggestion$/))) {
       const out = await svc.dismissMergeSuggestion({ ...readBody(), customerId: m[1] }, STAFF);
