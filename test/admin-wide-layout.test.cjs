@@ -263,7 +263,7 @@ async function bootAdmin({
     'adminWorkspace', 'adminNav', 'adminContent',
     'pendingBar', 'notifBar', 'calendarSection', 'prevBtn', 'todayBtn', 'nextBtn', 'periodLabel',
     'viewWeek', 'viewDay', 'viewMonth', 'addBtn', 'settingsBtn', 'reloadBtn', 'calScroll', 'calGrid',
-    'karte', 'k-new', 'k-q', 'k-search', 'k-list', 'k-more', 'k-detail', 'k-name', 'k-info',
+    'karte', 'k-new', 'k-q', 'k-search', 'k-all', 'k-list', 'k-more', 'k-detail', 'k-name', 'k-info',
     'k-stats', 'k-first-before', 'k-before-save', 'k-add-booking', 'k-merge', 'k-msg',
     'k-profile', 'k-profile-save', 'k-same-day', 'k-upcoming', 'k-past', 'k-notes-wrap', 'k-notes', 'k-delete',
     'settingsSection', 'settingsInlineBody',
@@ -1042,6 +1042,10 @@ test('admin.html karte legacy notes: hidden when 0 notes, read-only textContent 
       env.navButtons.find(b => b.dataset.section === 'karte').click();
       await env.flush();
     }
+    // The karte opens with no customer list; 一覧で見る shows it.
+    assert.equal(env.$('k-list').findAll(n => n.tagName === 'BUTTON').length, 0);
+    env.$('k-all').click();
+    await env.flush();
     const custBtns = env.$('k-list').findAll(n => n.tagName === 'BUTTON');
     assert.equal(custBtns.length, 2);
 
@@ -1500,8 +1504,11 @@ test('admin.html new booking: slot sheet first, then 「カルテから探す」
   assert.deepEqual(choices.map(b => b.childNodes[0].textContent), ['カルテから探す', '新規のお客様']);
   assert.equal(body.findAll(n => n.tagName === 'INPUT' && n.placeholder === '山田 太郎').length, 0);
 
-  // カルテから探す: the karte list shows at once; tapping a row fills the customer and shows the rest.
+  // カルテから探す: no names until 一覧で見る (or typing); tapping a row fills the customer and shows the rest.
   choices[0].click();
+  await env.flush();
+  assert.equal(body.findAll(n => n.classList.contains('cust-row')).length, 0);
+  body.findAll(n => n.tagName === 'BUTTON' && n.textContent === '一覧で見る')[0].click();
   await env.flush();
   const rows = body.findAll(n => n.classList.contains('cust-row'));
   assert.equal(rows.length, 1);

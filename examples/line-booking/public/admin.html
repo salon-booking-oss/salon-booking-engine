@@ -144,7 +144,10 @@
   .cust-choice small { font-size: .76rem; font-weight: 400; color: #666; }
   .cust-step-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
   .cust-back { padding: 4px 10px; font-size: .82rem; }
-  .cust-search { width: 100%; font-size: 16px; margin-bottom: 6px; }
+  .cust-search { width: 100%; font-size: 16px; }
+  .cust-list[hidden], .cust-more[hidden] { display: none; }
+  .cust-list { margin-top: 6px; }
+  .cust-more { display: block; width: 100%; margin-top: 6px; }
   .cust-list { display: flex; flex-direction: column; max-height: 52vh; overflow-y: auto; border: 1px solid #e2e2dd; border-radius: 8px; background: #fafaf8; }
   .cust-list > .note, .cust-list > .error { padding: 8px 10px; margin: 0; }
   .cust-row { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; padding: 10px 12px; text-align: left; border: 0; border-bottom: 1px solid #ecece7; border-radius: 0; background: transparent; }
@@ -467,8 +470,9 @@
           <button id="k-new" type="button" class="btn-primary">新しいお客様を登録</button>
         </div>
         <div class="karte-search-row">
-          <input id="k-q" type="search" aria-label="お名前か電話番号で探す" placeholder="お名前か電話番号（空欄で全員）">
+          <input id="k-q" type="search" aria-label="お名前か電話番号で探す" placeholder="お名前か電話番号">
           <button id="k-search" type="button">探す</button>
+          <button id="k-all" type="button">一覧で見る</button>
         </div>
         <div id="k-list"></div>
         <button id="k-more" type="button" class="k-list-more" hidden>もっと見る</button>
@@ -590,7 +594,7 @@
 
   let fallbackToken = '';
   const K_PAGE_SIZE = 20;
-  const karteState = { query: '', offset: 0, items: [], loadedOnce: false };
+  const karteState = { query: '', offset: 0, items: [], loadedOnce: false, listShown: false };
   let currentCustomer = null;
   let settingsLoadSeq = 0;
 
@@ -703,7 +707,7 @@
     } else if (next === 'karte' && state.loggedIn && karteOn && (prev !== 'karte' || !karteState.loadedOnce)) {
       // Read again each time the karte is opened: bookings made or cancelled meanwhile change the list and the open karte.
       karteState.loadedOnce = true;
-      searchCustomers({ reset: true }).catch(() => {});
+      refreshCustomerList().catch(() => {});
       if (currentCustomer && !$('k-detail').hidden) openCustomer(currentCustomer.id, { switchSection: false, scroll: false }).catch(() => {});
     }
   }
@@ -754,6 +758,9 @@
     $('settingsInlineBody').textContent = '';
     AdminLayout.clearActiveSection();
     karteState.loadedOnce = false;
+    karteState.listShown = false;
+    if ($('k-list')) $('k-list').textContent = '';
+    if ($('k-more')) $('k-more').hidden = true;
     karteState.items = [];
     karteState.offset = 0;
     currentCustomer = null;
@@ -966,7 +973,7 @@
 
     if (state.features.karte && !karteState.loadedOnce) {
       karteState.loadedOnce = true;
-      searchCustomers({ reset: true }).catch(() => {});
+      refreshCustomerList().catch(() => {});
     }
 
     const targetId = openTargetId || state.focusedId;
@@ -2561,46 +2568,67 @@
       }
       if (custMode === 'search') {
         custBox.append(backRow('カルテから探す', () => { custMode = 'choose'; renderCustomerStep(); }));
-        const qIn = document.createElement('input'); qIn.type = 'search'; qIn.placeholder = '名前または電話番号で絞り込み';
+        // Same as the karte tab: no names on screen until 探す (typing) or 一覧で見る; 20 at a time.
+        const qRow = el('div', 'karte-pick-row');
+        const qIn = document.createElement('input'); qIn.type = 'search'; qIn.placeholder = '名前または電話番号';
         qIn.className = 'cust-search';
+        const allBtn = el('button', null, '一覧で見る'); allBtn.type = 'button';
+        qRow.append(qIn, allBtn);
         const list = el('div', 'cust-list');
-        custBox.append(qIn, list);
-        let seq = 0, debounce = null;
-        const load = async () => {
+        list.hidden = true;
+        const moreBtn = el('button', 'cust-more', 'もっと見る'); moreBtn.type = 'button';
+        moreBtn.hidden = true;
+        custBox.append(qRow, list, moreBtn);
+        const PAGE = 20;
+        let seq = 0, debounce = null, offset = 0, query = '';
+        const addRow = c => {
+          const b = el('button', 'cust-row'); b.type = 'button';
+          b.append(el('span', 'cust-row-name', `${c.name} 様`));
+          b.append(el('span', 'cust-row-sub', `${fmtPhone(c.phone)}・予約${c.visits}件${c.line ? '・LINE' : ''}`));
+          b.onclick = () => {
+            nameInput.value = c.name || '';
+            phoneInput.value = c.phone || '';
+            emailInput.value = c.email || '';
+            selectedCustomerId = c.id || null;
+            custMode = 'picked';
+            renderCustomerStep();
+          };
+          list.append(b);
+        };
+        const load = async ({ reset = true } = {}) => {
           const my = ++seq;
-          list.textContent = '';
-          list.append(el('p', 'note', '読み込み中…'));
+          if (reset) { offset = 0; list.textContent = ''; }
+          list.hidden = false;
+          moreBtn.hidden = true;
+          const loading = el('p', 'note', '読み込み中…');
+          list.append(loading);
           try {
-            const found = await api('/api/admin/customers?q=' + encodeURIComponent(qIn.value) + '&limit=50');
+            const found = await api(`/api/admin/customers?q=${encodeURIComponent(query)}&limit=${PAGE + 1}&offset=${offset}`);
             if (my !== seq) return;
-            list.textContent = '';
-            if (!found.length) {
-              list.append(el('p', 'note', qIn.value.trim() ? '見つかりません。新規のお客様なら「← 選び直す」から入力してください。' : 'カルテにお客様がいません。'));
+            loading.remove();
+            const page = found.slice(0, PAGE);
+            if (reset && !page.length) {
+              list.append(el('p', 'note', query ? '見つかりません。新規のお客様なら「← 選び直す」から入力してください。' : 'カルテにお客様がいません。'));
               return;
             }
-            for (const c of found) {
-              const b = el('button', 'cust-row'); b.type = 'button';
-              b.append(el('span', 'cust-row-name', `${c.name} 様`));
-              b.append(el('span', 'cust-row-sub', `${fmtPhone(c.phone)}・予約${c.visits}件${c.line ? '・LINE' : ''}`));
-              b.onclick = () => {
-                nameInput.value = c.name || '';
-                phoneInput.value = c.phone || '';
-                emailInput.value = c.email || '';
-                selectedCustomerId = c.id || null;
-                custMode = 'picked';
-                renderCustomerStep();
-              };
-              list.append(b);
-            }
-            if (found.length >= 50) list.append(el('p', 'note', '最近のお客様50人まで表示しています。名前や電話番号で絞り込めます。'));
+            page.forEach(addRow);
+            offset += page.length;
+            moreBtn.hidden = found.length <= PAGE;
           } catch (err) {
             if (my !== seq) return;
-            list.textContent = '';
+            loading.remove();
             list.append(el('p', 'error', err.message));
           }
         };
-        qIn.addEventListener('input', () => { clearTimeout(debounce); debounce = setTimeout(load, 250); });
-        load();
+        const hideList = () => { ++seq; list.textContent = ''; list.hidden = true; moreBtn.hidden = true; };
+        qIn.addEventListener('input', () => {
+          clearTimeout(debounce);
+          query = qIn.value.trim();
+          if (!query) { hideList(); return; }
+          debounce = setTimeout(() => load({ reset: true }), 300);
+        });
+        allBtn.onclick = () => { clearTimeout(debounce); qIn.value = ''; query = ''; load({ reset: true }); };
+        moreBtn.onclick = () => load({ reset: false });
         return;
       }
       if (custMode === 'picked') {
@@ -2811,7 +2839,15 @@
     $('k-more').hidden = !hasMore;
   }
 
+  // The karte opens without a customer list (names stay off the screen); 探す or 一覧で見る shows one,
+  // and only a list that is already shown is read again after changes.
+  function refreshCustomerList() {
+    if (!karteState.listShown) return Promise.resolve();
+    return searchCustomers({ reset: true });
+  }
+
   async function searchCustomers({ reset = true } = {}) {
+    karteState.listShown = true;
     if (reset) {
       karteState.query = $('k-q').value;
       karteState.offset = 0;
@@ -2997,7 +3033,7 @@
                 if (out.code === 'revision_conflict') await openCustomer(currentCustomer.id, { scroll: false });
                 return;
               }
-              await searchCustomers({ reset: true });
+              await refreshCustomerList();
               await openCustomer(currentCustomer.id, { scroll: false });
               $('k-msg').textContent = '統合候補を無視しました。';
             } catch (err) {
@@ -3090,7 +3126,7 @@
             return;
           }
           closeModal();
-          await searchCustomers({ reset: true });
+          await refreshCustomerList();
           await openCustomer(out.customer.id);
           $('k-msg').textContent = '新しいお客様を登録しました。';
         } catch (err) {
@@ -3176,7 +3212,7 @@
               return;
             }
             closeModal();
-            await searchCustomers({ reset: true });
+            await refreshCustomerList();
             await openCustomer(target.id);
             await loadCalendar();
             $('k-msg').textContent = 'カルテを統合しました。';
@@ -3322,7 +3358,7 @@
             doneBtn.onclick = closeModal;
             actions.append(doneBtn);
             box.append(okEl, actions);
-            await searchCustomers({ reset: true }).catch(() => {});
+            await refreshCustomerList().catch(() => {});
             await loadCalendar().catch(() => {});
           }
         });
@@ -3336,6 +3372,9 @@
   $('k-new').onclick = openNewCustomerModal;
   $('k-search').onclick = () => searchCustomers({ reset: true }).catch(e => { $('error').textContent = e.message; });
   $('k-more').onclick = () => searchCustomers({ reset: false }).catch(e => { $('error').textContent = e.message; });
+  // 「一覧で見る」: all customers, 20 at a time (もっと見る for the next 20).
+  if ($('k-all')) $('k-all').onclick = () => { $('k-q').value = ''; searchCustomers({ reset: true }).catch(e => { $('error').textContent = e.message; }); };
+  $('k-q').addEventListener('keydown', ev => { if (ev.key === 'Enter') searchCustomers({ reset: true }).catch(e => { $('error').textContent = e.message; }); });
   $('k-add-booking').onclick = () => {
     if (!currentCustomer) return;
     if (isWideViewport()) setActiveSection('calendar');
@@ -5175,7 +5214,7 @@
                     okEl.style.whiteSpace = 'pre-line';
                     resultArea.append(okEl);
                     await loadCalendar().catch(() => {});
-                    if (state.features.karte) await searchCustomers({ reset: true }).catch(() => {});
+                    if (state.features.karte) await refreshCustomerList().catch(() => {});
                   }
                 });
               } catch (err) {
