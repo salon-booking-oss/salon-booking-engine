@@ -1300,7 +1300,7 @@
         if (ev.target.closest('.ev')) return;
         const rect = col.getBoundingClientRect();
         const y = Math.max(0, ev.clientY - rect.top);
-        const step = state.slotMinutes || 10;
+        const step = AdminLayout.tapStepMinutes(state.slotMinutes || 10);
         const clickedMin = AdminLayout.yToMinutes({ y, startMin, endMin, pxPerMin, step });
         openCreateModal({ date: d, time: toTime(clickedMin) });
       });
