@@ -284,7 +284,7 @@ test('server: homepage, LINE webhook signature, カルテ API', async t => {
 
   const admin = { Authorization: 'Bearer ' + env.ADMIN_TOKEN, 'Content-Type': 'application/json' };
   await fetch(base + '/api/reservations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId: 'web-req-100001', menuIds: ['cut'], date: '2026-12-01', time: '10:30', customer: { name: '鈴木', phone: '09012345678' } }) });
-  assert.deepEqual(await (await fetch(base + '/api/admin/features', { headers: admin })).json(), { homepage: true, aiReception: true, karte: true, aiReceptionRunning: true });
+  assert.deepEqual(await (await fetch(base + '/api/admin/features', { headers: admin })).json(), { homepage: true, aiReception: true, karte: true, aiReceptionRunning: true, lineMessage: true });
   const found = await (await fetch(base + '/api/admin/customers?q=' + encodeURIComponent('鈴木'), { headers: admin })).json();
   assert.equal(found.length, 1);
   assert.equal((await fetch(base + '/api/admin/customers', {})).status, 401);
