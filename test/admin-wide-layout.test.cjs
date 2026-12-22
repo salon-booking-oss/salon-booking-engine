@@ -1439,3 +1439,28 @@ test('admin.html phone calendar toolbar: one row of ‹ 今日 › and 日/週/�
   // Wide screens keep the buttons and the note (no min-width rule hides them).
   assert.doesNotMatch(html.replace(m[0], ''), /#addBtn[^{]*\{ display: none/);
 });
+
+test('AdminLayout.tapStepMinutes: tapping an empty slot snaps to 30 minutes when the slot length divides 30', () => {
+  assert.equal(AdminLayout.tapStepMinutes(10), 30);
+  assert.equal(AdminLayout.tapStepMinutes(15), 30);
+  assert.equal(AdminLayout.tapStepMinutes(30), 30);
+  assert.equal(AdminLayout.tapStepMinutes(20), 20);
+  assert.equal(AdminLayout.tapStepMinutes(60), 60);
+  assert.equal(AdminLayout.tapStepMinutes(undefined), 30);
+});
+
+test('AdminLayout.yToMinutes: a tap in the lower part of the 16:30 row opens 16:30, not 16:40/16:50', () => {
+  const step = AdminLayout.tapStepMinutes(10);
+  // 9:00 start, 1 px/min: y = 450 -> 16:30, y = 479 -> 16:59 -> still 16:30
+  assert.equal(AdminTime.toTime(AdminLayout.yToMinutes({ y: 450, startMin: 540, endMin: 1200, pxPerMin: 1, step })), '16:30');
+  assert.equal(AdminTime.toTime(AdminLayout.yToMinutes({ y: 459, startMin: 540, endMin: 1200, pxPerMin: 1, step })), '16:30');
+  assert.equal(AdminTime.toTime(AdminLayout.yToMinutes({ y: 479, startMin: 540, endMin: 1200, pxPerMin: 1, step })), '16:30');
+  assert.equal(AdminTime.toTime(AdminLayout.yToMinutes({ y: 480, startMin: 540, endMin: 1200, pxPerMin: 1, step })), '17:00');
+});
+
+test('AdminLayout.yToMinutes: snaps on the clock even when the calendar starts off the grid (9:45 start)', () => {
+  // 9:45 start: grid lines are at 10:00, 10:30, ... ; a tap at 10:40 opens 10:30
+  assert.equal(AdminTime.toTime(AdminLayout.yToMinutes({ y: 55, startMin: 585, endMin: 1200, pxPerMin: 1, step: 30 })), '10:30');
+  // a tap above the first line (9:50) opens the first full slot 10:00, never 9:30 (before the calendar start)
+  assert.equal(AdminTime.toTime(AdminLayout.yToMinutes({ y: 5, startMin: 585, endMin: 1200, pxPerMin: 1, step: 30 })), '10:00');
+});
