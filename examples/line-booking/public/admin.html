@@ -69,6 +69,13 @@
   .ev.ev-compact .ev-tag-mini { display: inline-block; padding: 0 3px; margin-right: 3px; border-radius: 3px; background: #d97706; color: #fff; font-size: .64rem; line-height: 1.25; font-weight: 700; vertical-align: baseline; }
   .modal-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.45); display: flex; align-items: flex-end; justify-content: center; padding: 0; }
   .modal-backdrop[hidden] { display: none !important; }
+  .slot-sheet { position: fixed; left: 8px; right: 8px; bottom: 8px; z-index: 45; max-width: 520px; margin: 0 auto; padding: 14px 14px 16px; border: 1px solid #ddd; border-radius: 14px; background: #fff; box-shadow: 0 6px 28px rgba(0,0,0,.22); }
+  .slot-sheet[hidden] { display: none !important; }
+  .slot-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+  .slot-sheet-head strong { font-size: 1.12rem; }
+  .slot-sheet-head button { min-width: 44px; min-height: 40px; font-size: 1.1rem; }
+  .slot-sheet-btn { display: block; width: 100%; min-height: 48px; margin-top: 8px; font-size: 1.02rem; font-weight: 700; }
+  .cal-tap-mark { position: absolute; left: 1px; right: 1px; z-index: 3; border: 2px solid #2f5d4a; border-radius: 6px; background: rgba(47,93,74,.16); pointer-events: none; }
   .modal-panel { width: 100%; max-width: 560px; max-height: 90vh; overflow: auto; background: #fff; border-radius: 14px 14px 0 0; padding: 16px; box-shadow: 0 8px 32px rgba(0,0,0,.22); }
   @media (min-width: 640px) {
     .modal-backdrop { align-items: center; padding: 16px; }
@@ -95,6 +102,22 @@
   .time-range-sep { height: 40px; display: flex; align-items: center; justify-content: center; font-weight: 600; color: #555; padding: 0 1px; }
   .time-reset-row { display: flex; justify-content: flex-end; margin-top: 6px; }
   .time-reset-row[hidden] { display: none; }
+  .time-range-row.tw-row { align-items: start; }
+  .time-range-row.tw-row .time-range-sep { margin-top: calc(.88rem * 1.3 + 4px); }
+  .tw-field { display: block; width: 100%; height: 44px; padding: 0 8px; font-size: 1.15rem; font-weight: 700; letter-spacing: .04em; text-align: center; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); }
+  .tw-field.tw-open { border-color: #222; box-shadow: 0 0 0 1px #222 inset; }
+  .tw-panel { position: relative; display: flex; justify-content: center; align-items: stretch; height: 200px; margin-top: 6px; border: 1px solid var(--line); border-radius: 10px; background: #fafaf8; overflow: hidden; }
+  .tw-panel[hidden] { display: none; }
+  .tw-band { position: absolute; left: 6px; right: 6px; top: 80px; height: 40px; border-radius: 8px; background: #e9e9e4; pointer-events: none; }
+  .tw-col { position: relative; flex: 1 1 0; max-width: 72px; height: 200px; overflow-y: scroll; scroll-snap-type: y mandatory; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; scrollbar-width: none; touch-action: pan-y; }
+  .tw-col::-webkit-scrollbar { display: none; }
+  .tw-pad { height: 80px; }
+  .tw-item { height: 40px; line-height: 40px; text-align: center; font-size: 1.1rem; color: #999; scroll-snap-align: start; user-select: none; -webkit-user-select: none; }
+  .tw-item.tw-on { color: #111; font-weight: 700; }
+  .tw-sep { position: relative; align-self: center; font-weight: 700; color: #333; padding: 0 2px; }
+  .tw-done-row { display: flex; justify-content: flex-end; margin-top: 6px; }
+  .tw-done-row[hidden] { display: none; }
+  .tw-done { padding: 6px 16px; font-weight: 700; }
   .btn-time-reset { padding: 4px 10px; font-size: .78rem; color: #444; background: #f5f5f2; border-color: #d6d6d0; }
   .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .menu-pick { border: 1px solid #e2e2dd; border-radius: 8px; padding: 8px; max-height: 220px; overflow: auto; background: #fafaf8; }
@@ -114,6 +137,22 @@
   .karte-pick-row { display: flex; gap: 6px; }
   .karte-pick-row input { flex: 1; min-width: 0; font-size: 16px; }
   .karte-results { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .cust-step { margin-bottom: 10px; }
+  .cust-q { margin: 4px 0 8px; font-weight: 700; }
+  .cust-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .cust-choice { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 88px; padding: 10px 6px; font-size: 1.02rem; font-weight: 700; border: 1px solid #222; border-radius: 10px; background: #fff; color: #111; }
+  .cust-choice small { font-size: .76rem; font-weight: 400; color: #666; }
+  .cust-step-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .cust-back { padding: 4px 10px; font-size: .82rem; }
+  .cust-search { width: 100%; font-size: 16px; margin-bottom: 6px; }
+  .cust-list { display: flex; flex-direction: column; max-height: 52vh; overflow-y: auto; border: 1px solid #e2e2dd; border-radius: 8px; background: #fafaf8; }
+  .cust-list > .note, .cust-list > .error { padding: 8px 10px; margin: 0; }
+  .cust-row { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; padding: 10px 12px; text-align: left; border: 0; border-bottom: 1px solid #ecece7; border-radius: 0; background: transparent; }
+  .cust-row:last-child { border-bottom: 0; }
+  .cust-row-name { font-weight: 700; font-size: .98rem; }
+  .cust-row-sub { font-size: .8rem; color: #666; }
+  .cust-picked { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px solid #222; border-radius: 10px; background: #fff; }
+  .cust-rest[hidden] { display: none; }
   .status-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: .78rem; font-weight: 700; }
   .status-pill.confirmed { background: #e3f5ea; color: #123f24; }
   .status-pill.pending { background: #fff2d6; color: #8a4b00; }
@@ -500,6 +539,14 @@
 </main>
 <p id="toast" class="toast" role="status" hidden></p>
 
+<div id="slotSheet" class="slot-sheet" role="dialog" aria-labelledby="slotSheetTitle" hidden>
+  <div class="slot-sheet-head">
+    <strong id="slotSheetTitle"></strong>
+    <button id="slotSheetClose" type="button" aria-label="閉じる">×</button>
+  </div>
+  <button id="slotSheetRes" type="button" class="btn-primary slot-sheet-btn">予約を登録</button>
+  <button id="slotSheetBlk" type="button" class="slot-sheet-btn">個人予定を登録</button>
+</div>
 <div id="modalBackdrop" class="modal-backdrop" hidden>
   <div id="modalPanel" class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <div class="modal-head">
@@ -1197,6 +1244,7 @@
   }
 
   function renderCalendar(dates, { autoScroll = false, preserveScrollMin = null, preserveScrollOverFocus = false } = {}) {
+    hideSlotSheet();
     const startMin = toMin(state.calStart);
     const endMin = toMin(state.calEnd);
     const today = salonToday();
@@ -1318,7 +1366,8 @@
         const y = Math.max(0, ev.clientY - rect.top);
         const step = AdminLayout.tapStepMinutes(state.slotMinutes || 10);
         const clickedMin = AdminLayout.yToMinutes({ y, startMin, endMin, pxPerMin, step });
-        openCreateModal({ date: d, time: toTime(clickedMin) });
+        // Do not jump straight into the form: mark the tapped slot and ask 予約 or 個人予定 first.
+        showSlotSheet({ col, date: d, time: toTime(clickedMin), top: (clickedMin - startMin) * pxPerMin, height: step * pxPerMin });
       });
 
       // Active reservations & blocks only (cancelled/rejected are never shown on the calendar)
@@ -1407,6 +1456,7 @@
 
   // ---- Modal helpers ----
   function openModal(title, builder) {
+    hideSlotSheet();
     $('modalTitle').textContent = title;
     const body = $('modalBody');
     body.textContent = '';
@@ -1482,7 +1532,142 @@
       hourSel.addEventListener('change', () => onChange(getValue()));
       minSel.addEventListener('change', () => onChange(getValue()));
     }
-    return { el: wrap, getValue, setValue };
+    if (!useDrumWheel()) return { el: wrap, getValue, setValue };
+
+    // Touch devices: one field "17:00"; tap it to turn hour | minute together on a drum wheel.
+    // The two <select>s stay the source of truth (hidden), so the rest of the form is unchanged.
+    const drum = attachDrumWheel(hourSel, minSel, wrap, {
+      ariaPrefix,
+      onPick: (h, m) => {
+        const prev = getValue();
+        setValue(AdminTime.joinTime(h, m));
+        drum.render();
+        if (getValue() !== AdminTime.joinTime(h, m)) drum.sync(true);
+        if (onChange && getValue() !== prev) onChange(getValue());
+      }
+    });
+    return {
+      el: drum.el,
+      getValue,
+      setValue: hhmm => { setValue(hhmm); drum.render(); if (drum.isOpen()) drum.sync(false); }
+    };
+  }
+
+  // Drum wheel for picking a time on phones / iPad (owner request: hour and minute on one wheel).
+  // `?timewheel=1` forces it (tests on PC), `?timewheel=0` turns it off.
+  const DRUM_ITEM_PX = 40;
+  const openDrums = new Set();
+  function useDrumWheel() {
+    const href = String((typeof location !== 'undefined' && location.href) || '');
+    if (/[?&#]timewheel=0/.test(href)) return false;
+    if (/[?&#]timewheel=1/.test(href)) return true;
+    const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    const touchPts = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
+    return !!(coarse || touchPts);
+  }
+
+  function attachDrumWheel(hourSel, minSel, selectsEl, { ariaPrefix = '', onPick } = {}) {
+    const box = el('div', 'tw');
+    const field = el('button', 'tw-field');
+    field.type = 'button';
+    field.setAttribute('aria-expanded', 'false');
+    if (ariaPrefix) field.setAttribute('aria-label', ariaPrefix);
+    const panel = el('div', 'tw-panel');
+    panel.hidden = true;
+    const band = el('div', 'tw-band'); band.setAttribute('aria-hidden', 'true');
+    const colH = el('div', 'tw-col'); colH.dataset.part = 'h';
+    const sep = el('div', 'tw-sep', ':'); sep.setAttribute('aria-hidden', 'true');
+    const colM = el('div', 'tw-col'); colM.dataset.part = 'm';
+    panel.append(band, colH, sep, colM);
+    const doneRow = el('div', 'tw-done-row');
+    const doneBtn = el('button', 'tw-done', '決定'); doneBtn.type = 'button';
+    doneRow.append(doneBtn);
+    selectsEl.hidden = true;
+    box.append(field, panel, doneRow, selectsEl);
+    doneRow.hidden = true;
+
+    let open = false, touched = false, timer = null;
+    const items = col => [...col.querySelectorAll('.tw-item')];
+    const fill = (col, sel) => {
+      col.textContent = '';
+      col.append(el('div', 'tw-pad'));
+      for (const o of [...sel.options]) {
+        const d = el('div', 'tw-item', o.text);
+        d.dataset.v = o.value;
+        col.append(d);
+      }
+      col.append(el('div', 'tw-pad'));
+    };
+    const idx = col => {
+      const n = items(col).length;
+      return Math.max(0, Math.min(n - 1, Math.round(col.scrollTop / DRUM_ITEM_PX)));
+    };
+    const valAt = col => Number((items(col)[idx(col)] || {}).dataset?.v);
+    const mark = () => {
+      for (const col of [colH, colM]) {
+        const i = idx(col);
+        items(col).forEach((d, j) => d.classList.toggle('tw-on', i === j));
+      }
+    };
+    const scrollToVal = (col, v, smooth) => {
+      const i = items(col).findIndex(d => d.dataset.v === String(v));
+      if (i < 0) return;
+      if (smooth && typeof col.scrollTo === 'function') col.scrollTo({ top: i * DRUM_ITEM_PX, behavior: 'smooth' });
+      else col.scrollTop = i * DRUM_ITEM_PX;
+      mark();
+    };
+    const render = () => { field.textContent = `${AdminTime.pad2(Number(hourSel.value))}:${AdminTime.pad2(Number(minSel.value))}`; };
+    const sync = smooth => {
+      if (!smooth) { fill(colH, hourSel); fill(colM, minSel); }
+      scrollToVal(colH, hourSel.value, smooth);
+      scrollToVal(colM, minSel.value, smooth);
+      if (!smooth && typeof requestAnimationFrame === 'function') {
+        // The panel has just been shown: scroll again once it has a height.
+        requestAnimationFrame(() => { if (!touched) { scrollToVal(colH, hourSel.value, false); scrollToVal(colM, minSel.value, false); } });
+      }
+    };
+    const settle = () => {
+      if (!open) return;
+      mark();
+      if (!touched) return;
+      const h = valAt(colH), m = valAt(colM);
+      if (!Number.isFinite(h) || !Number.isFinite(m)) return;
+      if (onPick) onPick(h, m);
+    };
+    function show() {
+      for (const w of [...openDrums]) if (w !== api) w.close();
+      openDrums.add(api);
+      open = true; touched = false;
+      panel.hidden = false; doneRow.hidden = false;
+      field.setAttribute('aria-expanded', 'true');
+      field.classList.add('tw-open');
+      sync(false);
+    }
+    function close() {
+      if (open && touched) { clearTimeout(timer); settle(); }
+      open = false;
+      panel.hidden = true; doneRow.hidden = true;
+      field.setAttribute('aria-expanded', 'false');
+      field.classList.remove('tw-open');
+      openDrums.delete(api);
+    }
+    field.addEventListener('click', () => (open ? close() : show()));
+    doneBtn.addEventListener('click', () => close());
+    for (const col of [colH, colM]) {
+      for (const t of ['pointerdown', 'touchstart', 'wheel']) col.addEventListener(t, () => { touched = true; }, { passive: true });
+      col.addEventListener('scroll', () => { mark(); clearTimeout(timer); timer = setTimeout(settle, 140); }, { passive: true });
+      col.addEventListener('click', e => {
+        const d = e.target && e.target.closest ? e.target.closest('.tw-item') : null;
+        if (!d) return;
+        touched = true;
+        scrollToVal(col, d.dataset.v, true);
+        clearTimeout(timer);
+        timer = setTimeout(settle, 400);
+      });
+    }
+    const api = { close, isOpen: () => open };
+    render();
+    return { el: box, render, sync, isOpen: () => open, close };
   }
 
   function createTimeRangeRow({ startTime, endTime, showReset = false, onStartChange, onEndChange, onReset } = {}) {
@@ -1500,6 +1685,7 @@
     endCol.append(el('label', null, '終了時刻'), endWheel.el);
 
     row.append(startCol, sep, endCol);
+    if (useDrumWheel()) row.classList.add('tw-row');
     block.append(row);
 
     let resetRow = null;
@@ -2186,11 +2372,48 @@
   }
 
   // ---- Create Modal (Customer Reservation or Personal Block) ----
-  function openCreateModal({ date, time, customer = null } = {}) {
+  // ---- Empty-slot tap: bottom sheet 「12月25日（金）13:30 から」 + 予約を登録 / 個人予定を登録 ----
+  let slotSheetTarget = null;
+  let slotTapMark = null;
+  function hideSlotSheet() {
+    $('slotSheet').hidden = true;
+    slotSheetTarget = null;
+    if (slotTapMark && slotTapMark.remove) slotTapMark.remove();
+    slotTapMark = null;
+  }
+  function slotSheetLabel(date, time) {
+    const [y, m, dd] = String(date).split('-').map(Number);
+    const wd = WD[new Date(y, m - 1, dd).getDay()];
+    return `${m}月${dd}日（${wd}）${time} から`;
+  }
+  function showSlotSheet({ col, date, time, top, height }) {
+    hideSlotSheet();
+    slotSheetTarget = { date, time };
+    if (col) {
+      slotTapMark = el('div', 'cal-tap-mark');
+      slotTapMark.style.top = Math.max(0, top) + 'px';
+      slotTapMark.style.height = Math.max(12, height - 2) + 'px';
+      col.append(slotTapMark);
+    }
+    $('slotSheetTitle').textContent = slotSheetLabel(date, time);
+    $('slotSheet').hidden = false;
+  }
+  $('slotSheetClose').onclick = hideSlotSheet;
+  $('slotSheetRes').onclick = () => {
+    const t = slotSheetTarget; hideSlotSheet();
+    if (t) openCreateModal({ date: t.date, time: t.time, mode: 'reservation' });
+  };
+  $('slotSheetBlk').onclick = () => {
+    const t = slotSheetTarget; hideSlotSheet();
+    if (t) openCreateModal({ date: t.date, time: t.time, mode: 'block' });
+  };
+
+  function openCreateModal({ date, time, customer = null, mode: initialMode = 'reservation' } = {}) {
+    hideSlotSheet();
     const initDate = date || state.anchorDate || salonToday();
     const info = state.days[initDate];
     const initTime = time || (info && !info.closed && info.open ? info.open : '10:00');
-    let mode = 'reservation';
+    let mode = initialMode === 'block' ? 'block' : 'reservation';
 
     openModal('新しい予約・個人予定を登録', body => {
       const tabs = el('div', 'tabs');
@@ -2288,63 +2511,129 @@
       }
     });
 
-    // Karte customer lookup when karte feature is enabled
-    if (state.features.karte) {
-      const kp = el('div', 'karte-pick');
-      kp.append(el('label', null, 'カルテからお客様を探す（任意）'));
-      const row = el('div', 'karte-pick-row');
-      const qIn = document.createElement('input'); qIn.type = 'search'; qIn.placeholder = '名前または電話番号';
-      const qBtn = el('button', null, '探す'); qBtn.type = 'button';
-      const resBox = el('div', 'karte-results');
-      qBtn.onclick = async () => {
-        resBox.textContent = '';
-        try {
-          const list = await api('/api/admin/customers?q=' + encodeURIComponent(qIn.value));
-          if (!list.length) { resBox.append(el('span', 'note', '見つかりません。')); return; }
-          for (const c of list.slice(0, 10)) {
-            const b = el('button', null, `${c.name} 様（${c.phone}）`);
-            b.type = 'button';
-            b.onclick = async () => {
-              nameInput.value = c.name || '';
-              phoneInput.value = c.phone || '';
-              selectedCustomerId = c.id || null;
-              try {
-                const detail = await api('/api/admin/customers/' + encodeURIComponent(c.id));
-                if (detail && detail.email) emailInput.value = detail.email;
-              } catch (_) {}
-            };
-            resBox.append(b);
-          }
-        } catch (err) {
-          resBox.append(el('span', 'error', err.message));
-        }
-      };
-      row.append(qIn, qBtn);
-      kp.append(row, resBox);
-      container.append(kp);
-    }
-
     const rDate = el('div', 'form-row'); rDate.append(el('label', null, '日付'), dateInput);
     const rName = el('div', 'form-row'); rName.append(el('label', null, 'お名前（必須）'), nameInput);
     const rPhone = el('div', 'form-row'); rPhone.append(el('label', null, '電話番号（必須）'), phoneInput);
     const rEmail = el('div', 'form-row'); rEmail.append(el('label', null, 'メールアドレス（任意）'), emailInput);
     const rMenu = el('div', 'form-row'); rMenu.append(el('label', null, 'メニュー（必須）'), picker.box);
     const rNote = el('div', 'form-row'); rNote.append(el('label', null, 'ご要望（任意）'), noteInput);
-    container.append(rDate, timeRange.el, rName, rPhone, rEmail);
+
+    // Who is the booking for? With the karte on, the form first asks only this:
+    // 「カルテから探す」 (list of karte customers, tap one) or 「新規のお客様」 (name / phone / email).
+    // Date, time and menu appear once the customer is decided.
+    const karteOn = !!state.features.karte;
+    let custMode = initialCustomer ? 'picked' : (karteOn ? 'choose' : 'new');
+    const custBox = el('div', 'cust-step');
+    const restBox = el('div', 'cust-rest');
+    container.append(custBox, restBox);
+
+    function backRow(label, onBack) {
+      const head = el('div', 'cust-step-head');
+      head.append(el('strong', null, label));
+      const back = el('button', 'cust-back', '← 選び直す'); back.type = 'button';
+      back.onclick = onBack;
+      head.append(back);
+      return head;
+    }
+
+    function renderCustomerStep() {
+      custBox.textContent = '';
+      restBox.hidden = !(custMode === 'new' || custMode === 'picked');
+      if (custMode === 'choose') {
+        custBox.append(el('p', 'cust-q', 'どちらのお客様ですか？'));
+        const choices = el('div', 'cust-choices');
+        const kBtn = el('button', 'cust-choice', 'カルテから探す'); kBtn.type = 'button';
+        kBtn.append(el('small', null, '来店したことがある方'));
+        const nBtn = el('button', 'cust-choice', '新規のお客様'); nBtn.type = 'button';
+        nBtn.append(el('small', null, '名前・電話番号を入力'));
+        kBtn.onclick = () => { custMode = 'search'; renderCustomerStep(); };
+        nBtn.onclick = () => {
+          custMode = 'new';
+          selectedCustomerId = null;
+          nameInput.value = ''; phoneInput.value = ''; emailInput.value = '';
+          renderCustomerStep();
+        };
+        choices.append(kBtn, nBtn);
+        custBox.append(choices);
+        return;
+      }
+      if (custMode === 'search') {
+        custBox.append(backRow('カルテから探す', () => { custMode = 'choose'; renderCustomerStep(); }));
+        const qIn = document.createElement('input'); qIn.type = 'search'; qIn.placeholder = '名前または電話番号で絞り込み';
+        qIn.className = 'cust-search';
+        const list = el('div', 'cust-list');
+        custBox.append(qIn, list);
+        let seq = 0, debounce = null;
+        const load = async () => {
+          const my = ++seq;
+          list.textContent = '';
+          list.append(el('p', 'note', '読み込み中…'));
+          try {
+            const found = await api('/api/admin/customers?q=' + encodeURIComponent(qIn.value) + '&limit=50');
+            if (my !== seq) return;
+            list.textContent = '';
+            if (!found.length) {
+              list.append(el('p', 'note', qIn.value.trim() ? '見つかりません。新規のお客様なら「← 選び直す」から入力してください。' : 'カルテにお客様がいません。'));
+              return;
+            }
+            for (const c of found) {
+              const b = el('button', 'cust-row'); b.type = 'button';
+              b.append(el('span', 'cust-row-name', `${c.name} 様`));
+              b.append(el('span', 'cust-row-sub', `${fmtPhone(c.phone)}・予約${c.visits}件${c.line ? '・LINE' : ''}`));
+              b.onclick = () => {
+                nameInput.value = c.name || '';
+                phoneInput.value = c.phone || '';
+                emailInput.value = c.email || '';
+                selectedCustomerId = c.id || null;
+                custMode = 'picked';
+                renderCustomerStep();
+              };
+              list.append(b);
+            }
+            if (found.length >= 50) list.append(el('p', 'note', '最近のお客様50人まで表示しています。名前や電話番号で絞り込めます。'));
+          } catch (err) {
+            if (my !== seq) return;
+            list.textContent = '';
+            list.append(el('p', 'error', err.message));
+          }
+        };
+        qIn.addEventListener('input', () => { clearTimeout(debounce); debounce = setTimeout(load, 250); });
+        load();
+        return;
+      }
+      if (custMode === 'picked') {
+        const card = el('div', 'cust-picked');
+        const info = el('div');
+        info.append(el('div', 'cust-row-name', `${nameInput.value} 様`));
+        const sub = [fmtPhone(phoneInput.value), emailInput.value].filter(Boolean).join('・');
+        if (sub) info.append(el('div', 'cust-row-sub', sub));
+        const change = el('button', 'cust-back', '変更'); change.type = 'button';
+        change.onclick = () => { custMode = karteOn ? 'search' : 'new'; renderCustomerStep(); };
+        card.append(info, change);
+        custBox.append(card);
+        return;
+      }
+      // 'new'
+      if (karteOn) custBox.append(backRow('新規のお客様', () => { custMode = 'choose'; renderCustomerStep(); }));
+      custBox.append(rName, rPhone, rEmail);
+    }
+
+    restBox.append(rDate, timeRange.el);
     if (couponSel) {
       const rCoupon = el('div', 'form-row'); rCoupon.append(el('label', null, 'クーポン（任意）'), couponSel);
-      container.append(rCoupon);
+      restBox.append(rCoupon);
     }
-    container.append(rMenu, rNote);
+    restBox.append(rMenu, rNote);
 
     const feedback = el('div');
-    container.append(feedback);
+    restBox.append(feedback);
 
     const actions = el('div', 'panel-actions');
     const saveBtn = el('button', 'btn-primary', '予約を登録する');
     saveBtn.type = 'button';
     actions.append(saveBtn);
-    container.append(actions);
+    restBox.append(actions);
+    renderCustomerStep();
 
     let pendingReqId = null;
 
