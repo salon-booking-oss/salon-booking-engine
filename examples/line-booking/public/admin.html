@@ -141,6 +141,9 @@
   .k-before-row input { width: auto; flex: 1; min-width: 140px; max-width: 240px; margin-top: 0; }
   #karte .k-check { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
   #karte .k-check input { width: auto; margin: 0; }
+  .k-line-log { margin-top: 8px; }
+  .k-line-log .r { white-space: pre-line; }
+  .k-line-preview { white-space: pre-line; border: 1px solid #e2e2dd; border-radius: 6px; padding: 8px 10px; background: #fafaf8; max-height: 40vh; overflow: auto; }
   .k-visit-card { padding: 10px 0; border-bottom: 1px solid #eee; }
   .k-visit-card:last-child { border-bottom: 0; }
   .k-visit-cancelled { opacity: .62; }
@@ -450,6 +453,14 @@
           <label>アレルギー・好み・気をつけることなど <textarea id="k-profile" rows="3" maxlength="2000"></textarea></label>
           <button id="k-profile-save" type="button">基本メモを保存</button>
           <label class="note k-check"><input id="k-same-day" type="checkbox"> 予約の当日にもリマインドを送る（忘れやすいお客様に）</label>
+
+          <div id="k-line-wrap" hidden>
+            <h4>LINEでメッセージを送る</h4>
+            <p class="note">このお客様のLINEに、お店の公式アカウントから届きます。月の無料メッセージ数を1通使います。</p>
+            <label>メッセージ（1,000文字まで） <textarea id="k-line-text" rows="4" maxlength="1000"></textarea></label>
+            <button id="k-line-send" type="button" class="btn-primary">内容を確認して送る</button>
+            <div id="k-line-log" class="k-line-log"></div>
+          </div>
 
           <h4>今後の予約</h4>
           <div id="k-upcoming"></div>
@@ -772,6 +783,11 @@
       invalid_deletion_target: '削除する対象を選んでください。',
       deletion_state_missing: '削除の処理状態が見つかりませんでした。もう一度お試しください。',
       ai_not_available: '必要な環境変数が設定されていないため、AI受付をONにできません。',
+      invalid_line_message: 'メッセージを入力してください（1,000文字まで）。',
+      line_not_linked: 'このお客様はLINE連携がないため送れません。',
+      line_not_friend: 'このお客様は公式アカウントを友だち追加していない（またはブロック中の）ため、LINEが届きません。',
+      line_push_not_configured: 'LINEの送信設定（チャネルアクセストークン）がないため送れません。',
+      line_send_failed: 'LINEの送信に失敗しました。少し待ってからもう一度お試しください。',
       invalid_config: '設定の値を確認してください。'
     }[code] || ('操作できませんでした（' + (code || 'error') + '）');
   }
@@ -2721,6 +2737,8 @@
     $('k-profile').value = currentCustomer.profileNote || '';
     $('k-same-day').checked = currentCustomer.sameDayReminder === true;
 
+    renderLineMessageBox();
+
     const focusUp = renderVisitList($('k-upcoming'), currentCustomer.upcoming || [], { focusReservationId, isUpcoming: true });
     const focusPast = renderVisitList($('k-past'), currentCustomer.past || [], { focusReservationId, isUpcoming: false });
 
@@ -3068,6 +3086,66 @@
     } catch (e) {
       $('error').textContent = e.message;
     }
+  };
+  // ---- カルテからLINEで個別メッセージ ----
+  let lineMsgDraftFor = null;
+  function renderLineMessageBox() {
+    const wrap = $('k-line-wrap');
+    if (!wrap) return;
+    const on = !!(state.features.lineMessage && currentCustomer && currentCustomer.line);
+    wrap.hidden = !on;
+    if (!on) return;
+    if (lineMsgDraftFor !== currentCustomer.id) { $('k-line-text').value = ''; lineMsgDraftFor = currentCustomer.id; }
+    const logBox = $('k-line-log');
+    logBox.textContent = '';
+    const items = Array.isArray(currentCustomer.lineMessages) ? currentCustomer.lineMessages : [];
+    if (!items.length) return;
+    logBox.append(el('p', 'note', '送ったメッセージ（新しい順）'));
+    for (const msg of items.slice(0, 10)) {
+      let when = String(msg.at || '').slice(0, 16).replace('T', ' ');
+      try { when = new Intl.DateTimeFormat('ja-JP', { timeZone: state.timeZone || 'Asia/Tokyo', year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(msg.at)); } catch (_) {}
+      logBox.append(el('div', 'r', `${when}${msg.ok ? '' : '（送信失敗）'}\n${msg.text}`));
+    }
+  }
+  if ($('k-line-send')) $('k-line-send').onclick = () => {
+    if (!currentCustomer) return;
+    const text = $('k-line-text').value.trim();
+    $('k-msg').textContent = '';
+    if (!text) { $('k-msg').textContent = errorText('invalid_line_message'); return; }
+    const target = currentCustomer;
+    const reqId = rid();
+    openModal('LINEで送る内容の確認', body => {
+      body.append(el('p', null, `${target.name} 様のLINEに、この内容を送ります。送ったあとは取り消せません。`));
+      body.append(el('div', 'k-line-preview', text));
+      const msgEl = el('p', 'note', '');
+      msgEl.setAttribute('role', 'status');
+      const actions = el('div', 'panel-actions');
+      const sendBtn = el('button', 'btn-primary', '送信する'); sendBtn.type = 'button';
+      const backBtn = el('button', null, '戻って直す'); backBtn.type = 'button';
+      backBtn.onclick = closeModal;
+      sendBtn.onclick = async () => {
+        sendBtn.disabled = backBtn.disabled = true;
+        msgEl.textContent = '送信しています…';
+        try {
+          const out = await api(`/api/admin/customers/${encodeURIComponent(target.id)}/line-message`, { text, requestId: reqId });
+          if (!out.ok) {
+            msgEl.textContent = errorText(out.code);
+            backBtn.disabled = false;
+            if (out.code === 'line_send_failed') sendBtn.disabled = false;
+            return;
+          }
+          closeModal();
+          if (currentCustomer && currentCustomer.id === target.id) $('k-line-text').value = '';
+          await openCustomer(target.id, { switchSection: false, scroll: false });
+          $('k-msg').textContent = 'LINEでメッセージを送りました。';
+        } catch (err) {
+          msgEl.textContent = err.message;
+          sendBtn.disabled = backBtn.disabled = false;
+        }
+      };
+      actions.append(sendBtn, backBtn);
+      body.append(msgEl, actions);
+    });
   };
   $('k-profile-save').onclick = async () => {
     if (!currentCustomer) return;
