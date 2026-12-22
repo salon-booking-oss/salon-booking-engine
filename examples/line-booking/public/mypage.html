@@ -21,6 +21,11 @@
   .mypage-danger { color: #b00020; border-color: #e8b4b4; }
   .mypage-danger-solid { background: #b00020; color: #fff; border-color: #b00020; font-weight: 600; }
   .mypage-link-info { margin: 0 0 10px; white-space: pre-line; font-size: 14px; }
+  .mypage-past { list-style: none; margin: 0; padding: 0; }
+  .mypage-past li { padding: 10px 0; border-bottom: 1px solid var(--rule); }
+  .mypage-past li:last-child { border-bottom: 0; }
+  .mypage-past-date { font-weight: 700; font-size: 15px; margin: 0 0 2px; }
+  .mypage-past-menus { margin: 0; font-size: 14px; color: #444; }
 </style>
 </head>
 <body class="booking">
@@ -34,6 +39,11 @@
     <h2>ご予約一覧</h2>
     <p id="statusMsg" class="hint" role="status">読み込んでいます…</p>
     <div id="reservationsList"></div>
+  </section>
+
+  <section class="panel" id="pastPanel" hidden>
+    <h2>これまでのご来店</h2>
+    <ul id="pastList" class="mypage-past"></ul>
   </section>
 
   <section class="panel" id="linkPanel" hidden>
@@ -216,6 +226,24 @@
     }
   }
 
+  // 「これまでのご来店」: the newest few past visits (date + menu), sent by the server only for this LINE user.
+  function renderPast(list) {
+    const box = $('pastList');
+    box.textContent = '';
+    if (!Array.isArray(list) || !list.length) {
+      $('pastPanel').hidden = true;
+      return;
+    }
+    for (const v of list) {
+      const li = el('li');
+      li.append(el('p', 'mypage-past-date', longDate(v.date)));
+      const menus = Array.isArray(v.menus) ? v.menus.join('、') : '';
+      li.append(el('p', 'mypage-past-menus', menus || 'メニューの記録はありません'));
+      box.append(li);
+    }
+    $('pastPanel').hidden = false;
+  }
+
   function renderLink(me) {
     if (!me || !me.linked) {
       $('linkPanel').hidden = true;
@@ -276,6 +304,7 @@
         return;
       }
       renderReservations(Array.isArray(resList.data.reservations) ? resList.data.reservations : []);
+      renderPast(resList.data.pastVisits);
       if (resMe.ok) renderLink(resMe.data);
     } catch (_) {
       $('statusMsg').textContent = '';

@@ -332,11 +332,14 @@ function normalizeConfig(input) {
   // カルテの保存期間: deleteAfterYears set → a customer whose last booking started that many years ago
   // (and who has nothing booked ahead) is deleted by the scheduled work, once a day. null = keep forever.
   const karteIn = input.karte === undefined ? {} : input.karte;
-  if (!isObj(karteIn)) fail('invalid_config', 'karte は {"deleteAfterYears": 2} の形で書いてください');
-  for (const k of Object.keys(karteIn)) if (k !== 'deleteAfterYears') fail('invalid_config', `karte.${k} は使えません（deleteAfterYears）`);
+  // customerPastVisits: how many past visits (date + menu only) LINE customers see on their My Page. 0 = not shown.
+  if (!isObj(karteIn)) fail('invalid_config', 'karte は {"deleteAfterYears": 2, "customerPastVisits": 3} の形で書いてください');
+  for (const k of Object.keys(karteIn)) if (!['deleteAfterYears', 'customerPastVisits'].includes(k)) fail('invalid_config', `karte.${k} は使えません（deleteAfterYears / customerPastVisits）`);
   const deleteAfterYears = karteIn.deleteAfterYears ?? null;
   if (deleteAfterYears !== null && (!isInt(deleteAfterYears, 1) || deleteAfterYears > 20)) fail('invalid_config', 'karte.deleteAfterYears は 1〜20 の整数か null');
-  const karte = Object.freeze({ deleteAfterYears });
+  const customerPastVisits = karteIn.customerPastVisits ?? 0;
+  if (!isInt(customerPastVisits, 0) || customerPastVisits > 10) fail('invalid_config', 'karte.customerPastVisits は 0〜10 の整数（0 = マイページに出さない）');
+  const karte = Object.freeze({ deleteAfterYears, customerPastVisits });
   return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, schedule, specialDays }, menus, coupons, faq, rules, features, site, ai, notify, admin, karte });
 }
 
