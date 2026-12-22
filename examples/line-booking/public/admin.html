@@ -431,6 +431,7 @@
       <p class="admin-nav-title">予約管理</p>
       <button type="button" class="admin-nav-btn" data-section="calendar"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="13" rx="2"/><path d="M3 8h14M7 2.5v3M13 2.5v3"/></svg><span>カレンダー</span></button>
       <button type="button" class="admin-nav-btn" data-section="karte" id="navKarteBtn"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="2.5" width="12" height="15" rx="2"/><path d="M7 7h6M7 10.5h6M7 14h4"/></svg><span>カルテ</span></button>
+      <button type="button" class="admin-nav-btn" data-section="retail" id="navRetailBtn" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 7h12l-1 10H5z"/><path d="M7.5 7V5.5a2.5 2.5 0 0 1 5 0V7"/></svg><span>物販</span></button>
       <button type="button" class="admin-nav-btn" data-section="settings"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2.2M10 15.3v2.2M2.5 10h2.2M15.3 10h2.2M4.7 4.7l1.6 1.6M13.7 13.7l1.6 1.6M4.7 15.3l1.6-1.6M13.7 6.3l1.6-1.6"/></svg><span>設定</span></button>
       <button type="button" class="admin-nav-btn" data-section="account"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5.5" y="2.5" width="9" height="15" rx="2"/><path d="M8.5 14.5h3"/></svg><span>ログイン中の端末</span></button>
     </nav>
@@ -522,6 +523,11 @@
         </div>
       </section>
 
+      <section id="retailSection" hidden>
+        <h2>物販（商品のご注文）</h2>
+        <div id="retailBody"></div>
+      </section>
+
       <section id="settingsSection" hidden>
         <h2>お店の設定</h2>
         <div id="settingsInlineBody"></div>
@@ -565,6 +571,7 @@
 <script src="admin-layout.js"></script>
 <script src="admin-menu.js"></script>
 <script src="admin-settings-id.js"></script>
+<script src="admin-retail.js"></script>
 <script>
 'use strict';
 (function () {
@@ -639,6 +646,8 @@
   function syncNavState() {
     const karteOn = !!state.features.karte;
     $('navKarteBtn').hidden = !karteOn;
+    const retailBtn = document.getElementById('navRetailBtn');
+    if (retailBtn) retailBtn.hidden = !state.features.retail;
     for (const btn of navButtons) {
       if (btn.dataset.section === state.activeSection) btn.setAttribute('aria-current', 'page');
       else btn.removeAttribute('aria-current');
@@ -650,32 +659,51 @@
       document.body.classList.remove('admin-logged-in');
       $('adminWorkspace').hidden = true;
       $('calendarSection').hidden = $('karte').hidden = $('settingsSection').hidden = $('account').hidden = true;
+      setRetailVisible(false);
       return;
     }
     document.body.classList.add('admin-logged-in');
     $('adminWorkspace').hidden = false;
     const wide = isWideViewport();
     const karteOn = !!state.features.karte;
-    state.activeSection = AdminLayout.resolveActiveSection(state.activeSection, { karteEnabled: karteOn, isWide: wide });
+    const retailOn = !!state.features.retail;
+    state.activeSection = AdminLayout.resolveActiveSection(state.activeSection, { karteEnabled: karteOn, retailEnabled: retailOn, isWide: wide });
     syncNavState();
 
     if (wide) {
       $('calendarSection').hidden = state.activeSection !== 'calendar';
       $('karte').hidden = !karteOn || state.activeSection !== 'karte';
+      setRetailVisible(retailOn && state.activeSection === 'retail');
       $('settingsSection').hidden = state.activeSection !== 'settings';
       $('account').hidden = state.activeSection !== 'account';
     } else {
       $('calendarSection').hidden = false;
       $('karte').hidden = !karteOn;
+      setRetailVisible(retailOn);
       $('settingsSection').hidden = true;
       $('account').hidden = false;
     }
   }
 
+  // 物販 (features.retail): the section is drawn by admin-retail.js, read again each time it is shown.
+  let retailShown = false;
+  function setRetailVisible(visible) {
+    const sec = document.getElementById('retailSection');
+    if (!sec) return;
+    sec.hidden = !visible;
+    if (visible && !retailShown && window.AdminRetail && document.getElementById('retailBody')) {
+      window.AdminRetail.load(document.getElementById('retailBody'), {
+        api, toast: typeof showToast === 'function' ? showToast : null,
+        authHeader: () => (fallbackToken ? 'Bearer ' + fallbackToken : '')
+      });
+    }
+    retailShown = visible;
+  }
+
   function setActiveSection(section, { save = true, settingsTab = 'menus' } = {}) {
     const wide = isWideViewport();
     const karteOn = !!state.features.karte;
-    const next = AdminLayout.resolveActiveSection(section, { karteEnabled: karteOn, isWide: wide });
+    const next = AdminLayout.resolveActiveSection(section, { karteEnabled: karteOn, retailEnabled: !!state.features.retail, isWide: wide });
 
     if (state.activeSection === 'calendar' && next !== 'calendar' && !$('calendarSection').hidden) {
       const scroller = $('calScroll');
@@ -946,6 +974,7 @@
         const saved = AdminLayout.loadActiveSection();
         state.activeSection = AdminLayout.resolveActiveSection(saved, {
           karteEnabled: !!state.features.karte,
+          retailEnabled: !!state.features.retail,
           isWide: isWideViewport()
         });
       }
@@ -5382,7 +5411,7 @@
       if (!isWideViewport()) {
         // Phone: all sections are on one page; the bar jumps to them (settings opens as a sheet).
         if (btn.dataset.section === 'settings') { openSettingsModal('menus'); return; }
-        const target = { calendar: 'calendarSection', karte: 'karte', account: 'account' }[btn.dataset.section];
+        const target = { calendar: 'calendarSection', karte: 'karte', retail: 'retailSection', account: 'account' }[btn.dataset.section];
         if (target && $(target) && typeof $(target).scrollIntoView === 'function') $(target).scrollIntoView({ behavior: 'smooth', block: 'start' });
         return;
       }
@@ -5422,6 +5451,7 @@
       } else if (nowWide) {
         state.activeSection = AdminLayout.resolveActiveSection(state.activeSection, {
           karteEnabled: !!state.features.karte,
+          retailEnabled: !!state.features.retail,
           isWide: true
         });
       }

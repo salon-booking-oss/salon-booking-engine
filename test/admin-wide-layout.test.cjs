@@ -969,7 +969,7 @@ test('admin.html & admin-layout.js static guarantees and /admin-layout.js HTTP s
   // Left nav uses keyboard-accessible <button> elements and excludes removed 'days'
   const navMatch = ADMIN_HTML.match(/<nav id="adminNav"[\s\S]*?<\/nav>/);
   assert.ok(navMatch);
-  assert.equal((navMatch[0].match(/<button\b/g) || []).length, 4);
+  assert.equal((navMatch[0].match(/<button\b/g) || []).length, 5);
   assert.doesNotMatch(ADMIN_HTML, /data-section="days"/);
   assert.doesNotMatch(ADMIN_HTML, /<section[^>]*\bid="days"/);
   assert.equal(AdminLayout.NAV_ITEMS.some(x => x.id === 'days'), false);
