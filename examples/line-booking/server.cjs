@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { createBookingService, createMemoryStore, createFirestoreStore, BookingError, maskPhone } = require('../../src/index.cjs');
+const { createRetailService } = require('../../src/retail.cjs');
 const { createLine, ownerNoticeFor, verifySignature } = require('./line.cjs');
 const { createOwnerMailer, createMailer } = require('./mail.cjs');
 const { createCustomerNotifier } = require('./customer-notify.cjs');
@@ -133,6 +134,9 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     }
   });
 
+  // 物販 (features.retail): catalog, photos and orders; notices are sent here in the server.
+  const retail = svc.config.features.retail ? createRetailService({ config: svc.config, store, ...(now ? { now } : {}) }) : null;
+
   const startupWarnings = [];
   if (!publicUrl) startupWarnings.push('PUBLIC_URL が設定されていないため、通知にキャンセル用リンクや管理画面リンクは入りません');
   const adminAuth = createAdminAuth({ env, store, publicUrl, ...(now ? { now } : {}) });
@@ -200,6 +204,41 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
   function logScheduledError(stepLabel, err, id = null) {
     const loc = id ? `工程：${stepLabel}、予約ID：${id}` : `工程：${stepLabel}`;
     log.error(`定期処理でエラー（${loc}）: ${err?.message || String(err)}`, err?.stack || '');
+  }
+
+  async function sendRetailOwnerNotice(order) {
+    let outcome;
+    try {
+      const res = await sendOwnerNotice(retail.ownerNoticeFor(order, { publicUrl }), { retryKey: crypto.randomUUID() });
+      outcome = res && res.sent ? 'sent' : res && res.error ? String(res.error) : 'none';
+      if (res && res.error) log.error('物販の注文の店主通知に失敗しました（注文は受け付けています）:', res.error);
+    } catch (err) {
+      outcome = err.message || 'send_failed';
+      log.error('物販の注文の店主通知に失敗しました（注文は受け付けています）:', outcome);
+    }
+    await retail.recordNotice(order.id, 'owner', outcome);
+  }
+  // 「ご用意できました」 to the customer (LINE push, once). Outcome: sent / not_friend / not_configured / failed.
+  async function sendRetailReadyNotice(order) {
+    let outcome = 'failed';
+    try {
+      if (!line.enabled.push) outcome = 'not_configured';
+      else {
+        const link = await svc.getLineLink(order.lineUserId);
+        const friend = link && link.friend === false ? false : await line.isFriend(order.lineUserId);
+        if (friend === false) outcome = 'not_friend';
+        else {
+          const h = crypto.createHash('sha256').update('retail-ready:' + order.id).digest('hex');
+          const retryKey = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+          const out = await line.push(order.lineUserId, retail.readyMessageFor(order, svc.config.salon.name), { retryKey });
+          outcome = out && out.ok ? 'sent' : 'failed';
+        }
+      }
+    } catch (err) {
+      log.error('物販の「ご用意できました」のLINEに失敗しました:', err.message);
+    }
+    await retail.recordNotice(order.id, 'ready', outcome);
+    return outcome;
   }
 
   async function runScheduled() {
@@ -335,11 +374,25 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       errors.push({ step: 'retention', message: String(err?.message || err) });
     }
 
+    // 物販: owner notices of new orders that could not be sent yet.
+    let retailNotices = 0;
+    if (retail) {
+      try {
+        for (const id of await retail.listOwnerNoticesDue()) {
+          const o = await retail.getOrder(id);
+          if (o) { await sendRetailOwnerNotice(o); retailNotices++; }
+        }
+      } catch (err) {
+        logScheduledError('物販の通知', err);
+        errors.push({ step: 'retail', message: String(err?.message || err) });
+      }
+    }
+
     save();
-    const errorsByStep = { autoConfirm: 0, reminder: 0, reviewRequest: 0, retry: 0 };
+    const errorsByStep = { autoConfirm: 0, reminder: 0, reviewRequest: 0, retry: 0, ...(retail ? { retail: 0 } : {}) };
     for (const e of errors) if (e.step in errorsByStep) errorsByStep[e.step]++;
     return {
-      confirmed, reminded, failed, reviewed, reviewFailed, karteDeleted: retention.deleted.length,
+      confirmed, reminded, failed, reviewed, reviewFailed, karteDeleted: retention.deleted.length, retailNotices,
       notificationsRetried: retryOut.retried,
       notificationsUnresolved: retryOut.unresolved,
       errors,
@@ -418,9 +471,9 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
     res.end(typeof body === 'string' ? body : JSON.stringify(body));
   };
-  const readBody = req => new Promise((resolve, reject) => {
+  const readBody = (req, limit = 32 * 1024) => new Promise((resolve, reject) => {
     let size = 0; const chunks = [];
-    req.on('data', c => { size += c.length; if (size > 32 * 1024) { reject(new BookingError('payload_too_large')); req.destroy(); } else chunks.push(c); });
+    req.on('data', c => { size += c.length; if (size > limit) { reject(new BookingError('payload_too_large')); req.destroy(); } else chunks.push(c); });
     req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch (_) { reject(new BookingError('invalid_json')); } });
     req.on('error', reject);
   });
@@ -432,7 +485,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
     return crypto.timingSafeEqual(a, b);
   };
   const isScheduler = req => bearerMatches(req, env.SCHEDULER_TOKEN, 32);
-  const STATUS = { forbidden: 403, karte_disabled: 404, customer_not_found: 404, reservation_not_found: 404, request_id_reused: 409, payload_too_large: 413, transaction_contention: 503 };
+  const STATUS = { retail_disabled: 404, forbidden: 403, karte_disabled: 404, customer_not_found: 404, reservation_not_found: 404, request_id_reused: 409, payload_too_large: 413, transaction_contention: 503 };
   const CUSTOMER = { kind: 'customer' };
 
   async function handle(req, res) {
@@ -572,6 +625,37 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       const out = await svc.stopReviewRequests({ k: body.k, s: body.s });
       if (out.ok) save();
       return send(res, out.ok ? 200 : 400, out);
+    }
+    // 物販 (features.retail): the LINE shop page (shop.html). Ordering needs a verified LINE login with a LINE link.
+    if (p.startsWith('/api/retail/')) {
+      if (!retail) return send(res, 404, { ok: false, code: 'retail_disabled' });
+      if (req.method === 'GET' && p === '/api/retail/catalog') return send(res, 200, await retail.catalogForCustomer());
+      if (req.method === 'GET' && (m = p.match(/^\/api\/retail\/images\/(p[0-9a-f]{12})$/))) {
+        const img = await retail.getImage(m[1], { forCustomer: true });
+        if (!img) return send(res, 404, { code: 'not_found' });
+        const fixed = url.searchParams.get('v') === img.version;
+        res.writeHead(200, { 'Content-Type': 'image/jpeg', 'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': fixed ? 'public, max-age=31536000, immutable' : 'public, max-age=300' });
+        return res.end(img.bytes);
+      }
+      if (req.method === 'POST' && p === '/api/retail/orders') {
+        const body = await readBody(req);
+        const who = await line.verifyIdToken(body.lineIdToken);
+        const link = await svc.getLineLink(who.userId);
+        const out = await retail.placeOrder({ lineUserId: who.userId, link, requestId: body.requestId, items: body.items,
+          pickup: body.pickup, payment: body.payment, ...(Number.isSafeInteger(body.expectedTotalYen) ? { expectedTotalYen: body.expectedTotalYen } : {}) });
+        if (out.ok && out.created) await sendRetailOwnerNotice(out.order);
+        save();
+        if (!out.ok) return send(res, out.code === 'retail_daily_limit' ? 429 : 409, out);
+        return send(res, 200, { ok: true, order: retail.publicOrder(out.order) });
+      }
+      if (req.method === 'POST' && p === '/api/retail/my-orders') {
+        const body = await readBody(req);
+        const who = await line.verifyIdToken(body.lineIdToken);
+        const link = await svc.getLineLink(who.userId);
+        return send(res, 200, { linked: !!(link && link.name && link.phone), orders: await retail.myOrders(who.userId) });
+      }
+      return send(res, 404, { code: 'not_found' });
     }
     if (req.method === 'POST' && p === '/api/cron/run-scheduled') {
       if (!isScheduler(req)) return send(res, 401, { code: 'unauthorized' });
@@ -827,6 +911,48 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/notifications\/([\w-]+)\/dismiss$/))) {
         const out = await notifQueue.dismiss(m[1]); save();
         return sendAdmin(out.status, out);
+      }
+      // 物販 (features.retail): products, photos, open/closed and orders.
+      if (p.startsWith('/api/admin/retail/')) {
+        if (!retail) return sendAdmin(404, { ok: false, code: 'retail_disabled' });
+        if (req.method === 'GET' && p === '/api/admin/retail/catalog') return sendAdmin(200, { ...(await retail.getCatalogForStore()), linePushReady: line.enabled.push });
+        if (req.method === 'POST' && p === '/api/admin/retail/catalog') {
+          const body = await readBody(req, 64 * 1024);
+          const out = await retail.saveCatalog({ products: body.products, expectedRevision: body.expectedRevision }); save();
+          return sendAdmin(out.ok ? 200 : 409, out);
+        }
+        if (req.method === 'POST' && p === '/api/admin/retail/open') {
+          const out = await retail.setOpen((await readBody(req)).open); save();
+          return sendAdmin(200, out);
+        }
+        if ((m = p.match(/^\/api\/admin\/retail\/images\/(p[0-9a-f]{12})$/))) {
+          if (req.method === 'POST') {
+            const body = await readBody(req, 320 * 1024);
+            const out = await retail.saveImage({ productId: m[1], dataUrl: body.dataUrl === null ? null : body.dataUrl }); save();
+            return sendAdmin(out.ok ? 200 : 409, out);
+          }
+          if (req.method === 'GET') {
+            const img = await retail.getImage(m[1]);
+            if (!img) return sendAdmin(404, { code: 'not_found' });
+            res.writeHead(200, { 'Content-Type': 'image/jpeg', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=300',
+              ...(auth.setCookie ? { 'Set-Cookie': auth.setCookie } : {}) });
+            return res.end(img.bytes);
+          }
+        }
+        if (req.method === 'GET' && p === '/api/admin/retail/orders') {
+          return sendAdmin(200, { orders: await retail.listOrdersForStore({ includeClosed: url.searchParams.get('closed') === '1' }) });
+        }
+        if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/retail\/orders\/(RO\d{8}[0-9a-f]{10})\/state$/))) {
+          const body = await readBody(req);
+          const out = await retail.updateOrderState({ orderId: m[1], state: body.state, expectedRevision: body.expectedRevision });
+          let readyNotice = null;
+          if (out.ok && out.readyNoticeDue) readyNotice = await sendRetailReadyNotice(out.raw);
+          save();
+          if (!out.ok) return sendAdmin(409, out);
+          const fresh = await retail.getOrder(m[1]);
+          return sendAdmin(200, { ok: true, order: fresh ? retail.storeOrder(fresh) : out.order, readyNotice });
+        }
+        return sendAdmin(404, { code: 'not_found' });
       }
       if (req.method === 'POST' && p === '/api/admin/auto-confirm') { const ids = await svc.autoConfirmDue(); save(); return sendAdmin(200, { confirmed: ids }); }
       if (req.method === 'POST' && p === '/api/admin/run-scheduled') return sendAdmin(200, await runScheduled());

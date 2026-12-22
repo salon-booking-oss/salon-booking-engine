@@ -37,12 +37,17 @@ const BACKUP_COLLECTIONS = Object.freeze([
   'aiUsage',
   'operations',
   'adminLogin',
-  'reviewRequests'
+  'reviewRequests',
+  'retail',
+  'retailOrders',
+  'retailBuyers'
 ]);
 
 // Store collections intentionally excluded from backups and untouched by restore.
+// retailImages: product photos (large; the salon can upload them again), so backups stay small.
 const EXCLUDED_COLLECTIONS = Object.freeze([
-  'adminSessions'
+  'adminSessions',
+  'retailImages'
 ]);
 
 const BACKUP_COLLECTION_SET = new Set(BACKUP_COLLECTIONS);
