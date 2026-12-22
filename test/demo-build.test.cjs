@@ -103,6 +103,7 @@ test('demo: admin page is built with banner, demo-engine.js and admin-*.js helpe
   const html = file('admin.html');
   assert.match(html, /demo-engine\.js/);
   assert.match(html, /デモ（架空の店です）　変更はこの画面の中だけで、再読み込みすると元に戻ります/);
+  assert.match(html, /id="demoLineSent"[^>]*>デモなので実際には送っていません/);
   for (const f of ['admin-time.js', 'admin-layout.js', 'admin-menu.js', 'admin-settings-id.js']) {
     assert.strictEqual(file(f), fs.readFileSync(path.join(__dirname, '../examples/line-booking/public', f), 'utf8'));
   }
@@ -111,35 +112,38 @@ test('demo: admin page is built with banner, demo-engine.js and admin-*.js helpe
 test('demo: entry page links to admin.html, while real homepage.cjs does not', () => {
   const html = file('index.html');
   assert.match(html, /<h2>お店側の画面（店舗画面）<\/h2>/);
+  assert.match(html, /空いている時間を押すと予約登録、カルテからお客様にLINEを送る、なども試せます（送信はされません）。/);
   assert.match(html, /href="admin\.html">店舗画面を開く<\/a>/);
   assert.ok(html.indexOf('お店側の画面（店舗画面）') < html.indexOf('<footer>'));
 
   const realHome = renderHomepage(normalizeConfig(demoConfig()), { bookingPath: '/booking.html' });
   assert.doesNotMatch(realHome, /admin\.html/);
   assert.doesNotMatch(realHome, /店舗画面を開く/);
+  assert.doesNotMatch(realHome, /カルテからお客様にLINEを送る/);
 });
 
 test('demo: admin runtime answers /api/admin/* in memory with fake data and zero outbound fetch', async () => {
   const calls = [];
   const makeRuntime = (pageFile, pageUrl) => {
+    const demoLineSent = { hidden: true };
     const window = {
       crypto: { randomUUID: () => crypto.randomUUID() },
       fetch: async u => { calls.push(u); return new Response('x'); }
     };
     const ctx = vm.createContext({
       window,
-      document: { addEventListener() {}, getElementById() {} },
+      document: { addEventListener() {}, getElementById: id => (id === 'demoLineSent' ? demoLineSent : null) },
       location: { href: pageUrl },
       TextEncoder, URL, Response, Intl, Date, Math, JSON, Promise, console
     });
     const html = file(pageFile);
     vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], ctx);
     vm.runInContext(file('demo-engine.js'), ctx);
-    return window;
+    return { window, demoLineSent };
   };
 
-  const adminWin = makeRuntime('admin.html', 'https://salon-booking-oss.github.io/salon-booking-engine/admin.html');
-  const bookingWin = makeRuntime('booking.html', 'https://salon-booking-oss.github.io/salon-booking-engine/booking.html');
+  const { window: adminWin, demoLineSent } = makeRuntime('admin.html', 'https://salon-booking-oss.github.io/salon-booking-engine/admin.html');
+  const { window: bookingWin } = makeRuntime('booking.html', 'https://salon-booking-oss.github.io/salon-booking-engine/booking.html');
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo' }).format(new Date());
   const addDays = (iso, n) => {
     const [y, m, d] = iso.split('-').map(Number);
@@ -160,6 +164,7 @@ test('demo: admin runtime answers /api/admin/* in memory with fake data and zero
 
   const features = await (await adminWin.fetch('/api/admin/features')).json();
   assert.strictEqual(features.karte, true);
+  assert.strictEqual(features.lineMessage, true);
   assert.strictEqual(features.aiReception, false);
   assert.strictEqual(features.aiReceptionRunning, false);
 
@@ -204,20 +209,56 @@ test('demo: admin runtime answers /api/admin/* in memory with fake data and zero
   assert.ok(reservations.some(r => r.status === 'pending'), 'expected a seeded pending reservation');
   assert.ok(reservations.some(r => r.kind === 'block'), 'expected a seeded personal block');
 
-  // Seeded customers (karte): non-empty, with profile notes and past visit records
+  // Seeded customers (karte): non-empty, with profile notes, past visit records, realistic spacing,
+  // mixed LINE-linked / unlinked customers, and past LINE message history.
   const customers = await (await adminWin.fetch('/api/admin/customers')).json();
-  assert.ok(customers.length >= 5, 'expected seeded customers');
+  assert.ok(customers.length >= 12, `expected seeded customers, got ${customers.length}`);
+  const linkedCustomers = customers.filter(c => c.line);
+  const unlinkedCustomers = customers.filter(c => !c.line);
+  assert.ok(linkedCustomers.length >= 1, 'expected at least one LINE-linked customer');
+  assert.ok(unlinkedCustomers.length >= 1, 'expected at least one non-LINE customer');
+  const ninetyDaysAgo = addDays(today, -90);
   let hasProfileNote = false;
   let hasVisitRecord = false;
+  let hasPastOlderThan90Days = false;
+  let hasSeededLineMessage = false;
   for (const c of customers) {
     assert.match(c.name, /^(架空|試験|見本)\s/, `customer name must be clearly fake: ${c.name}`);
     assert.match(c.phone, /^000\d{7,8}$/, `customer phone must start with 000: ${c.phone}`);
     const detail = await (await adminWin.fetch(`/api/admin/customers/${c.id}`)).json();
     if (detail.profileNote) hasProfileNote = true;
     if (detail.visitRecords && Object.keys(detail.visitRecords).length > 0) hasVisitRecord = true;
+    if (Array.isArray(detail.lineMessages) && detail.lineMessages.length > 0) hasSeededLineMessage = true;
+    assert.ok(detail.upcoming.length <= 2, `${c.name} has too many upcoming bookings: ${detail.upcoming.length}`);
+    const allDates = [...detail.past, ...detail.upcoming].map(r => r.date);
+    assert.strictEqual(new Set(allDates).size, allDates.length, `${c.name} has duplicate bookings on the same day`);
+    if (detail.past.some(r => r.date <= ninetyDaysAgo)) hasPastOlderThan90Days = true;
   }
   assert.ok(hasProfileNote, 'expected at least one seeded customer profile note');
   assert.ok(hasVisitRecord, 'expected at least one seeded past visit record');
+  assert.ok(hasPastOlderThan90Days, 'expected past visits older than 90 days');
+  assert.ok(hasSeededLineMessage, 'expected at least one customer with seeded past LINE message history');
+
+  // POST /api/admin/customers/:id/line-message records in memory without outbound fetch and toggles demo notice
+  const lineTarget = linkedCustomers[0];
+  const beforeLineDetail = await (await adminWin.fetch(`/api/admin/customers/${lineTarget.id}`)).json();
+  assert.strictEqual(demoLineSent.hidden, true);
+  const beforeMsgCount = (beforeLineDetail.lineMessages || []).length;
+  const lineSendRes = await (await adminWin.fetch(`/api/admin/customers/${lineTarget.id}/line-message`, {
+    method: 'POST',
+    body: JSON.stringify({ text: 'デモ送信テストです。次回もお待ちしております。', requestId: 'demo-line-msg-test-1' })
+  })).json();
+  assert.strictEqual(lineSendRes.ok, true);
+  assert.strictEqual(lineSendRes.sent, true);
+  assert.strictEqual(demoLineSent.hidden, false);
+  const afterLineDetail = await (await adminWin.fetch(`/api/admin/customers/${lineTarget.id}`)).json();
+  assert.strictEqual(afterLineDetail.lineMessages.length, beforeMsgCount + 1);
+  assert.strictEqual(afterLineDetail.lineMessages[0].text, 'デモ送信テストです。次回もお待ちしております。');
+  assert.strictEqual(afterLineDetail.lineMessages[0].ok, true);
+  assert.strictEqual(demoLineSent.hidden, false);
+  // Switching to another customer hides the demo sent notice again
+  await adminWin.fetch(`/api/admin/customers/${unlinkedCustomers[0].id}`);
+  assert.strictEqual(demoLineSent.hidden, true);
 
   // Business-days metadata
   const biz = await (await adminWin.fetch(`/api/admin/business-days?from=${today}&to=${addDays(today, 6)}`)).json();
