@@ -1173,6 +1173,7 @@ function createBookingService({
       profileNote: c.profileNote || '',
       firstVisitBefore: c.firstVisitBefore || null,
       sameDayReminder: c.sameDayReminder === true,
+      lineMessages: (Array.isArray(c.lineMessages) ? c.lineMessages : []).slice().reverse().map(m => ({ at: m.at, text: m.text, ok: !!m.ok })),
       visitCount,
       firstVisitDate,
       lastVisitDate,
@@ -1226,6 +1227,46 @@ function createBookingService({
       };
       tx.set(customerPath(cur.data.id), next);
       return { ok: true, revision: next.revision, firstVisitBefore: next.firstVisitBefore || null, sameDayReminder: next.sameDayReminder === true };
+    });
+  }
+
+  // カルテからのLINE個別メッセージ: the store writes a free text, the server pushes it to the customer's linked LINE
+  // and the result is kept on the karte (customers/<id>.lineMessages, newest last, at most LINE_MESSAGE_LOG_MAX).
+  // The log does not change revision/updatedAt, so an open karte form never conflicts with a sent message.
+  const LINE_MESSAGE_MAX_CHARS = 1000;
+  const LINE_MESSAGE_LOG_MAX = 30;
+  function validateLineMessageText(value) {
+    if (typeof value !== 'string') fail('invalid_line_message');
+    const text = value.replace(/\r\n?/g, '\n').trim();
+    if (!text || text.length > LINE_MESSAGE_MAX_CHARS || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(text)) fail('invalid_line_message');
+    return text;
+  }
+  // Returns { ok: true, lineUserId, text, requestId, alreadySent } or { ok: false, code } (line_not_linked).
+  // alreadySent: the same requestId was already logged as sent (a resend of the same click), so do not push again.
+  async function prepareCustomerLineMessage({ customerId, text, requestId } = {}, actorInput) {
+    karteActor(actorInput);
+    const reqId = requestIdOf(requestId);
+    const clean = validateLineMessageText(text);
+    const d = await store.get(customerPath(String(customerId || '')));
+    if (!d.exists || !d.data || d.data.mergedInto) fail('customer_not_found');
+    const c = d.data;
+    if (!c.lineUserId) return { ok: false, code: 'line_not_linked' };
+    const prev = (Array.isArray(c.lineMessages) ? c.lineMessages : []).find(m => m && m.requestId === reqId);
+    if (prev && prev.text !== clean) fail('request_id_reused');
+    return { ok: true, lineUserId: String(c.lineUserId), text: clean, requestId: reqId, alreadySent: !!(prev && prev.ok) };
+  }
+  async function recordCustomerLineMessage({ customerId, text, requestId, ok, error = null } = {}, actorInput) {
+    const actor = karteActor(actorInput);
+    const reqId = requestIdOf(requestId);
+    const clean = validateLineMessageText(text);
+    return store.runTransaction(async tx => {
+      const cur = await tx.get(customerPath(String(customerId || '')));
+      if (!cur.exists || !cur.data || cur.data.mergedInto) fail('customer_not_found');
+      const log = (Array.isArray(cur.data.lineMessages) ? cur.data.lineMessages : []).filter(m => m && m.requestId !== reqId);
+      const entry = { at: isoNow(), text: clean, ok: !!ok, requestId: reqId, by: actor.staffId || null, ...(ok ? {} : { error: String(error || 'send_failed').slice(0, 80) }) };
+      log.push(entry);
+      tx.set(customerPath(cur.data.id), { ...cur.data, lineMessages: log.slice(-LINE_MESSAGE_LOG_MAX) });
+      return entry;
     });
   }
 
@@ -2482,6 +2523,7 @@ function createBookingService({
     getEffectiveConfig, getEffectiveEvaluator, getSettings, previewBusinessHoursChange, updateSettings,
     getLineLink, setLineFriendship, unlinkLine, listLineReservations,
     searchCustomers, createCustomer, getCustomer, addCustomerNote, setCustomerProfileNote, setCustomerVisitRecord, dismissMergeSuggestion, mergeCustomers, deleteCustomer,
+    prepareCustomerLineMessage, recordCustomerLineMessage,
     searchReservationsForDeletion, previewCustomerDeletion, deleteCustomerData });
 }
 

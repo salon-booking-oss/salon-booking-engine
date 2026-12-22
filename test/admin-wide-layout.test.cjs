@@ -1369,3 +1369,98 @@ test('admin.html month view: whole Mon–Sun weeks, bookings and 個人予定 pe
   assert.equal(env.$('viewDay').getAttribute('aria-pressed'), 'true');
   assert.match(env.$('periodLabel').textContent, /12\/8（火）/);
 });
+
+test('admin.html phone week view: 7 days fit the width, names only, rows scaled to the opening hours', async () => {
+  const reservations = [
+    {
+      id: 'res-phone',
+      status: 'confirmed',
+      start: { date: '2026-12-08', time: '10:30' },
+      end: { date: '2026-12-08', time: '12:00' },
+      durationMinutes: 90,
+      customer: { name: '見本花子' },
+      pricing: { items: [{ name: 'カット' }] }
+    },
+    {
+      id: 'res-phone-short',
+      status: 'pending',
+      start: { date: '2026-12-09', time: '14:00' },
+      end: { date: '2026-12-09', time: '14:10' },
+      durationMinutes: 10,
+      customer: { name: '鈴木' },
+      pricing: { items: [{ name: '相談' }] }
+    },
+    {
+      id: 'blk-phone',
+      kind: 'block',
+      status: 'confirmed',
+      title: '買い出し',
+      start: { date: '2026-12-10', time: '13:00' },
+      end: { date: '2026-12-10', time: '15:00' },
+      durationMinutes: 120
+    }
+  ];
+  // availH = 532 - 52 = 480px; 10:00-19:00 (+30 min each side) -> 600 min -> 0.8 px/min (phone used to stay at 1)
+  const env = await bootAdmin({ width: 390, calScrollHeight: 532, headHeight: 52, reservations });
+  const grid = env.$('calGrid');
+  assert.equal(grid.classList.contains('fit'), true);
+
+  const evBtns = grid.findAll(n => n.tagName === 'BUTTON' && n.classList.contains('ev'));
+  const cust = evBtns.find(b => b.dataset.id === 'res-phone');
+  const short = evBtns.find(b => b.dataset.id === 'res-phone-short');
+  const block = evBtns.find(b => b.dataset.id === 'blk-phone');
+
+  assert.equal(cust.textContent, '見本花子');
+  assert.equal(cust.style.height, '70px'); // 90 * 0.8 - 2
+  assert.equal(cust.title, '10:30〜12:00 見本花子 様（カット）');
+  assert.equal(cust.classList.contains('ev-fit'), true);
+
+  assert.equal(short.classList.contains('ev-compact'), false);
+  assert.equal(short.textContent, '承鈴木');
+  assert.equal(block.textContent, '買い出し');
+  assert.equal(block.title, '13:00〜15:00 個人予定：買い出し');
+
+  // Wide screens keep the full card (name, time, menu) and no fit class.
+  const wide = await bootAdmin({ width: 1180, calScrollHeight: 532, headHeight: 52, reservations });
+  assert.equal(wide.$('calGrid').classList.contains('fit'), false);
+  const wideCust = wide.$('calGrid').findAll(n => n.tagName === 'BUTTON' && n.dataset.id === 'res-phone')[0];
+  assert.match(wideCust.textContent, /見本花子 様/);
+  assert.match(wideCust.textContent, /10:30–12:00/);
+});
+
+test('admin.html phone calendar toolbar: one row of ‹ 今日 › and 日/週/月, no ＋予約/設定/更新 or note below 900px', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../examples/line-booking/public/admin.html'), 'utf8');
+  const m = html.match(/\/\* Phone calendar toolbar:[^]*?@media \(max-width: 899px\) \{([^]*?)\n  \}/);
+  assert.ok(m, 'phone toolbar block present');
+  const css = m[1];
+  assert.match(css, /#calendarSection \.toolbar-group \{ display: contents; \}/);
+  assert.match(css, /#calendarSection #addBtn, #calendarSection #settingsBtn, #calendarSection #reloadBtn, #calendarSection \.cal-note \{ display: none; \}/);
+  assert.match(css, /#periodLabel \{ order: 10; flex-basis: 100%;/);
+  // Wide screens keep the buttons and the note (no min-width rule hides them).
+  assert.doesNotMatch(html.replace(m[0], ''), /#addBtn[^{]*\{ display: none/);
+});
+
+test('AdminLayout.tapStepMinutes: tapping an empty slot snaps to 30 minutes when the slot length divides 30', () => {
+  assert.equal(AdminLayout.tapStepMinutes(10), 30);
+  assert.equal(AdminLayout.tapStepMinutes(15), 30);
+  assert.equal(AdminLayout.tapStepMinutes(30), 30);
+  assert.equal(AdminLayout.tapStepMinutes(20), 20);
+  assert.equal(AdminLayout.tapStepMinutes(60), 60);
+  assert.equal(AdminLayout.tapStepMinutes(undefined), 30);
+});
+
+test('AdminLayout.yToMinutes: a tap in the lower part of the 16:30 row opens 16:30, not 16:40/16:50', () => {
+  const step = AdminLayout.tapStepMinutes(10);
+  // 9:00 start, 1 px/min: y = 450 -> 16:30, y = 479 -> 16:59 -> still 16:30
+  assert.equal(AdminTime.toTime(AdminLayout.yToMinutes({ y: 450, startMin: 540, endMin: 1200, pxPerMin: 1, step })), '16:30');
+  assert.equal(AdminTime.toTime(AdminLayout.yToMinutes({ y: 459, startMin: 540, endMin: 1200, pxPerMin: 1, step })), '16:30');
+  assert.equal(AdminTime.toTime(AdminLayout.yToMinutes({ y: 479, startMin: 540, endMin: 1200, pxPerMin: 1, step })), '16:30');
+  assert.equal(AdminTime.toTime(AdminLayout.yToMinutes({ y: 480, startMin: 540, endMin: 1200, pxPerMin: 1, step })), '17:00');
+});
+
+test('AdminLayout.yToMinutes: snaps on the clock even when the calendar starts off the grid (9:45 start)', () => {
+  // 9:45 start: grid lines are at 10:00, 10:30, ... ; a tap at 10:40 opens 10:30
+  assert.equal(AdminTime.toTime(AdminLayout.yToMinutes({ y: 55, startMin: 585, endMin: 1200, pxPerMin: 1, step: 30 })), '10:30');
+  // a tap above the first line (9:50) opens the first full slot 10:00, never 9:30 (before the calendar start)
+  assert.equal(AdminTime.toTime(AdminLayout.yToMinutes({ y: 5, startMin: 585, endMin: 1200, pxPerMin: 1, step: 30 })), '10:00');
+});

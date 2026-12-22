@@ -650,7 +650,7 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       const STAFF = { kind: 'store', staffId: 'admin' };
       if (req.method === 'GET' && p === '/api/admin/features') {
         const effConfig = await svc.getEffectiveConfig();
-        return sendAdmin(200, { ...effConfig.features, aiReceptionRunning: !!(effConfig.features.aiReception && ensureReception()) });
+        return sendAdmin(200, { ...effConfig.features, aiReceptionRunning: !!(effConfig.features.aiReception && ensureReception()), lineMessage: !!(effConfig.features.karte && line.enabled.push) });
       }
       const readBackupInfo = async () => {
         const d = await store.get(BACKUP_INFO_PATH);
@@ -774,6 +774,25 @@ function createApp({ env = process.env, fetchImpl = globalThis.fetch, now, log =
       if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/visits\/([\w-]+)$/))) {
         const out = await svc.setCustomerVisitRecord({ ...(await readBody(req)), customerId: m[1], reservationId: m[2] }, STAFF); save();
         return sendAdmin(out.ok ? 200 : 409, out);
+      }
+      // カルテからLINEで個別メッセージ (push; uses the Official Account's monthly message quota).
+      // Not sent when the customer has no LINE link, has not added / has blocked the Official Account, or LINE is not set up.
+      if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/line-message$/))) {
+        const body = await readBody(req);
+        const prep = await svc.prepareCustomerLineMessage({ customerId: m[1], text: body.text, requestId: body.requestId }, STAFF);
+        if (!prep.ok) return sendAdmin(409, prep);
+        if (prep.alreadySent) return sendAdmin(200, { ok: true, sent: true, duplicate: true });
+        if (!line.enabled.push) return sendAdmin(409, { ok: false, code: 'line_push_not_configured' });
+        const link = await svc.getLineLink(prep.lineUserId);
+        let friend = link && link.friend === false ? false : await line.isFriend(prep.lineUserId);
+        if (friend === false) return sendAdmin(409, { ok: false, code: 'line_not_friend' });
+        // X-Line-Retry-Key must be a UUID: derive it from the requestId so a resent click is not delivered twice.
+        const h = crypto.createHash('sha256').update('line-message:' + m[1] + ':' + prep.requestId).digest('hex');
+        const retryKey = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+        const out = await line.push(prep.lineUserId, prep.text, { retryKey });
+        await svc.recordCustomerLineMessage({ customerId: m[1], text: prep.text, requestId: prep.requestId, ok: out.ok, error: out.error }, STAFF);
+        save();
+        return out.ok ? sendAdmin(200, { ok: true, sent: true }) : sendAdmin(409, { ok: false, code: 'line_send_failed' });
       }
       if (req.method === 'POST' && (m = p.match(/^\/api\/admin\/customers\/([\w-]+)\/dismiss-suggestion$/))) {
         const out = await svc.dismissMergeSuggestion({ ...(await readBody(req)), customerId: m[1] }, STAFF); save();

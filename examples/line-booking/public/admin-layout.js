@@ -98,10 +98,23 @@
     const safeY = Math.max(0, Number(y) || 0);
     const scale = Number.isFinite(pxPerMin) && pxPerMin > 0 ? pxPerMin : DEFAULT_PX_PER_MIN;
     const safeStep = Number.isSafeInteger(step) && step >= 1 ? step : 10;
-    let clickedMin = startMin + Math.floor(safeY / scale / safeStep + 1e-9) * safeStep;
-    clickedMin = Math.max(startMin, Math.min(endMin - safeStep, clickedMin));
+    // Snap on the clock (16:00, 16:30, ...) so the result matches the grid lines,
+    // even when the calendar does not start on a multiple of the step.
+    const rawMin = startMin + safeY / scale;
+    let clickedMin = Math.floor(rawMin / safeStep + 1e-9) * safeStep;
+    const firstSlot = Math.ceil(startMin / safeStep - 1e-9) * safeStep;
+    clickedMin = Math.max(firstSlot, Math.min(endMin - safeStep, clickedMin));
     if (clickedMin >= 1440) clickedMin = 1440 - safeStep;
     return clickedMin;
+  }
+
+  // Tapping an empty slot opens the form at the start of the 30-minute row that was
+  // tapped (the calendar draws a line every 30 minutes). If the shop's slot length
+  // does not divide 30 (e.g. 20 or 45 minutes), fall back to the slot length.
+  const TAP_STEP_MIN = 30;
+  function tapStepMinutes(slotMinutes) {
+    const slot = Number.isSafeInteger(slotMinutes) && slotMinutes >= 1 ? slotMinutes : 10;
+    return TAP_STEP_MIN % slot === 0 ? TAP_STEP_MIN : slot;
   }
 
   function isCompactEvent(durationMinutes, pxPerMin = DEFAULT_PX_PER_MIN) {
@@ -184,6 +197,7 @@
     isWideWidth,
     calcPxPerMin,
     yToMinutes,
+    tapStepMinutes,
     isCompactEvent,
     calcEventHeightPx,
     minVisualDurationMinutes,
