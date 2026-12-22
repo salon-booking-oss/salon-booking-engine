@@ -263,12 +263,13 @@ async function bootAdmin({
     'adminWorkspace', 'adminNav', 'adminContent',
     'pendingBar', 'notifBar', 'calendarSection', 'prevBtn', 'todayBtn', 'nextBtn', 'periodLabel',
     'viewWeek', 'viewDay', 'viewMonth', 'addBtn', 'settingsBtn', 'reloadBtn', 'calScroll', 'calGrid',
-    'karte', 'k-new', 'k-q', 'k-search', 'k-list', 'k-more', 'k-detail', 'k-name', 'k-info',
+    'karte', 'k-new', 'k-q', 'k-search', 'k-all', 'k-list', 'k-more', 'k-detail', 'k-name', 'k-info',
     'k-stats', 'k-first-before', 'k-before-save', 'k-add-booking', 'k-merge', 'k-msg',
     'k-profile', 'k-profile-save', 'k-same-day', 'k-upcoming', 'k-past', 'k-notes-wrap', 'k-notes', 'k-delete',
     'settingsSection', 'settingsInlineBody',
     'account', 'sessionsList', 'logoutBtn', 'accountMsg',
-    'error', 'modalBackdrop', 'modalPanel', 'modalTitle', 'modalClose', 'modalBody'
+    'error', 'modalBackdrop', 'modalPanel', 'modalTitle', 'modalClose', 'modalBody',
+    'slotSheet', 'slotSheetTitle', 'slotSheetClose', 'slotSheetRes', 'slotSheetBlk'
   ];
   for (const id of knownIds) makeEl(id);
 
@@ -728,6 +729,14 @@ test('admin.html wide layout: short 10-min reservations render 1-line compact wi
   const tueCol = env.$('calGrid').findAll(n => n.classList.contains('cal-col') && n.dataset.date === '2026-12-08')[0];
   tueCol.dispatchEvent('click', { clientY: 240 });
   await env.flush();
+  // The tap first shows the slot sheet (date + time, 予約を登録 / 個人予定を登録) and marks the slot; no form yet.
+  assert.equal(env.$('modalBackdrop').hidden, true);
+  assert.equal(env.$('slotSheet').hidden, false);
+  assert.equal(env.$('slotSheetTitle').textContent, '12月8日（火）11:00 から');
+  assert.equal(tueCol.findAll(n => n.classList.contains('cal-tap-mark')).length, 1);
+  env.$('slotSheetRes').click();
+  await env.flush();
+  assert.equal(env.$('slotSheet').hidden, true);
   assert.equal(env.$('modalBackdrop').hidden, false);
   const startHourSel = env.$('modalBody').findAll(n => n.tagName === 'SELECT' && n.getAttribute('aria-label') === '開始時刻 時')[0];
   const startMinSel = env.$('modalBody').findAll(n => n.tagName === 'SELECT' && n.getAttribute('aria-label') === '開始時刻 分')[0];
@@ -1033,6 +1042,10 @@ test('admin.html karte legacy notes: hidden when 0 notes, read-only textContent 
       env.navButtons.find(b => b.dataset.section === 'karte').click();
       await env.flush();
     }
+    // The karte opens with no customer list; 一覧で見る shows it.
+    assert.equal(env.$('k-list').findAll(n => n.tagName === 'BUTTON').length, 0);
+    env.$('k-all').click();
+    await env.flush();
     const custBtns = env.$('k-list').findAll(n => n.tagName === 'BUTTON');
     assert.equal(custBtns.length, 2);
 
@@ -1463,4 +1476,68 @@ test('AdminLayout.yToMinutes: snaps on the clock even when the calendar starts o
   assert.equal(AdminTime.toTime(AdminLayout.yToMinutes({ y: 55, startMin: 585, endMin: 1200, pxPerMin: 1, step: 30 })), '10:30');
   // a tap above the first line (9:50) opens the first full slot 10:00, never 9:30 (before the calendar start)
   assert.equal(AdminTime.toTime(AdminLayout.yToMinutes({ y: 5, startMin: 585, endMin: 1200, pxPerMin: 1, step: 30 })), '10:00');
+});
+
+test('admin.html new booking: slot sheet first, then 「カルテから探す」 / 「新規のお客様」 before the rest of the form', async () => {
+  const env = await bootAdmin({ width: 390, loggedIn: true, karteEnabled: true });
+  const col = env.$('calGrid').findAll(n => n.classList.contains('cal-col') && n.dataset.date === '2026-12-08')[0];
+  col.dispatchEvent('click', { clientY: 240 });
+  await env.flush();
+  assert.equal(env.$('slotSheet').hidden, false);
+  assert.match(env.$('slotSheetTitle').textContent, /^12月8日（火）\d\d:\d\d から$/);
+
+  // 個人予定を登録 opens the 個人予定 tab directly.
+  env.$('slotSheetBlk').click();
+  await env.flush();
+  const blkSave = env.$('modalBody').findAll(n => n.tagName === 'BUTTON' && n.textContent === '個人予定を登録する');
+  assert.equal(blkSave.length, 1);
+  env.$('modalClose').click();
+
+  col.dispatchEvent('click', { clientY: 240 });
+  await env.flush();
+  env.$('slotSheetRes').click();
+  await env.flush();
+  const body = env.$('modalBody');
+  const rest = body.findAll(n => n.classList.contains('cust-rest'))[0];
+  assert.equal(rest.hidden, true, 'date/time/menu wait until the customer is decided');
+  const choices = body.findAll(n => n.classList.contains('cust-choice'));
+  assert.deepEqual(choices.map(b => b.childNodes[0].textContent), ['カルテから探す', '新規のお客様']);
+  assert.equal(body.findAll(n => n.tagName === 'INPUT' && n.placeholder === '山田 太郎').length, 0);
+
+  // カルテから探す: no names until 一覧で見る (or typing); tapping a row fills the customer and shows the rest.
+  choices[0].click();
+  await env.flush();
+  assert.equal(body.findAll(n => n.classList.contains('cust-row')).length, 0);
+  body.findAll(n => n.tagName === 'BUTTON' && n.textContent === '一覧で見る')[0].click();
+  await env.flush();
+  const rows = body.findAll(n => n.classList.contains('cust-row'));
+  assert.equal(rows.length, 1);
+  rows[0].click();
+  await env.flush();
+  const picked = body.findAll(n => n.classList.contains('cust-picked'))[0];
+  assert.ok(picked);
+  assert.match(picked.textContent, /山田 太郎 様/);
+  assert.equal(body.findAll(n => n.classList.contains('cust-rest'))[0].hidden, false);
+
+  // 変更 → list again → 選び直す → 新規のお客様 shows the name / phone / email fields.
+  body.findAll(n => n.tagName === 'BUTTON' && n.textContent === '変更')[0].click();
+  await env.flush();
+  body.findAll(n => n.tagName === 'BUTTON' && n.textContent === '← 選び直す')[0].click();
+  await env.flush();
+  body.findAll(n => n.classList.contains('cust-choice'))[1].click();
+  await env.flush();
+  const nameIn = body.findAll(n => n.tagName === 'INPUT' && n.placeholder === '山田 太郎')[0];
+  assert.ok(nameIn);
+  assert.equal(nameIn.value, '');
+  assert.equal(body.findAll(n => n.classList.contains('cust-rest'))[0].hidden, false);
+});
+
+test('admin.html new booking without karte: name / phone fields at once, no choice step', async () => {
+  const env = await bootAdmin({ width: 390, loggedIn: true, karteEnabled: false });
+  env.$('addBtn').click();
+  await env.flush();
+  const body = env.$('modalBody');
+  assert.equal(body.findAll(n => n.classList.contains('cust-choice')).length, 0);
+  assert.equal(body.findAll(n => n.tagName === 'INPUT' && n.placeholder === '山田 太郎').length, 1);
+  assert.equal(body.findAll(n => n.classList.contains('cust-rest'))[0].hidden, false);
 });
