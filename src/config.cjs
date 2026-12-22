@@ -261,7 +261,7 @@ function normalizeConfig(input) {
     }
   }
   // Optional features. All are off unless the config turns them on.
-  const FEATURES = ['homepage', 'aiReception', 'karte'];
+  const FEATURES = ['homepage', 'aiReception', 'karte', 'retail'];
   const f = input.features === undefined ? {} : input.features;
   if (!isObj(f)) fail('invalid_config', 'features は {"homepage": true/false, "aiReception": true/false, "karte": true/false} の形で書いてください');
   for (const k of Object.keys(f)) if (!FEATURES.includes(k)) fail('invalid_config', `features.${k} は使えません（${FEATURES.join(' / ')}）`);
@@ -340,7 +340,26 @@ function normalizeConfig(input) {
   const customerPastVisits = karteIn.customerPastVisits ?? 0;
   if (!isInt(customerPastVisits, 0) || customerPastVisits > 10) fail('invalid_config', 'karte.customerPastVisits は 0〜10 の整数（0 = マイページに出さない）');
   const karte = Object.freeze({ deleteAfterYears, customerPastVisits });
-  return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, schedule, specialDays }, menus, coupons, faq, rules, features, site, ai, notify, admin, karte });
+  const retail = normalizeRetail(input.retail);
+  return Object.freeze({ salon, booking, businessHours: { weekly, closedRules, schedule, specialDays }, menus, coupons, faq, rules, features, site, ai, notify, admin, karte, retail });
+}
+
+// 物販 (features.retail): how long a ready order is kept, orders per LINE user a day, and the terms shown on the
+// final confirmation screen (return policy, link to the salon's 特定商取引法に基づく表記 page).
+const DEFAULT_RETURN_POLICY = '開封後の返品・交換はお受けできません。初期不良の場合は交換いたします。';
+function normalizeRetail(input) {
+  const r = input === undefined ? {} : input;
+  if (!isObj(r)) fail('invalid_config', 'retail は {"holdDays": 30, "dailyLimitPerUser": 3, "returnPolicy": "…", "legalUrl": "https://…"} の形で書いてください');
+  for (const k of Object.keys(r)) if (!['holdDays', 'dailyLimitPerUser', 'returnPolicy', 'legalUrl'].includes(k)) fail('invalid_config', `retail.${k} は使えません（holdDays / dailyLimitPerUser / returnPolicy / legalUrl）`);
+  const holdDays = r.holdDays ?? 30;
+  if (!isInt(holdDays, 1) || holdDays > 90) fail('invalid_config', 'retail.holdDays は 1〜90 の整数');
+  const dailyLimitPerUser = r.dailyLimitPerUser ?? 3;
+  if (!isInt(dailyLimitPerUser, 0) || dailyLimitPerUser > 20) fail('invalid_config', 'retail.dailyLimitPerUser は 0〜20 の整数（0は上限なし）');
+  const returnPolicy = r.returnPolicy ?? DEFAULT_RETURN_POLICY;
+  if (typeof returnPolicy !== 'string' || !returnPolicy.trim() || returnPolicy.length > 300) fail('invalid_config', 'retail.returnPolicy は300文字までの文章');
+  const legalUrl = r.legalUrl ?? null;
+  if (legalUrl !== null && (typeof legalUrl !== 'string' || !/^https:\/\/[^\s"<>]{3,300}$/.test(legalUrl))) fail('invalid_config', 'retail.legalUrl は https:// で始まるURLか null');
+  return Object.freeze({ holdDays, dailyLimitPerUser, returnPolicy: returnPolicy.trim(), legalUrl });
 }
 
 // Menus normalization.

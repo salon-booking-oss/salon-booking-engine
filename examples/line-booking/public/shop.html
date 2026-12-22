@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>商品のご注文</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/config.js"></script>
+<style>
+  .shop-item { display: grid; grid-template-columns: 1fr; gap: 8px; padding: 16px 0; border-bottom: 1px solid var(--rule); }
+  .shop-item:last-child { border-bottom: 0; }
+  .shop-photo { width: 100%; height: 240px; object-fit: contain; background: #fff; border-radius: 6px; }
+  .shop-name { font-size: 17px; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
+  .shop-price { margin: 0; font-size: 16px; }
+  .shop-note { margin: 0; font-size: 13px; color: #555; white-space: pre-line; overflow-wrap: anywhere; }
+  .shop-soldout { display: inline-block; padding: 1px 10px; border-radius: 999px; background: #eee; color: #555; font-size: 13px; font-weight: 700; }
+  .shop-qty { display: flex; align-items: center; gap: 10px; }
+  .booking .shop-qty button { min-width: 48px; font-size: 22px; padding: 0; }
+  .shop-qty output { min-width: 2em; text-align: center; font-size: 18px; font-weight: 700; }
+  .shop-dock { position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: var(--base); border-top: 1px solid var(--rule); }
+  .shop-dock .dock-inner { max-width: 620px; margin: auto; }
+  .shop-dock p { margin: 0 0 6px; font-weight: 700; }
+  #listPanel { margin-bottom: 120px; }
+  .shop-choice { display: flex; align-items: center; gap: 10px; margin: 8px 0; padding: 10px 12px; border: 1px solid #ccc; border-radius: 6px; background: #fff; font-weight: 400; }
+  .booking .shop-choice input { width: 22px; min-height: 22px; height: 22px; flex: none; }
+  .shop-terms { margin: 16px 0 0; padding: 12px 14px; border: 1px solid #d9d4c7; border-radius: 8px; background: #faf9f6; font-size: 13px; }
+  .shop-terms h3 { font-size: 15px; margin: 0 0 4px; }
+  .shop-terms p { margin: 4px 0; }
+  .shop-order { padding: 12px 0; border-bottom: 1px solid var(--rule); font-size: 14px; }
+  .shop-order:last-child { border-bottom: 0; }
+  .shop-order p { margin: 0; white-space: pre-line; }
+  @media (max-width: 767px) { #optionsPanel, #confirmPanel, #donePanel { margin-bottom: 110px; } }
+  .shop-state { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #e3f5ea; color: #123f24; }
+</style>
+</head>
+<body class="booking">
+<div class="container">
+  <header class="bk-head">
+    <h1 id="salon">商品のご注文</h1>
+    <p>SHOP / ヘアケア商品のご注文</p>
+  </header>
+
+  <p id="statusMsg" class="hint" role="status">読み込んでいます…</p>
+  <p id="error" class="error" role="alert"></p>
+
+  <section class="panel" id="listPanel" hidden>
+    <h2>商品を選ぶ</h2>
+    <p class="hint">ご注文の商品は、お店でお渡しします（配送はしていません）。</p>
+    <div id="items"></div>
+  </section>
+
+  <div class="shop-dock" id="dock" hidden>
+    <div class="dock-inner">
+      <p id="dockTotal">商品を選んでください</p>
+      <button id="toOptions" type="button" class="btn" disabled>受け取り方法を選ぶ</button>
+    </div>
+  </div>
+
+  <section class="panel" id="optionsPanel" hidden>
+    <h2>受け取り方法とお支払い</h2>
+    <h3 class="category-title">受け取り方法</h3>
+    <div id="pickups"></div>
+    <h3 class="category-title">お支払い方法</h3>
+    <div id="payments"></div>
+    <div class="actions">
+      <button id="backToList" type="button">戻る</button>
+      <button id="toConfirm" type="button" class="btn" disabled>注文内容を確認する</button>
+    </div>
+  </section>
+
+  <section class="panel" id="confirmPanel" hidden>
+    <h2>ご注文内容の確認</h2>
+    <p class="hint">まだご注文は確定していません。内容を確認して「注文を確定する」を押してください。</p>
+    <dl class="review" id="review"></dl>
+    <div class="shop-terms">
+      <h3>ご注文の前にご確認ください</h3>
+      <p id="termsPrice"></p>
+      <p id="termsHold"></p>
+      <p id="termsReturn"></p>
+      <p id="termsChange"></p>
+      <p id="termsLegal" hidden><a id="legalLink" href="#" target="_blank" rel="noopener">特定商取引法に基づく表記</a></p>
+    </div>
+    <div class="actions">
+      <button id="backToOptions" type="button">戻る</button>
+      <button id="placeOrder" type="button" class="btn">注文を確定する</button>
+    </div>
+  </section>
+
+  <section class="panel" id="donePanel" hidden>
+    <h2>ご注文ありがとうございます</h2>
+    <p id="doneMsg" style="white-space: pre-line"></p>
+    <div class="actions"><button id="again" type="button">商品一覧に戻る</button></div>
+  </section>
+
+  <section class="panel" id="ordersPanel" hidden>
+    <h2>これまでのご注文</h2>
+    <div id="orders"></div>
+  </section>
+
+</div>
+
+<script>
+'use strict';
+(async function () {
+  const $ = id => document.getElementById(id);
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  };
+  const yen = n => Number(n).toLocaleString('ja-JP') + '円';
+  const salon = window.SALON || {};
+  const CONTACT = salon.contact || 'お店にお問い合わせください';
+  if (salon.themeColor) document.documentElement.style.setProperty('--accent', salon.themeColor);
+  if (salon.name) { $('salon').textContent = salon.name; document.title = salon.name + ' 商品のご注文'; }
+  const NOT_LINE = 'このページはLINEアプリの中から開いてください。';
+
+  const PANELS = ['listPanel', 'optionsPanel', 'confirmPanel', 'donePanel'];
+  const show = id => {
+    for (const p of PANELS) $(p).hidden = p !== id;
+    $('dock').hidden = id !== 'listPanel';
+    window.scrollTo(0, 0);
+  };
+
+  if (!salon.liffId) { $('statusMsg').textContent = NOT_LINE; return; }
+  let idToken = '';
+  try {
+    await new Promise((ok, ng) => {
+      const s = document.createElement('script');
+      s.src = 'https://static.line-scdn.net/liff/edge/2/sdk.js';
+      s.onload = ok; s.onerror = ng;
+      document.head.append(s);
+    });
+    await liff.init({ liffId: salon.liffId });
+    if (!liff.isInClient()) { $('statusMsg').textContent = NOT_LINE; return; }
+    if (!liff.isLoggedIn()) { liff.login(); return; }
+    idToken = liff.getIDToken() || '';
+  } catch (_) {
+    $('statusMsg').textContent = '';
+    $('error').textContent = 'LINEの読み込みに失敗しました。もう一度開き直してください。';
+    return;
+  }
+
+  async function postJson(url, body) {
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    return { ok: res.ok, status: res.status, data: await res.json().catch(() => ({})) };
+  }
+
+  let catalog = null, linked = false;
+  const qty = new Map();
+  let pickup = '', payment = '';
+  let requestId = '';
+  const newRequestId = () => 'retail-' + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+
+  function chosen() {
+    return catalog.products.filter(p => (qty.get(p.id) || 0) > 0).map(p => ({ ...p, qty: qty.get(p.id) }));
+  }
+  function total() { return chosen().reduce((s, p) => s + p.priceYen * p.qty, 0); }
+  function updateDock() {
+    const items = chosen();
+    $('dockTotal').textContent = items.length ? `${items.reduce((s, p) => s + p.qty, 0)}点　合計 ${yen(total())}（税込）` : '商品を選んでください';
+    $('toOptions').disabled = !items.length;
+  }
+
+  function renderList() {
+    const box = $('items');
+    box.textContent = '';
+    for (const p of catalog.products) {
+      const row = el('div', 'shop-item');
+      if (p.imageVersion) {
+        const img = el('img', 'shop-photo');
+        img.alt = p.name;
+        img.loading = 'lazy';
+        img.src = `/api/retail/images/${encodeURIComponent(p.id)}?v=${encodeURIComponent(p.imageVersion)}`;
+        row.append(img);
+      }
+      row.append(el('p', 'shop-name', p.name));
+      const price = el('p', 'shop-price', yen(p.priceYen) + '（税込）');
+      if (p.soldOut) { price.append(' '); price.append(el('span', 'shop-soldout', '売り切れ')); }
+      row.append(price);
+      if (p.note) row.append(el('p', 'shop-note', p.note));
+      if (!p.soldOut) {
+        const q = el('div', 'shop-qty');
+        const minus = el('button', null, '−'); minus.type = 'button'; minus.setAttribute('aria-label', p.name + 'を1つ減らす');
+        const out = el('output', null, String(qty.get(p.id) || 0));
+        const plus = el('button', null, '＋'); plus.type = 'button'; plus.setAttribute('aria-label', p.name + 'を1つ増やす');
+        const sync = () => { const n = qty.get(p.id) || 0; out.textContent = String(n); minus.disabled = n <= 0; plus.disabled = n >= 5; updateDock(); };
+        minus.onclick = () => { qty.set(p.id, Math.max(0, (qty.get(p.id) || 0) - 1)); sync(); };
+        plus.onclick = () => { qty.set(p.id, Math.min(5, (qty.get(p.id) || 0) + 1)); sync(); };
+        q.append(minus, out, plus);
+        row.append(q);
+        sync();
+      }
+      box.append(row);
+    }
+    updateDock();
+  }
+
+  function renderChoices(boxId, list, current, onPick) {
+    const box = $(boxId);
+    box.textContent = '';
+    for (const c of list) {
+      const lab = el('label', 'shop-choice');
+      const input = el('input');
+      input.type = 'radio'; input.name = boxId; input.value = c.key; input.checked = c.key === current;
+      input.onchange = () => onPick(c.key);
+      lab.append(input, el('span', null, c.label));
+      box.append(lab);
+    }
+  }
+  const labelOf = (list, key) => (list.find(x => x.key === key) || {}).label || '';
+  function updateOptions() { $('toConfirm').disabled = !(pickup && payment); }
+
+  function renderConfirm() {
+    const dl = $('review');
+    dl.textContent = '';
+    const add = (dt, dd) => { const d = el('div'); d.append(el('dt', null, dt), el('dd', null, dd)); d.lastChild.style.whiteSpace = 'pre-line'; dl.append(d); };
+    add('商品', chosen().map(p => `${p.name} × ${p.qty}　${yen(p.priceYen * p.qty)}`).join('\n'));
+    add('合計', yen(total()) + '（税込）');
+    add('受け取り', labelOf(catalog.pickups, pickup));
+    add('お支払い', labelOf(catalog.payments, payment));
+    $('termsPrice').textContent = '価格はすべて税込です。送料はかかりません（お店でのお渡しのみ）。';
+    $('termsHold').textContent = `お渡しの準備ができた商品は、${catalog.holdDays}日間お取り置きします。`;
+    $('termsReturn').textContent = catalog.returnPolicy;
+    $('termsChange').textContent = 'ご注文後の変更・キャンセルは、' + CONTACT + '。';
+    if (catalog.legalUrl) { $('legalLink').href = catalog.legalUrl; $('termsLegal').hidden = false; }
+  }
+
+  function renderOrders(list) {
+    $('ordersPanel').hidden = !list.length;
+    const box = $('orders');
+    box.textContent = '';
+    for (const o of list) {
+      const d = new Date(o.createdAt);
+      const row = el('div', 'shop-order');
+      const head = el('p', null, `${d.getMonth() + 1}月${d.getDate()}日のご注文`);
+      head.append(el('span', 'shop-state', o.state === 'ready' ? 'ご用意できました' : o.stateLabel));
+      row.append(head);
+      row.append(el('p', null, o.items.map(i => `${i.name} × ${i.qty}`).join('\n') + `\n合計 ${yen(o.totalYen)}・${o.pickupLabel}`));
+      box.append(row);
+    }
+  }
+
+  async function loadOrders() {
+    try {
+      const out = await postJson('/api/retail/my-orders', { lineIdToken: idToken });
+      if (out.ok) { linked = !!out.data.linked; renderOrders(out.data.orders || []); }
+    } catch (_) { /* the list is optional */ }
+  }
+
+  async function load() {
+    $('error').textContent = '';
+    try {
+      const res = await fetch('/api/retail/catalog');
+      catalog = await res.json();
+      if (!res.ok) throw new Error('catalog');
+    } catch (_) {
+      $('statusMsg').textContent = '';
+      $('error').textContent = '商品を読み込めませんでした。時間をおいて開き直してください。';
+      return;
+    }
+    await loadOrders();
+    if (!catalog.open) { $('statusMsg').textContent = '現在、商品のご注文はお休みしています。'; show(null); return; }
+    if (!linked) {
+      $('statusMsg').textContent = 'LINEで一度ご予約いただいた方がご注文いただけます。ご予約のあとに、もう一度このページを開いてください。';
+      show(null);
+      return;
+    }
+    if (!catalog.products.length) { $('statusMsg').textContent = '現在ご注文いただける商品はありません。'; show(null); return; }
+    $('statusMsg').textContent = '';
+    renderList();
+    show('listPanel');
+  }
+
+  $('toOptions').onclick = () => {
+    renderChoices('pickups', catalog.pickups, pickup, k => { pickup = k; updateOptions(); });
+    renderChoices('payments', catalog.payments, payment, k => { payment = k; updateOptions(); });
+    if (catalog.payments.length === 1 && !payment) { payment = catalog.payments[0].key; renderChoices('payments', catalog.payments, payment, k => { payment = k; updateOptions(); }); }
+    updateOptions();
+    show('optionsPanel');
+  };
+  $('backToList').onclick = () => show('listPanel');
+  $('toConfirm').onclick = () => { renderConfirm(); requestId = newRequestId(); show('confirmPanel'); };
+  $('backToOptions').onclick = () => show('optionsPanel');
+  $('again').onclick = () => { qty.clear(); pickup = ''; payment = ''; load(); };
+
+  const ERRORS = {
+    retail_catalog_changed: '選んだ商品の一部が売り切れになったか、価格が変わりました。もう一度選び直してください。',
+    retail_daily_limit: '本日のご注文の上限に達しました。明日以降にお試しいただくか、' + CONTACT + '。',
+    retail_closed: '現在、商品のご注文はお休みしています。',
+    retail_line_not_linked: 'LINEで一度ご予約いただいた方がご注文いただけます。'
+  };
+  $('placeOrder').onclick = async () => {
+    const btn = $('placeOrder');
+    btn.disabled = true;
+    $('error').textContent = '';
+    try {
+      const out = await postJson('/api/retail/orders', {
+        lineIdToken: idToken, requestId, pickup, payment, expectedTotalYen: total(),
+        items: chosen().map(p => ({ productId: p.id, qty: p.qty }))
+      });
+      if (out.ok && out.data.ok) {
+        const o = out.data.order;
+        $('doneMsg').textContent = `ご注文を受け付けました。\n\n${o.items.map(i => `${i.name} × ${i.qty}`).join('\n')}\n合計 ${yen(o.totalYen)}（税込）\n受け取り：${o.pickupLabel}\nお支払い：${o.paymentLabel}\n\n` +
+          (o.pickup === 'visit_shop' ? 'お渡しの準備ができたら、LINEでお知らせします。' : '次回ご来店のときにお渡しします。');
+        qty.clear();
+        show('donePanel');
+        loadOrders();
+        return;
+      }
+      $('error').textContent = ERRORS[out.data.code] || 'ご注文できませんでした。時間をおいてもう一度お試しください。';
+      window.scrollTo(0, 0);
+      if (out.data.code === 'retail_catalog_changed') { await load(); }
+    } catch (_) {
+      $('error').textContent = '通信に失敗しました。電波を確認して、もう一度「注文を確定する」を押してください。';
+      window.scrollTo(0, 0);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  await load();
+})();
+</script>
+</body>
+</html>

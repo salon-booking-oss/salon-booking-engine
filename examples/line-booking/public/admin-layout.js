@@ -18,6 +18,7 @@
   const NAV_ITEMS = Object.freeze([
     Object.freeze({ id: 'calendar', label: 'カレンダー', requiresKarte: false }),
     Object.freeze({ id: 'karte', label: 'カルテ', requiresKarte: true }),
+    Object.freeze({ id: 'retail', label: '物販', requiresRetail: true }),
     Object.freeze({ id: 'settings', label: '設定', requiresKarte: false }),
     Object.freeze({ id: 'account', label: 'ログイン中の端末', requiresKarte: false })
   ]);
@@ -134,13 +135,14 @@
     return Math.max(15, Math.ceil(MIN_EVENT_HEIGHT_PX / scale));
   }
 
-  function visibleNavItems({ karteEnabled = false } = {}) {
-    return NAV_ITEMS.filter(item => !item.requiresKarte || !!karteEnabled);
+  function visibleNavItems({ karteEnabled = false, retailEnabled = false } = {}) {
+    return NAV_ITEMS.filter(item => (!item.requiresKarte || !!karteEnabled) && (!item.requiresRetail || !!retailEnabled));
   }
 
-  function resolveActiveSection(section, { karteEnabled = false, isWide = true } = {}) {
+  function resolveActiveSection(section, { karteEnabled = false, retailEnabled = false, isWide = true } = {}) {
     if (!VALID_SECTIONS.has(section)) return 'calendar';
     if (section === 'karte' && !karteEnabled) return 'calendar';
+    if (section === 'retail' && !retailEnabled) return 'calendar';
     if (section === 'settings' && !isWide) return 'calendar';
     return section;
   }

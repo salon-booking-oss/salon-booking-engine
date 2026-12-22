@@ -27,7 +27,7 @@ function setup(features, at = '2026-11-30T00:00:00Z') {
 }
 
 test('features: off by default, typos and missing homepage text are reported', () => {
-  assert.deepEqual({ ...normalizeConfig(sample).features }, { homepage: false, aiReception: false, karte: false });
+  assert.deepEqual({ ...normalizeConfig(sample).features }, { homepage: false, aiReception: false, karte: false, retail: false });
   assert.throws(() => normalizeConfig(withFeatures({ karute: true })), /features\.karute/);
   assert.throws(() => normalizeConfig(withFeatures({ karte: 'yes' })), /true か false/);
   assert.throws(() => normalizeConfig(withFeatures({ homepage: true }, { site: undefined })), /site/);
@@ -284,7 +284,7 @@ test('server: homepage, LINE webhook signature, カルテ API', async t => {
 
   const admin = { Authorization: 'Bearer ' + env.ADMIN_TOKEN, 'Content-Type': 'application/json' };
   await fetch(base + '/api/reservations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId: 'web-req-100001', menuIds: ['cut'], date: '2026-12-01', time: '10:30', customer: { name: '鈴木', phone: '09012345678' } }) });
-  assert.deepEqual(await (await fetch(base + '/api/admin/features', { headers: admin })).json(), { homepage: true, aiReception: true, karte: true, aiReceptionRunning: true, lineMessage: true });
+  assert.deepEqual(await (await fetch(base + '/api/admin/features', { headers: admin })).json(), { homepage: true, aiReception: true, karte: true, retail: false, aiReceptionRunning: true, lineMessage: true });
   const found = await (await fetch(base + '/api/admin/customers?q=' + encodeURIComponent('鈴木'), { headers: admin })).json();
   assert.equal(found.length, 1);
   assert.equal((await fetch(base + '/api/admin/customers', {})).status, 401);
