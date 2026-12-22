@@ -2376,7 +2376,7 @@
   let slotSheetTarget = null;
   let slotTapMark = null;
   function hideSlotSheet() {
-    $('slotSheet').hidden = true;
+    if ($('slotSheet')) $('slotSheet').hidden = true;
     slotSheetTarget = null;
     if (slotTapMark && slotTapMark.remove) slotTapMark.remove();
     slotTapMark = null;
@@ -2398,15 +2398,17 @@
     $('slotSheetTitle').textContent = slotSheetLabel(date, time);
     $('slotSheet').hidden = false;
   }
-  $('slotSheetClose').onclick = hideSlotSheet;
-  $('slotSheetRes').onclick = () => {
-    const t = slotSheetTarget; hideSlotSheet();
-    if (t) openCreateModal({ date: t.date, time: t.time, mode: 'reservation' });
-  };
-  $('slotSheetBlk').onclick = () => {
-    const t = slotSheetTarget; hideSlotSheet();
-    if (t) openCreateModal({ date: t.date, time: t.time, mode: 'block' });
-  };
+  if ($('slotSheet')) {
+    $('slotSheetClose').onclick = hideSlotSheet;
+    $('slotSheetRes').onclick = () => {
+      const t = slotSheetTarget; hideSlotSheet();
+      if (t) openCreateModal({ date: t.date, time: t.time, mode: 'reservation' });
+    };
+    $('slotSheetBlk').onclick = () => {
+      const t = slotSheetTarget; hideSlotSheet();
+      if (t) openCreateModal({ date: t.date, time: t.time, mode: 'block' });
+    };
+  }
 
   function openCreateModal({ date, time, customer = null, mode: initialMode = 'reservation' } = {}) {
     hideSlotSheet();
