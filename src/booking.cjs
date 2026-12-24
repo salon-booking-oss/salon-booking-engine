@@ -999,6 +999,63 @@ function createBookingService({
       }));
   }
 
+  // マイページの「これまでのご来店」: the LINE user's own past visits, newest first, at most config.karte.customerPastVisits.
+  // Only the date, start time and menu names go out (no price, notes or visit records).
+  // A visit = a confirmed reservation whose start has passed. With features.karte the customer's karte
+  // (found by lineUserId, following merges) is used, so bookings the store entered on that karte count too,
+  // plus customers/<id>.legacyVisits ([{ date, time?, menus: [..] }], filled by an importer from an old system).
+  // Without the karte (or no karte linked yet) it falls back to reservations booked with this LINE account.
+  // Nothing is returned unless the LINE account is linked (lineLinks has name + phone).
+  async function listLinePastVisits(lineUserId) {
+    const limit = config.karte?.customerPastVisits || 0;
+    if (!limit || !lineUserId || typeof lineUserId !== 'string') return [];
+    // Only while the LINE account is linked (name + phone): after 「LINE連携を解除する」 nothing is shown.
+    const link = await getLineLink(lineUserId);
+    if (!link || !link.name || !link.phone) return [];
+    const c = clock();
+    const nowKey = c.date + ' ' + c.time;
+    let reservations = null;
+    let legacy = [];
+    if (config.features.karte) {
+      const all = (await store.list('customers/')).map(x => x.data).filter(Boolean);
+      let cust = all.find(x => !x.mergedInto && x.lineUserId === lineUserId) || null;
+      if (!cust) {
+        // A karte merged away still carries its lineUserId only if the target did not take it over: follow mergedInto.
+        let cur = all.find(x => x.mergedInto && x.lineUserId === lineUserId) || null;
+        for (let i = 0; cur && cur.mergedInto && i < 10; i++) cur = all.find(x => x.id === cur.mergedInto) || null;
+        if (cur && !cur.mergedInto && (!cur.lineUserId || cur.lineUserId === lineUserId)) cust = cur;
+      }
+      if (cust) {
+        const ids = [...new Set(cust.reservationIds || [])];
+        reservations = (await Promise.all(ids.map(id => store.get(resPath(id))))).filter(d => d.exists && d.data).map(d => d.data);
+        legacy = Array.isArray(cust.legacyVisits) ? cust.legacyVisits : [];
+      }
+    }
+    if (!reservations) {
+      reservations = (await store.list('reservations/')).map(x => x.data)
+        .filter(r => r && r.customer?.lineUserId === lineUserId);
+    }
+    const items = reservations
+      .filter(r => r.kind === 'reservation' && r.status === 'confirmed' && (r.start.date + ' ' + r.start.time) < nowKey)
+      .map(r => ({
+        date: r.start.date,
+        time: r.start.time,
+        menus: (r.pricing?.items || []).map(i => i.variantLabel ? `${i.name}（${i.variantLabel}）` : i.name)
+      }));
+    const seen = new Set(items.map(v => v.date + ' ' + v.time));
+    for (const v of legacy) {
+      if (!v || !T.isDate(v.date) || v.date > c.date) continue;
+      const time = typeof v.time === 'string' && T.isTime(v.time) ? v.time : '';
+      if (seen.has(v.date + ' ' + time) || (!time && items.some(x => x.date === v.date))) continue;
+      seen.add(v.date + ' ' + time);
+      const menus = (Array.isArray(v.menus) ? v.menus : []).filter(m => typeof m === 'string' && m.trim()).map(m => m.trim().slice(0, 60)).slice(0, 10);
+      items.push({ date: v.date, time, menus });
+    }
+    return items
+      .sort((a, b) => (a.date + ' ' + a.time < b.date + ' ' + b.time ? 1 : -1))
+      .slice(0, limit);
+  }
+
   // ------------------------------------------------------------------ カルテ (store only, features.karte)
   function karteActor(actorInput) {
     const actor = actorOf(actorInput);
@@ -1421,6 +1478,9 @@ function createBookingService({
         profileNote: mergedProfileNote,
         firstVisitBefore: target.firstVisitBefore || source.firstVisitBefore || null,
         visits: mergedVisits,
+        ...((Array.isArray(target.legacyVisits) || Array.isArray(source.legacyVisits))
+          ? { legacyVisits: [...(Array.isArray(target.legacyVisits) ? target.legacyVisits : []), ...(Array.isArray(source.legacyVisits) ? source.legacyVisits : [])] }
+          : {}),
         notes: mergedNotes,
         reservationIds: mergedResIds,
         revision: (target.revision || 0) + 1,
@@ -2521,7 +2581,7 @@ function createBookingService({
     scanReviewRequests, claimReviewRequest, recordReviewRequestResult, reviewRequestAllowed, reviewStopLinkFor, stopReviewRequests,
     availability, getReservation, listReservations, listBusinessDays, setSpecialDay,
     getEffectiveConfig, getEffectiveEvaluator, getSettings, previewBusinessHoursChange, updateSettings,
-    getLineLink, setLineFriendship, unlinkLine, listLineReservations,
+    getLineLink, setLineFriendship, unlinkLine, listLineReservations, listLinePastVisits,
     searchCustomers, createCustomer, getCustomer, addCustomerNote, setCustomerProfileNote, setCustomerVisitRecord, dismissMergeSuggestion, mergeCustomers, deleteCustomer,
     prepareCustomerLineMessage, recordCustomerLineMessage,
     searchReservationsForDeletion, previewCustomerDeletion, deleteCustomerData });
