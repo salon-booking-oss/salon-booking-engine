@@ -2015,13 +2015,15 @@
         actions.append(rejectBtn);
       }
 
+      let cancelBtn = null;
       if (active) {
         const editBtn = el('button', null, '日時・メニューを変更');
         editBtn.type = 'button';
         editBtn.onclick = () => openEditReservationModal(r);
         actions.append(editBtn);
 
-        const cancelBtn = el('button', 'danger', 'キャンセル');
+        // Shown last so it is not tapped by mistake next to the everyday buttons.
+        cancelBtn = el('button', 'danger', '予約の取り消し');
         cancelBtn.type = 'button';
         cancelBtn.onclick = () => {
           feedback.textContent = '';
@@ -2061,7 +2063,6 @@
           box.append(row);
           feedback.append(box);
         };
-        actions.append(cancelBtn);
       }
 
       if (state.features.karte && r.customerId) {
@@ -2076,6 +2077,8 @@
         kBtn.onclick = () => { closeModal(); openCustomer(r.customerId); };
         actions.append(kBtn);
       }
+
+      if (cancelBtn) actions.append(cancelBtn);
 
       body.append(actions);
     });
